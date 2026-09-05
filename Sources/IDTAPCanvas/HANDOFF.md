@@ -1,6 +1,6 @@
 # HANDOFF — IDTAPCanvas
 
-Written by the `swift-canvas` worker (branch `pkg/canvas`), 2026-09-05 07:45, after merging
+Written by the `swift-canvas` worker (branch `pkg/canvas`), 2026-09-05 08:10, after merging
 main. Everything below is either in the code or in a test; where something is a judgement call
 I have said so and said why.
 
@@ -55,9 +55,23 @@ checked separately, including that its layers are retired rather than accumulati
   menu. iPad: one finger drags a handle or steps the scroll, two fingers rubber-band, pinch
   zooms, long press opens the menu through `UIEditMenuInteraction` — deliberately not
   `UIContextMenuInteraction`, which lifts and blurs the whole view.
+- **Loop region** — `region: (Double, Double)?` draws a translucent wash with solid edges in
+  the plot and in the time axis. A drag on `TimeAxisView` always selects one; a drag on the
+  timeline background does when `regionMode` is on (shift-drag still rubber-bands). Both report
+  through `onRegionChange`, normalised so a backwards drag comes back in order. A press that
+  travels less than 3 pt is not a zero-length region: on the axis it scrubs, on the timeline it
+  clears. `beginRegionDrag` / `updateRegionDrag` / `endRegionDrag` are public so the app can
+  drive a region from a toolbar instead of a drag.
+- **Hover tooltip** — `tooltipText: String?` (multi-line with `\n`) draws a plate in a fixed
+  corner, `tooltipCorner`, default `.topTrailing`. It never follows the pointer — that is the
+  whole point — and it is CoreGraphics, not a layer, so it cannot animate. The app fills it from
+  `onHover`; clearing the text removes it.
 - **Axes** — `TimeAxisView` and `PitchAxisView` are siblings that read the same viewport in the
   same pass, so they cannot lag the picture. The pitch axis keeps one label per row and lets the
-  strongest degree (sa, then pa) win a collision.
+  strongest degree (sa, then pa) win a collision. `TimeAxisView.timeOffset` adds the excerpt's
+  start in the original recording to the *labels only* — `idtapTimeAxisTicks` is a pure
+  function and is tested — so the axis can read the recording's clock (9:02, 9:12…) while the
+  viewport, the playhead and every callback stay in excerpt time.
 - **SwiftUI** — `TimelineRepresentable` with a `Viewport` binding and a `TimelineConfiguration`
   carrying everything else, plus `TimeAxisRepresentable` / `PitchAxisRepresentable`. Identity
   checks are cheap fingerprints, never `Equatable` on a 3000-trajectory piece.
@@ -103,9 +117,10 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
   if the `CMap` list changes.
 - **Sargam letters inside the plot are off by default** (`DisplayOptions.inlineSargamLineLabels`)
   because `PitchAxisView` already names every line and drawing both gave every line two names.
-- **Marker colour comes from `DisplayMarker.layer`** (the track), so a marker cannot follow the
-  selection colour — `DisplayMarker` carries no trajectory id. If selected-note glyphs need to
-  highlight, add `trajectoryID: String?` to `DisplayMarker` and I will use it.
+- **Selection colour for glyphs comes from `DisplayMarker.trajectoryID`** (added on main by the
+  integrator). Glyphs use the selected track colour; phoneme labels keep the black fill and take
+  the selection colour as a stroke, which is what `renderVowel` does. A marker with no
+  `trajectoryID` — a meter pulse, a phrase division — never changes colour.
 - **Melograph values are converted defensively**: a `lf` above 20 is treated as Hz and
   `log2`'d, so either form of `MelographData` draws.
 - **iPad rubber band replaces the selection** rather than adding to it (there is no command
@@ -113,8 +128,10 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
 
 ## Verified, and not
 
-- `swift build && swift test --filter IDTAPCanvasTests`: **61 tests, 0 failures** (2 benchmarks
-  skipped unless `IDTAP_BENCH=1`).
+- `swift build && swift test --filter IDTAPCanvasTests`: **74 tests, 0 failures** (2 benchmarks
+  skipped unless `IDTAP_BENCH=1`). Timings unchanged by the region/tooltip work: both are a
+  handful of fills per frame, and the tooltip only repaints the CoreGraphics pass
+  (`redrawContentsPublic()`), not the spectrogram.
 - **iOS**: the iOS *platform* is not installed (`xcodebuild -destination 'generic/platform=iOS'`
   fails), but the iOS 26.5 SDK is, so `bash scripts/typecheck-ios.sh` typechecks the whole
   package — the `canImport(UIKit)` half included — against it. It passes. I proved the check
@@ -122,7 +139,9 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
   it fail. Nothing has *run* on an iPad or the simulator.
 - **Snapshots** (`IDTAP_SNAPSHOT_DIR=… swift test --filter SnapshotTests`, path printed):
   `timeline-scene.png` — synthetic spectrogram, melograph, two tracks of trajectories with a
-  selection, one of every marker kind including Devanagari and IPA, block playhead, both axes;
+  selection, one of every marker kind including Devanagari and IPA, a loop region, a hover
+  tooltip, the block playhead, and a time axis reading real time (an excerpt 8:32 into its
+  recording);
   `timeline-scene-stepped.png` — the same scene one 0.85 step later, to see that everything
   moves in register; `colormaps.png` — all 38 ramps to compare against d3 by eye.
 
@@ -137,3 +156,8 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
   app has a richer axis (pitch class, western pitch, solfege) that `DisplayMarker`/`SargamLine`
   cannot express yet.
 - Selection rendering is a colour change only; the web app also thickens. Trivial when wanted.
+- The region has no draggable edges yet: adjusting it means dragging a new one. Edge handles
+  would be the same ghost-until-release pattern the drag dots use.
+- The tooltip has one plate in one corner. If the app wants to keep something pinned (a legend,
+  the region's length) alongside a transient hover string, that is a second `tooltipText`-like
+  slot, not a moving plate.
