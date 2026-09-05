@@ -1,10 +1,10 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, second pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, third pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
-M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **107 tests, 0 failures**.
+M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **111 tests, 0 failures**.
 Every idtap-contract fixture file passes (62 files under `fixtures/`: pitch 23, raga 6,
 trajectory 19, phrase 2, piece 5, articulation 1, automation 1, chikari 2, group 1, meter 2).
 The conformance harness skips with a message when the checkout is absent and hard-fails under
@@ -19,6 +19,7 @@ The conformance harness skips with a message when the checkout is absent and har
 | `Pitch`, `Raga`, `Trajectory`, `Phrase`, `Piece`, `Meter`, `Pulse`, `PulseStructure`, `Articulation`, `Automation`, `Chikari`, `Group` | Value types; relationships by `uniqueId`. Every one has `fromJSON` / `toJSON` and keeps unknown keys in `extra`. |
 | `Piece.fromJSON(_ json: JSONValue, ragaRules: JSONValue? = nil) -> Piece` | The healing loader. `ragaRules` is the `/getRaagRule` response (envelope or bare), grafted into the raga JSON before decoding, as `EditorComponent.vue` does. |
 | `piece.toJSON() -> JSONValue` | Canonical stripped form: no `durArray`, `sectionCategorization`, `sectionStarts`, `sectionStartsGrid`, `phrases`, `collections`; phrase `raga` stripped; trajectory `name`/`tags` stripped; chikari `pitches` stripped. |
+| `piece.excerptRange: (start: Double, end: Double)?` | Typed view of the `excerptRange` field (raw JSON kept in `excerptRangeJSON` for round-trip). See "Excerpts" below. |
 | `ScoreBuilder.build(_ piece: Piece, sampleInterval: Double = 0.005) -> IDTAPScore.Score` | See below. Also public: `ScoreBuilder.meterPulses(_:)`, `.tuningTones(_:)`, `.voice(for:)`, `.vowelIndex(_:)`, `.vowelNames`, `.articulationAmplitudes`. |
 | `DisplayDescription.build(_ piece: Piece, minDrawDur: Double = 0.01) -> DisplayDescription` | See below. Also public: `DisplayDescription.sample(_:start:minDrawDur:)`, `.sargamLines(_:)`. |
 
@@ -105,6 +106,40 @@ Same shape, same field names, so the integrator adapts field by field:
   - `meterPulse` for every pulse of every meter with `layer = pulse.lowestLayer`.
 - Sargam lines: `raga.getPitches(low: 75, high: 2400)`, `rank` 0 = sa, 1 = pa, 2 = other.
 
+### Excerpts (what the app must do with `piece.excerptRange`)
+
+When it is non-nil the transcription covers only `[start, end]` seconds of the recording, and
+**every time in the model, the Score and the DisplayDescription is relative to `start`**
+(phrase 0 starts at 0, not at `start`). The web app (EditorComponent.vue:943,
+EditorAudioPlayer.vue:1936, MelographLayer.vue:109, XAxis.vue:113):
+
+1. Slices the decoded audio to `[start, end]` before playing it (sample `round(start·sr)` to
+   `round(end·sr)`), so the recording's sample 0 is the piece's time 0.
+2. Takes the timeline duration as `end − start` instead of the recording's duration.
+3. Melograph: keeps only the chunks whose start lies in `[start, end]` and subtracts `start`
+   from each chunk's start time.
+4. Axis: in "real time" display mode labels show `time + start`; otherwise piece time.
+5. Spectrogram: the web's SpectrogramLayer applies **no** offset and `make_spec_data.py` knows
+   nothing about excerpts, so the stored spectrogram spans the whole recording. The app should
+   slice the spectrogram columns to `[start, end]` the way it slices the melograph; the web
+   does not, which is a web bug, not a contract.
+
+`null` on the wire reads as nil and is re-emitted as `null`; setting nil drops the key.
+
+## Performance (`PerformanceTests`, 400 phrases / 3,334 trajectories / 37 min / 6.7 MB JSON)
+
+| Step | debug | release |
+|---|---|---|
+| `JSONValue.parse` (hand-written UTF-8 scanner) | ~135 ms | ~31 ms (was ~217 ms via `JSONSerialization`) |
+| `Piece.fromJSON` | ~55 ms | ~19 ms |
+| `ScoreBuilder.build` (456k control points) | ~240 ms | ~25 ms |
+| `DisplayDescription.build` (21k markers) | ~150 ms | ~17 ms |
+| `toJSON().serialized()` | ~250 ms | ~120 ms |
+
+The test asserts `fromJSON < 1 s` and the two builders `< 2 s` in debug and prints the table;
+`testMeasureFromJSON` is the XCTest `measure` baseline. Encoding is now the largest cost (the
+JavaScript-compatible number formatting); it only runs on save.
+
 ## Ported / stubbed / not ported
 
 - **Ported with reference-checked values:** Pitch (all), Raga (`stratifiedRatios` with the
@@ -134,8 +169,9 @@ Same shape, same field names, so the integrator adapts field by field:
    piece total is recomputed; the reference leaves `piece.durTot` NaN until the next call.
 3. **Dates** are rounded to milliseconds at `Piece` construction (JS precision) so a model equals
    itself after one wire trip.
-4. **`Phrase` durArray comparison** is by value (the reference compares array identity, which
-   always rescales — by a ratio of 1 on well-formed data). Same result on real data. The one
+4. **`Phrase` durArray/durTot comparison** is by value within 1e-9 relative (the reference
+   compares array identity, so it always rescales, by a ratio a few ULPs off 1, which is why a
+   web re-save is not byte-stable). Same result on real data; here a re-save is byte-exact. The one
    contract fixture with a non-proportional `durArray` (`legacy-embedded-raga-fallback`,
    `[1, 1]` against `durTot 2`) rescales on every decode in BOTH implementations; the round-trip
    test pins the reference's one-decode result for it instead of stability.

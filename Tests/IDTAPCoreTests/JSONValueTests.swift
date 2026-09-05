@@ -80,4 +80,33 @@ final class JSONValueTests: XCTestCase {
         XCTAssertEqual(findLastIndex([0.0, 0.25, 0.5], where: { -1 >= $0 }), -1)
         XCTAssertEqual(linSpace(0, 1, 3), [0, 0.5, 1])
     }
+
+    func testScannerHandlesEscapesNumbersAndErrors() throws {
+        let text = #"{"s":"a\"b\\c\/d\n\u00e9\ud83c\udfb5","n":[-0,1e3,2.5E-2,12345678901234567890,0.1],"t":true,"f":false,"z":null,"e":{},"ea":[]}"#
+        let v = try JSONValue.parse(text)
+        XCTAssertEqual(v["s"]?.stringValue, "a\"b\\c/d\né🎵")
+        XCTAssertEqual(v["n"]?.arrayValue?.compactMap(\.doubleValue), [-0.0, 1000, 0.025, 12345678901234567890, 0.1])
+        XCTAssertEqual(v["t"]?.boolValue, true)
+        XCTAssertEqual(v["f"]?.boolValue, false)
+        XCTAssertEqual(v.objectValue?["z"], .null, "subscript hides null; the object keeps it")
+        XCTAssertEqual(v["e"], .object([:]))
+        XCTAssertEqual(v["ea"], .array([]))
+        XCTAssertEqual(try JSONValue.parse(" 42 "), .number(42))
+        XCTAssertEqual(try JSONValue.parse("\"x\""), .string("x"))
+        for bad in ["{", "[1,", "{\"a\" 1}", "tru", "\"abc", "1 2", "{\"a\":1,}", "[1,]", "\"\\q\""] {
+            XCTAssertThrowsError(try JSONValue.parse(bad), bad)
+        }
+        // The scanner agrees with Foundation on every contract fixture's bytes.
+        if Contract.isPresent {
+            for entity in ["piece", "phrase", "trajectory", "raga", "meter"] {
+                let dir = Contract.directory.appendingPathComponent("fixtures/\(entity)")
+                for name in try FileManager.default.contentsOfDirectory(atPath: dir.path) where name.hasSuffix(".json") {
+                    let data = try Data(contentsOf: dir.appendingPathComponent(name))
+                    let a = try JSONValue.parse(data)
+                    let b = try JSONValue(any: JSONSerialization.jsonObject(with: data))
+                    XCTAssertEqual(a, b, name)
+                }
+            }
+        }
+    }
 }

@@ -104,13 +104,18 @@ public struct Phrase: Equatable, Sendable {
             durArrayFromTrajectories()
             // A stored durTot/durArray that disagrees with the trajectories rescales them; in
             // ordinary data both were derived from the same trajectories, so the ratios are 1.
-            if let durTot, self.durTot != durTot, let current = self.durTot, current != 0 {
+            // DIVERGENCE (deliberate): phrase.ts compares by reference and so always rescales,
+            // by a ratio a few ULPs off 1 — which is why a re-save there is not byte-stable.
+            // Here a disagreement within 1e-9 relative is no disagreement at all.
+            if let durTot, let current = self.durTot, current != 0,
+               !Phrase.nearlyEqual(current, durTot) {
                 for i in self.trajectoryGrid[0].indices {
                     self.trajectoryGrid[0][i].durTot = self.trajectoryGrid[0][i].durTot * durTot / current
                 }
                 self.durTot = durTot
             }
-            if let durArray, self.durArray != durArray, let current = self.durArray {
+            if let durArray, let current = self.durArray,
+               !(durArray.count == current.count && zip(durArray, current).allSatisfy { Phrase.nearlyEqual($0, $1) }) {
                 for i in self.trajectoryGrid[0].indices
                 where i < durArray.count && i < current.count && current[i] != 0 {
                     self.trajectoryGrid[0][i].durTot = self.trajectoryGrid[0][i].durTot * durArray[i] / current[i]
@@ -138,6 +143,10 @@ public struct Phrase: Equatable, Sendable {
             }
         }
         self.categorizationGrid = cats
+    }
+
+    static func nearlyEqual(_ a: Double, _ b: Double, rel: Double = 1e-9) -> Bool {
+        a == b || abs(a - b) <= rel * Swift.max(abs(a), abs(b))
     }
 
     // MARK: - Main-string shorthands
