@@ -2,6 +2,12 @@
 
 Branch `pkg/api`. `swift build && swift test --filter IDTAPAPITests` → **155 tests, 0 failures.**
 
+> **⚠️ PAUSED MID-STEP.** Audio events and the catalogues (`AudioEvents.swift`,
+> `Catalogues.swift`) are written and compile, and the mock server has their routes, but
+> **they have no tests at all** — the 155 above do not touch them. Read
+> "[Audio events and catalogues: written, unverified](#audio-events-and-catalogues-written-unverified)"
+> before merging or building on that surface.
+
 The swara.studio client: sign-in, every web route the app reads or writes, library and
 collection management, recording upload, an offline list cache, and a media cache. No
 dependency on any other package in the repo, and nothing in the test suite ever contacts the
@@ -28,6 +34,8 @@ real server.
 | Recordings catalogue | `Recordings.swift` | real |
 | Collections: list, CRUD, membership | `Collections.swift` | real |
 | Recording upload (multipart, streamed) | `Upload.swift`, `Multipart.swift` | real |
+| Audio events (list, register, edit, delete) | `AudioEvents.swift` | **compiles, UNTESTED** |
+| Catalogues (musicians, ragas, locations…) | `Catalogues.swift` | **compiles, UNTESTED** |
 | Spectrogram / melograph jobs + polling | `Upload.swift` | real |
 | Media download + cache + resume | `Download.swift`, `MediaCache.swift` | real |
 | gunzip `spec_data.gz` → `spec_data.u8` | `Gzip.swift` | real (zlib) |
@@ -246,17 +254,67 @@ redirect for native sign-in`, branch `feat/native-auth-redirect`, worktree
   `makeSpectrograms` / `makeMelograph` are for re-running after the sa estimate is corrected,
   which is the usual reason — the spectrogram's axis is drawn relative to sa.
 
+## Audio events and catalogues: written, unverified
+
+Work was paused part-way through this step. What exists:
+
+**Implemented and compiling, with mock-server routes, but NOT covered by a single test:**
+
+- `AudioEvents.swift` — `audioEvents()` / `audioEventsJSON()` (`AudioEventSummary` with its
+  tracks as `[AudioEventRecording]`), `initializeAudioEvent(name:eventType:)`,
+  `saveAudioMetadata(id:updates:addMusicians:)`, `updateAudioRecording(id:updates:audioEventID:trackIndex:)`,
+  `updateSaEstimate(audioEventID:trackIndex:recordingID:saEstimate:verified:octaveOffset:)`,
+  `deleteRecording(id:)`, `deleteAudioEvent(id:)`, `cleanEmptyAudioEvent(id:timeout:)`,
+  plus `RecordingDate` and `RecordingLocation`.
+- `Catalogues.swift` — `musicians()`, `sortedMusicians(verbose:)`, `gharanas()`,
+  `ragaNames()`, `instrumentNames(melodyOnly:)`, `eventTypeNames()`,
+  `performanceSectionNames()`, `locationCatalogue()`, and the five `add…` writes.
+  Types: `Musician`, `MusicianDraft`, `Gharana`, `LocationCatalogue`.
+- `MockServer` gained all of those routes, reproducing the server's behaviour including the
+  `/cleanEmptyDoc` hang described below.
+- `Recordings.swift` was refactored: the `musicians` / `raags` object decoding moved into a
+  shared `MusicianTable` so the soloist-first ordering cannot drift between an
+  audioRecordings document and the copy nested in an audio event. **That refactor IS covered**
+  — the nine `RecordingsTests` still pass.
+
+**So: treat everything in those two files as a first draft.** The decoders in particular have
+never been run against even a fixture — `AudioEventDocument`, `Musician` (whose document keys
+have spaces and title case), and `LocationCatalogue` are exactly the kind of hand-written
+decoding that is wrong until a test says otherwise.
+
+**What is missing to finish the step:** a test file per file, in the shape of the existing
+ones — mapping a fixture document to a summary, the owner-vs-editor 403s
+(`saveAudioMetadata` and `updateSaEstimate` need edit on the EVENT; `deleteRecording` and
+`deleteAudioEvent` need ownership), the track-renumbering `deleteRecording` triggers, and the
+two different shapes `/getSortedMusicians` returns depending on `verbose`.
+
+### Two server findings from this step, worth acting on independently
+
+1. **`/updateAudioEvent` does not exist.** The route that writes an audio event's own fields
+   is `/saveAudioMetadata` (`{_id, updates, addMusicians}`), which `$set`s `updates` verbatim
+   and **upserts** — an id that is not there creates a document rather than 404ing. It also
+   reads `addMusicians.length` with no guard, so omitting that key is a 500; the client
+   always sends an array.
+
+2. **`/cleanEmptyDoc` never answers unless it deletes.** `if (Object.keys(result).length <= 2)
+   { … res.json(…) }` has no `else` branch (server.ts:1273-1288), so for any document it
+   considers non-empty the request simply hangs until the server's own 10-minute timeout.
+   Worse, a freshly initialised event has three keys once `_id` is projected away
+   (`userID`, `permissions`, `explicitPermissions`), so the "user backed out of the upload
+   form" case this route exists for **may never fire at all**. `cleanEmptyAudioEvent` works
+   around it with a short timeout and reads a timeout as "not empty, nothing done" — but the
+   real fix is a server PR adding the `else`, which has NOT been written.
+
 ## Not done
 
 - **Nothing has been run against the real swara.studio.** That needs Jon at the browser, and
   no write path — save, upload, clone, delete — has been exercised against it at all.
 - No offline cache for recordings, collections, users or display presets — only the
   transcription list.
-- Audio events themselves are not modelled: `/getAllAudioEventMetadata`,
-  `/initializeAudioEvent`, `/updateAudioEvent` and friends are absent, so an upload can
-  attach to an event by id but cannot create or edit the event's own metadata.
-- No musicians, ragas-catalogue, saved queries, excel/json export, instrumentation editing,
-  or recording deletion (`/deleteRecording`).
+- Audio events and the catalogues are written but UNTESTED — see the section above.
+- No saved queries, excel/json export, or instrumentation editing.
+- `/getGharana` (one musician's gharana) is not wrapped; `gharanas()` and `musicians()`
+  between them cover it.
 - `updateTranscriptionOwner` needs the new owner's uid and name; `transferTranscription`
   fills that from a `UserSummary`, but there is no search — `users()` returns everyone and the
   UI must filter.

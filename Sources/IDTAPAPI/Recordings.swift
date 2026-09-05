@@ -90,7 +90,6 @@ struct RecordingDocument: Decodable, Permissioned {
         case parentTrackNumber, fileNumber, saEstimate, saVerified, octOffset, fundamental
         case userID, explicitPermissions, performers
     }
-    struct MusicianEntry: Decodable { var instrument: String?; var role: String?; var gharana: String? }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -125,21 +124,14 @@ struct RecordingDocument: Decodable, Permissioned {
         explicitPermissions = try? c.decodeIfPresent(ExplicitPermissions.self, forKey: .explicitPermissions)
 
         // `musicians` and `raags` are dictionaries keyed by name, not arrays.
-        let entries = (try? c.decodeIfPresent([String: MusicianEntry].self, forKey: .musicians)) ?? [:]
-        var people = entries.map { RecordingMusician(name: $0.key, instrument: $0.value.instrument,
-                                                     role: $0.value.role, gharana: $0.value.gharana) }
-            .sorted { $0.name < $1.name }
+        var people = MusicianTable.people(in: c, forKey: .musicians)
         // Legacy documents carry only a `performers` array of names; the web player falls
         // back to the musicians keys, so the two are the same list from opposite directions.
         if people.isEmpty, let names = try? c.decodeIfPresent([String].self, forKey: .performers) {
             people = names.map { RecordingMusician(name: $0) }
         }
-        // Soloist first — it is what a list row leads with.
-        musicians = people.filter(\.isSoloist) + people.filter { !$0.isSoloist }
-
-        struct AnyRaag: Decodable { init(from decoder: Decoder) throws {} }
-        let raags = (try? c.decodeIfPresent([String: AnyRaag].self, forKey: .raags)) ?? [:]
-        raagNames = raags.keys.sorted()
+        musicians = people
+        raagNames = MusicianTable.raagNames(in: c, forKey: .raags)
     }
 
     func summary(actorID: String?) -> RecordingSummary {
@@ -187,5 +179,27 @@ extension IDTAPClient {
         if currentUser == nil, isSignedIn { _ = await restoreSession() }
         let actor = currentUser?.uid
         return docs.map { $0.summary(actorID: actor) }
+    }
+}
+
+/// `musicians` and `raags` are objects keyed by name, in both the audioRecordings documents
+/// and the recordings nested inside an audio event. Decoded in one place so the
+/// soloist-first ordering cannot drift between the two.
+enum MusicianTable {
+    struct Entry: Decodable { var instrument: String?; var role: String?; var gharana: String? }
+    /// Ordered soloist first, then by name — it is what a list row leads with.
+    static func people<K: CodingKey>(in container: KeyedDecodingContainer<K>, forKey key: K) -> [RecordingMusician] {
+        let entries = ((try? container.decodeIfPresent([String: Entry].self, forKey: key)) ?? [:]) ?? [:]
+        let people = entries.map {
+            RecordingMusician(name: $0.key, instrument: $0.value.instrument,
+                              role: $0.value.role, gharana: $0.value.gharana)
+        }.sorted { $0.name < $1.name }
+        return people.filter(\.isSoloist) + people.filter { !$0.isSoloist }
+    }
+
+    struct AnyRaag: Decodable { init(from decoder: Decoder) throws {} }
+    static func raagNames<K: CodingKey>(in container: KeyedDecodingContainer<K>, forKey key: K) -> [String] {
+        let raags = ((try? container.decodeIfPresent([String: AnyRaag].self, forKey: key)) ?? [:]) ?? [:]
+        return raags.keys.sorted()
     }
 }

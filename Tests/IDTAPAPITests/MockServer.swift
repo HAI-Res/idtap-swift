@@ -59,6 +59,15 @@ final class MockServer: @unchecked Sendable {
     /// Ids handed out by inserts, in order, so a test can predict them.
     var nextInsertedID = "000000000000000000000001"
     var userDocs: [[String: Any]] = []
+    var musicianDocs: [[String: Any]] = []
+    var gharanaDocs: [[String: Any]] = []
+    var ragaNames: [String] = []
+    var instrumentDocs: [[String: Any]] = []
+    var eventTypeNames: [String] = []
+    var performanceSectionNames: [String] = []
+    /// The single location document: continent -> country -> [city].
+    var locationDoc: [String: [String: [String]]] = [:]
+    var recordingDocs: [[String: Any]] = []
     var audioEventDocs: [[String: Any]] = []
     /// Recording ids whose spectrogram / melograph exist on disk.
     var spectrogramsReady: Set<String> = []
@@ -135,6 +144,18 @@ final class MockServer: @unchecked Sendable {
         if (ep?["view"] as? [String])?.contains(meUID) == true { return true }
         if let p = doc["permissions"] as? String { return p == "Public" || p == "Publicly Editable" }
         return false
+    }
+
+    /// `$set` with a dotted Mongo path, which is how saveAudioMetadata addresses a nested
+    /// track (`recordings.0.musicians`).
+    static func applyDotted(_ doc: [String: Any], _ path: String, _ value: Any) -> [String: Any] {
+        var doc = doc
+        let parts = path.split(separator: ".").map(String.init)
+        guard parts.count > 1 else { doc[path] = value; return doc }
+        let head = doc[parts[0]] as? [String: Any] ?? [:]
+        let rest = parts.dropFirst().joined(separator: ".")
+        doc[parts[0]] = applyDotted(head, rest, value)
+        return doc
     }
 
     /// Collections carry the OBJECT permissions shape, so edit lives at
@@ -265,7 +286,11 @@ final class MockServer: @unchecked Sendable {
                           "/updateCollection", "/deleteCollection", "/newUploadFile",
                           "/makeSpectrograms", "/makeMelograph",
                           "/addRecordingToCollection", "/removeRecordingFromCollection",
-                          "/addAudioEventToCollection", "/removeAudioEventFromCollection"].contains(head.path)
+                          "/addAudioEventToCollection", "/removeAudioEventFromCollection",
+                          "/initializeAudioEvent", "/cleanEmptyDoc", "/saveAudioMetadata",
+                          "/updateAudioRecording", "/updateSaEstimate", "/deleteRecording",
+                          "/deleteAudioEvent", "/addMusicianToDB", "/addGharanaToDB",
+                          "/addCountryToDB", "/addCityToDB", "/addRaagToDB"].contains(head.path)
         if isMutation && head.headers["x-idtap-client"] != "web" {
             respond(json(403, #"{"error":"missing client header"}"#)); return
         }
@@ -478,6 +503,255 @@ final class MockServer: @unchecked Sendable {
             let before = savedSettings.count
             savedSettings.removeAll { $0["uniqueId"] as? String == uniqueId }
             respond(json(200, #"{"acknowledged":true,"modifiedCount":\#(before == savedSettings.count ? 0 : 1)}"#))
+
+        // --- audio events ---
+
+        case ("GET", "/getAllAudioEventMetadata"):
+            let sorted = audioEventDocs.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: sorted), encoding: .utf8)!))
+
+        case ("POST", "/initializeAudioEvent"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            let obj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let aeID = mintID()
+            var doc: [String: Any] = [
+                "_id": aeID, "userID": meUID, "permissions": "Public",
+                "explicitPermissions": ["publicView": true, "edit": [String](), "view": [String]()],
+            ]
+            if let name = obj["name"] as? String { doc["name"] = name }
+            if let type = obj["eventType"] as? String { doc["event type"] = type }
+            audioEventDocs.append(doc)
+            respond(json(200, #"{"acknowledged":true,"insertedId":"\#(aeID)"}"#))
+
+        case ("DELETE", "/cleanEmptyDoc"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let aeID = obj["_id"] as? String else { respond(json(400, "{}")); return }
+            guard let idx = audioEventDocs.firstIndex(where: { $0["_id"] as? String == aeID }) else {
+                respond(HTTPResponseBuilder.response(status: 404, headers: extra,
+                                                     body: Data("Audio event not found".utf8)))
+                return
+            }
+            // The real route counts the document's keys with _id projected away and only
+            // answers when it deletes — there is NO else branch (server.ts:1273-1288), so a
+            // non-empty document leaves the request hanging. Reproduced deliberately: the
+            // client's short timeout is the only thing standing between that and a spinner
+            // that never stops.
+            if audioEventDocs[idx].count - 1 <= 2 {
+                audioEventDocs.remove(at: idx)
+                respond(json(200, #"{"acknowledged":true,"deletedCount":1}"#))
+            }
+            // else: no response, on purpose
+
+        case ("POST", "/saveAudioMetadata"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let aeID = obj["_id"] as? String,
+                  let updates = obj["updates"] as? [String: Any],
+                  let add = obj["addMusicians"] as? [[String: Any]] else {
+                // the server reads addMusicians.length with no guard: a missing one is a 500
+                respond(HTTPResponseBuilder.response(status: 500, headers: extra)); return
+            }
+            if let idx = audioEventDocs.firstIndex(where: { $0["_id"] as? String == aeID }) {
+                guard canEditDoc(audioEventDocs[idx]) else {
+                    respond(json(403, #"{"error":"forbidden"}"#)); return
+                }
+                for (k, v) in updates { audioEventDocs[idx] = MockServer.applyDotted(audioEventDocs[idx], k, v) }
+            } else {
+                // upsert: an id that is not there creates the document rather than 404ing
+                var doc: [String: Any] = ["_id": aeID]
+                for (k, v) in updates { doc = MockServer.applyDotted(doc, k, v) }
+                audioEventDocs.append(doc)
+            }
+            musicianDocs.append(contentsOf: add)
+            respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
+
+        case ("POST", "/updateAudioRecording"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let recID = obj["_id"] as? String,
+                  let updates = obj["updates"] as? [String: Any] else { respond(json(400, "{}")); return }
+            guard let idx = recordingDocs.firstIndex(where: { $0["_id"] as? String == recID }) else {
+                respond(json(404, #"{"error":"not found"}"#)); return
+            }
+            guard canEditDoc(recordingDocs[idx]) else { respond(json(403, #"{"error":"forbidden"}"#)); return }
+            for (k, v) in updates { recordingDocs[idx][k] = v }
+            recordingDocs[idx]["dateModified"] = "2026-01-01T00:00:00.000Z"
+            // the nested copy inside the audio event, when the caller named it
+            if let aeID = obj["ae_id"] as? String,
+               let track = obj["parentTrackNum"],
+               let aeIdx = audioEventDocs.firstIndex(where: { $0["_id"] as? String == aeID }) {
+                let trackKey = "\(track)"
+                var recordings = audioEventDocs[aeIdx]["recordings"] as? [String: Any] ?? [:]
+                var nested = recordings[trackKey] as? [String: Any] ?? [:]
+                for (k, v) in updates where k != "_id" { nested[k] = v }
+                nested["audioFileId"] = recID
+                recordings[trackKey] = nested
+                audioEventDocs[aeIdx]["recordings"] = recordings
+            }
+            respond(json(200, #"{"acknowledged":true,"matchedCount":1,"modifiedCount":1}"#))
+
+        case ("POST", "/updateSaEstimate"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let aeID = obj["aeID"] as? String, let recID = obj["recID"] as? String,
+                  let track = obj["recIdx"] else { respond(json(400, "{}")); return }
+            guard let aeIdx = audioEventDocs.firstIndex(where: { $0["_id"] as? String == aeID }) else {
+                respond(json(404, #"{"error":"not found"}"#)); return
+            }
+            // EDIT on the AUDIO EVENT, not on the recording
+            guard canEditDoc(audioEventDocs[aeIdx]) else { respond(json(403, #"{"error":"forbidden"}"#)); return }
+            var recordings = audioEventDocs[aeIdx]["recordings"] as? [String: Any] ?? [:]
+            var nested = recordings["\(track)"] as? [String: Any] ?? [:]
+            nested["saEstimate"] = obj["saEstimate"]
+            nested["saVerified"] = obj["verified"]
+            nested["octOffset"] = obj["octOffset"]
+            recordings["\(track)"] = nested
+            audioEventDocs[aeIdx]["recordings"] = recordings
+            if let rIdx = recordingDocs.firstIndex(where: { $0["_id"] as? String == recID }) {
+                recordingDocs[rIdx]["saEstimate"] = obj["saEstimate"]
+                recordingDocs[rIdx]["saVerified"] = obj["verified"]
+                recordingDocs[rIdx]["octOffset"] = obj["octOffset"]
+            }
+            respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
+
+        case ("DELETE", "/deleteRecording"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let recID = obj["_id"] as? String else { respond(json(400, "{}")); return }
+            guard let idx = recordingDocs.firstIndex(where: { $0["_id"] as? String == recID }) else {
+                respond(HTTPResponseBuilder.response(status: 404, headers: extra,
+                                                     body: Data("Recording not found".utf8)))
+                return
+            }
+            guard recordingDocs[idx]["userID"] as? String == meUID else {
+                respond(json(403, #"{"error":"forbidden"}"#)); return
+            }
+            let parentID = recordingDocs[idx]["parentID"] as? String
+            recordingDocs.remove(at: idx)
+            // the server also drops it from its event and RENUMBERS the remaining tracks
+            if let parentID, let aeIdx = audioEventDocs.firstIndex(where: { $0["_id"] as? String == parentID }) {
+                let recordings = audioEventDocs[aeIdx]["recordings"] as? [String: Any] ?? [:]
+                let kept = recordings.keys.sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
+                    .compactMap { recordings[$0] as? [String: Any] }
+                    .filter { $0["audioFileId"] as? String != recID }
+                var renumbered: [String: Any] = [:]
+                for (i, var rec) in kept.enumerated() {
+                    rec["parentTrackNumber"] = i
+                    renumbered["\(i)"] = rec
+                }
+                audioEventDocs[aeIdx]["recordings"] = renumbered
+            }
+            respond(json(200, #"{"acknowledged":true,"deletedCount":1}"#))
+
+        case ("DELETE", "/deleteAudioEvent"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let aeID = obj["_id"] as? String else { respond(json(400, "{}")); return }
+            guard let idx = audioEventDocs.firstIndex(where: { $0["_id"] as? String == aeID }) else {
+                respond(HTTPResponseBuilder.response(status: 404, headers: extra,
+                                                     body: Data("Audio event not found".utf8)))
+                return
+            }
+            guard audioEventDocs[idx]["userID"] as? String == meUID else {
+                respond(json(403, #"{"error":"forbidden"}"#)); return
+            }
+            // every recording in it goes too
+            let recordings = audioEventDocs[idx]["recordings"] as? [String: Any] ?? [:]
+            let doomed = Set(recordings.values.compactMap { ($0 as? [String: Any])?["audioFileId"] as? String })
+            recordingDocs.removeAll { doomed.contains($0["_id"] as? String ?? "") }
+            audioEventDocs.remove(at: idx)
+            respond(json(200, #"{"acknowledged":true,"deletedCount":1}"#))
+
+        // --- catalogues ---
+
+        case ("GET", "/getAllMusicians"):
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: musicianDocs), encoding: .utf8)!))
+
+        case ("GET", "/getSortedMusicians"):
+            let sorted = musicianDocs.sorted {
+                ($0["Last Name"] as? String ?? "") < ($1["Last Name"] as? String ?? "")
+            }
+            if head.query["verbose"] == "true" {
+                let projected = sorted.map { doc -> [String: Any] in
+                    var out: [String: Any] = [:]
+                    for key in ["Initial Name", "First Name", "Last Name", "Middle Name"] {
+                        if let v = doc[key] { out[key] = v }
+                    }
+                    return out
+                }
+                respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: projected), encoding: .utf8)!))
+            } else {
+                // a bare array of strings, a different shape from the verbose one
+                let names = sorted.compactMap { $0["Initial Name"] as? String }
+                respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: names), encoding: .utf8)!))
+            }
+
+        case ("GET", "/getAllGharanas"):
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: gharanaDocs), encoding: .utf8)!))
+
+        case ("GET", "/getRagaNames"):
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: ragaNames.sorted()), encoding: .utf8)!))
+
+        case ("GET", "/getInstruments"):
+            // `if (req.query.melody)` — any value at all turns the filter on
+            let filtered = head.query["melody"] != nil
+                ? instrumentDocs.filter { $0["kind"] as? String == "melody" }
+                : instrumentDocs
+            let names = filtered.compactMap { $0["name"] as? String }
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: names), encoding: .utf8)!))
+
+        case ("GET", "/getEventTypes"):
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: eventTypeNames), encoding: .utf8)!))
+
+        case ("GET", "/getPerformanceSections"):
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: performanceSectionNames), encoding: .utf8)!))
+
+        case ("GET", "/getLocationObject"):
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: locationDoc), encoding: .utf8)!))
+
+        case ("POST", "/addMusicianToDB"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                respond(json(400, "{}")); return
+            }
+            // the route rewrites camelCase body keys into the spaced document keys
+            musicianDocs.append([
+                "Initial Name": obj["initName"] ?? "", "Gharana": obj["gharana"] ?? "",
+                "Full Name": obj["fullName"] ?? "", "Instrument": obj["instrument"] ?? "",
+            ])
+            respond(json(200, #"{"acknowledged":true,"insertedId":"\#(mintID())"}"#))
+
+        case ("POST", "/addGharanaToDB"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                respond(json(400, "{}")); return
+            }
+            gharanaDocs.append(["name": obj["name"] ?? "", "members": obj["members"] ?? [String]()])
+            respond(json(200, #"{"acknowledged":true,"insertedId":"\#(mintID())"}"#))
+
+        case ("POST", "/addCountryToDB"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let country = obj["country"] as? String,
+                  let continent = obj["continent"] as? String else { respond(json(400, "{}")); return }
+            locationDoc[continent, default: [:]][country] = []
+            respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
+
+        case ("POST", "/addCityToDB"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let city = obj["city"] as? String, let country = obj["country"] as? String,
+                  let continent = obj["continent"] as? String else { respond(json(400, "{}")); return }
+            locationDoc[continent, default: [:]][country, default: []].append(city)
+            respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
+
+        case ("POST", "/addRaagToDB"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let name = obj["raag"] as? String else { respond(json(400, "{}")); return }
+            ragaNames.append(name)
+            respond(json(200, #"{"acknowledged":true,"insertedId":"\#(mintID())"}"#))
 
         // --- users ---
 
