@@ -257,11 +257,16 @@ public struct Phrase: Equatable, Sendable {
                     total += trajs[j].durTot
                     j += 1
                 }
+                // DIVERGENCE (deliberate): the reference rebuilds the silent trajectory from
+                // scratch, so a vocal silence reloaded with the (stripped) instrumentation gains
+                // a sitar pluck and the document is not byte-stable. Keep what it had.
                 result.append(Trajectory(id: 12,
                                          pitches: [],
                                          durTot: total,
+                                         articulations: current.articulations,
                                          fundID12: current.fundID12 ?? raga?.fundamental,
                                          instrumentation: current.instrumentation,
+                                         groupId: current.groupId,
                                          uniqueId: current.uniqueId))
                 i = j
             }
@@ -324,17 +329,18 @@ public struct Phrase: Equatable, Sendable {
 
     public static func fromJSON(_ obj: JSONValue,
                                 ratios: Ratios? = nil,
-                                fundamental: Double? = nil) -> Phrase {
+                                fundamental: Double? = nil,
+                                instrument: Instrument? = nil) -> Phrase {
         // Threaded context wins; a legacy phrase's own embedded raga is the fallback (PHRASE-2).
         let phraseRaga = obj["raga"].map(Raga.fromJSON)
         let r = ratios ?? phraseRaga?.stratifiedRatios
         let f = fundamental ?? phraseRaga?.fundamental
 
         let grid = obj.array("trajectoryGrid")?.map { row in
-            (row.arrayValue ?? []).map { Trajectory.fromJSON($0, ratios: r, fundamental: f) }
+            (row.arrayValue ?? []).map { Trajectory.fromJSON($0, ratios: r, fundamental: f, instrument: instrument) }
         }
         let trajectories = obj.array("trajectories")?.map {
-            Trajectory.fromJSON($0, ratios: r, fundamental: f)
+            Trajectory.fromJSON($0, ratios: r, fundamental: f, instrument: instrument)
         }
 
         func chikariMap(_ v: JSONValue?) -> [String: Chikari] {

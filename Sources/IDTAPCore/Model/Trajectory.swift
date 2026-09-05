@@ -489,7 +489,8 @@ public struct Trajectory: Equatable, Sendable {
 
     public static func fromJSON(_ obj: JSONValue,
                                 ratios: Ratios? = nil,
-                                fundamental: Double? = nil) -> Trajectory {
+                                fundamental: Double? = nil,
+                                instrument: Instrument? = nil) -> Trajectory {
         var articulations: [String: Articulation] = [:]
         if let arts = obj.object("articulations") {
             for (k, v) in arts where !v.isNull {
@@ -498,7 +499,9 @@ public struct Trajectory: Equatable, Sendable {
         }
         // `instrumentation` is stripped from new output; legacy rows still carry it, and the TS
         // loader spreads it straight back into the constructor, so honour it when present.
-        let inst = obj.string("instrumentation").flatMap(Instrument.init(rawValue:)) ?? .sitar
+        // Threaded from the piece's track when loading a document (context wins); the legacy
+        // embedded string is the fallback.
+        let inst = instrument ?? obj.string("instrumentation").flatMap(Instrument.init(rawValue:)) ?? .sitar
         return Trajectory(
             id: obj.int("id") ?? 0,
             pitches: (obj.array("pitches") ?? []).map { Pitch.fromJSON($0, ratios: ratios, fundamental: fundamental) },

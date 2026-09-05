@@ -1,10 +1,10 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, third pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, fourth pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
-M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **111 tests, 0 failures**.
+M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **145 tests, 0 failures**.
 Every idtap-contract fixture file passes (62 files under `fixtures/`: pitch 23, raga 6,
 trajectory 19, phrase 2, piece 5, articulation 1, automation 1, chikari 2, group 1, meter 2).
 The conformance harness skips with a message when the checkout is absent and hard-fails under
@@ -140,6 +140,49 @@ The test asserts `fromJSON < 1 s` and the two builders `< 2 s` in debug and prin
 `testMeasureFromJSON` is the XCTest `measure` baseline. Encoding is now the largest cost (the
 JavaScript-compatible number formatting); it only runs on save.
 
+## Editing (M4 foundation, `Sources/IDTAPCore/Edit/`)
+
+Pure model operations, no UI, each a `mutating` method on `Piece` that throws `EditError` and
+ends with `settleAfterEdit(track:)` — the invariant pass the web runs after an edit:
+`phrase.reset()` on every phrase of the track (durTot/durArray from trajectories, start times,
+nums, phraseIdx), `piece.durArrayFromPhrases()`, `ensureStringSynchronization()`,
+`updateStartTimes()`; plus dropping zero-length trajectories. It is idempotent.
+
+Trajectories are addressed by `TrajectoryLocation(track, phraseIdx, stringIdx, trajIdx)` —
+the index into `trajectoryGrid[stringIdx]`; `piece.location(ofTrajectory: uniqueId)` finds one,
+`previousLocation(onSameString:)` / `nextLocation(onSameString:)` walk across phrases.
+
+| Operation | Web source | Notes |
+|---|---|---|
+| `insertSilentTrajectoryLeft/Right(at:duration:)` | TranscriptionLayer.vue:3941 / 4008 | carves 0.1 s (a tenth of a short trajectory) off the first/last segment; refuses silent trajectories and silent neighbours |
+| `insertFixedTrajectoryLeft/Right(at:duration:)` | :4048 / 4115 | fixed on the first/last pitch; pluck and starting consonant move left, ending consonant moves right |
+| `deleteTrajectories(at:)` / `deleteTrajectory(at:)` | :3242 | each becomes silence of the same length, then `consolidateSilentTrajs` per phrase |
+| `insertPhraseDivision(track:phraseIdx:at:)` → new phrase id | :7108 | snaps to a group's / trajectory's nearer end on the main string, or splits a silence at the exact time on both strings; later chikaris move re-keyed; the second string is redistributed (spanning trajectory split); new phrase is never a section start |
+| `deletePhraseDivision(track:phraseIdx:)` | :3155 | merges into the previous phrase (chikaris re-keyed by its duration, strings appended, ad-hoc categories unioned, section metadata dropped), then `consolidateContinuousTrajectories` |
+| `dragDotTimes(at:)`, `constrainDragDotTime(at:dot:time:options:)` | :4284 | dots on a phrase division are locked; ≥ `minTrajDur` (10 ms) from a sounding neighbour, free up to a silent one |
+| `moveDragDot(at:dot:time:logFreq:options:)` → applied (time, logFreq) | :4541 + :4701 | constrain → sargam magnet or attachment (across a silence within 0.05 log2 and 0.05 s; next to a sounding neighbour within 0.05 log2) → pitch via `raga.pitchFromLogFreq` (fixed/vibrato move both pitches) → durations (inner dot reshapes `durArray`; end dots move the boundary, the neighbour absorbs it; chikaris follow a moved phrase start) → krintin keys → settle |
+| `nudgeDragDot(at:dot:_:alted:sargamMagnet:options:)` | :6054 | 10 ms / 0.0025 log2 per step, ×5 alted; magnet steps through `raga.swaraObjects` with octave wrap |
+| `nudgeSlope(at:_:)`, `setSlope(at:_:)` | :6035, EditorComponent `alterSlope` | 0.1 log2 steps, clamped to slope 1…8; only ids 2…5 |
+| `createGroup(track:phraseIdx:stringIdx:trajIdxs:)`, `addTrajectory(at:toGroup:)` | :3924, group.ts | members sorted by num, must be contiguous; sets `groupId` on members |
+| `Trajectory.updateKrintinArticulations()` | :4646 | re-keys hammer/slide articulations to the segment boundaries; run after every duration change on ids 7…11 |
+| `Phrase.trajIdxFromTime(_:stringIdx:)`, `consolidateContinuousTrajectories()` | phrase.ts | ported |
+
+`DragDotOptions` carries `minTrajDur`, the two attachment thresholds (the web's time threshold
+scales with zoom: 0.05 s at the default zoom) and an optional `sargamMagnetLogFreqs` list.
+
+**Undo by snapshot.** `Piece` is a value type with no reference cycles: `let before = piece`
+before any of the operations above and `piece = before` restores it exactly (every
+`EditTests` case asserts `piece == reload(piece)` after the edit, and the delete test asserts
+the snapshot restore). All operations are safe to undo by value replacement; none holds state
+outside the Piece. The only non-determinism is fresh `uniqueId`s for trajectories/phrases an
+operation creates, which is what makes the snapshot the right undo primitive (an inverse
+operation would mint different ids). A failed operation (throws) leaves the piece unchanged —
+validation happens before mutation.
+
+**Not ported (M4 later):** meter editing (grow/offset/tempo/trim), `nudgePhraseDiv`,
+`insertNewChikari`, trajectory type changes, vowel/consonant editing, section editing, the
+selection model itself.
+
 ## Ported / stubbed / not ported
 
 - **Ported with reference-checked values:** Pitch (all), Raga (`stratifiedRatios` with the
@@ -183,6 +226,18 @@ JavaScript-compatible number formatting); it only runs on save.
 7. **`pitchFromLogFreq`** takes swara/oct/raised from the quantised pitch itself (idtap#26);
    `getFrequencies` is derived from `getPitches` (idtap#25). Both are the fixed behaviour, not
    the historical one.
+8. **`consolidateSilentTrajs`** keeps a silence's articulations and `groupId`; the reference
+   rebuilds it from a stripped instrumentation, so a vocal silence gains a sitar pluck and a
+   grouped silence leaves its group on reload. `Piece.fromJSON` threads the track's Instrument
+   into every trajectory (context wins, the legacy embedded string is the fallback) so a
+   reloaded Piece equals the in-memory one.
+9. **Editing**: krintin articulations are re-keyed after every duration change, not only
+   after a drag; a drag-dot attachment applies both the attached pitch and the attached time
+   (the web's release applies the pitch but the un-attached time; its nudge applies both);
+   a single-pitch fixed trajectory re-pitches from either dot (the web needs two stored
+   pitches); the second-string split reads the pitches before truncating them (the web's
+   inline copy in insertNewPhraseDiv did not; its `handleString2TrajectoryNudging` does);
+   zero-length trajectories are dropped on settle.
 
 ## Test data
 
