@@ -163,6 +163,17 @@ final class ClientIntegrationTests: XCTestCase {
         XCTAssertEqual(list.count, 4)
     }
 
+    func testTranscriptionsIdentifiesUsEvenWithoutAnExplicitRestore() async throws {
+        store.setToken("session.jwt.v1", for: server.baseURL.absoluteString)
+        server.transcriptionsJSON = TranscriptionFixtures.projection
+        let client = makeClient()
+        // deliberately no restoreSession(): canEdit must still be right
+        let list = try await client.transcriptions()
+        XCTAssertTrue(list[0].canEdit, "the document we own")
+        XCTAssertEqual(client.currentUser?.uid, TranscriptionFixtures.me)
+        XCTAssertEqual(server.requests(path: "/session/me").count, 1)
+    }
+
     func testRawDocumentPassthrough() async throws {
         store.setToken("session.jwt.v1", for: server.baseURL.absoluteString)
         let client = makeClient()

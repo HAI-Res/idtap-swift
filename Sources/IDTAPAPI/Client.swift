@@ -255,6 +255,10 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
             URLQueryItem(name: "newPermissions", value: JSONQuery.bool(true)),
         ])
         let docs = try IDTAPJSON.decoder().decode([TranscriptionDocument].self, from: data)
+        // canEdit is computed against *us*, so we need to know who we are. A caller that
+        // restored a token but never asked /session/me would otherwise get a library where
+        // nothing is editable.
+        if currentUser == nil, isSignedIn { _ = await restoreSession() }
         let actor = currentUser?.uid
         return docs.map { $0.summary(actorID: actor) }
     }
