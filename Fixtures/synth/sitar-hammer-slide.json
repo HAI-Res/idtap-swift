@@ -1,0 +1,48 @@
+{
+  "duration": 1.6,
+  "meterPulses": [],
+  "name": "sitar-hammer-slide",
+  "renderSeconds": 1.6,
+  "summary": "The three quieter excitations \u2014 hammer-on, hammer-off and slide \u2014 on one string, to check that the amplitude ordering survives on both sides.",
+  "tracks": [
+    {
+      "instrument": "sitar",
+      "instrumentationName": "Sitar",
+      "strings": [
+        {
+          "segments": [
+            {
+              "articulations": [
+                {
+                  "amplitude": 0.5,
+                  "kind": "hammerOff",
+                  "time": 0.1
+                },
+                {
+                  "amplitude": 0.3,
+                  "kind": "hammerOn",
+                  "time": 0.6
+                },
+                {
+                  "amplitude": 0.1,
+                  "kind": "slide",
+                  "time": 1.1
+                }
+              ],
+              "duration": 1.6,
+              "fromSilence": true,
+              "start": 0,
+              "sweep": {
+                "fromHz": 330,
+                "points": 321,
+                "toHz": 330
+              },
+              "toSilence": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "tuningTones": []
+}

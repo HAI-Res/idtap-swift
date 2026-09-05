@@ -1,7 +1,8 @@
 # HANDOFF — IDTAPDSP + IDTAPAudio
 
 Owner: the `swift-audio` worker, branch `pkg/audio`. Updated 2026-09-05 after the merge of
-`origin/main` at `a2decfa`. `swift test --filter IDTAPAudioTests` is green: 42 tests.
+`origin/main` at `89600a7`. `swift test --filter IDTAPAudioTests` is green: 47 tests; the whole
+suite is 520, 2 skipped, 0 failures.
 
 Read this next to `docs/briefs/audio.md`, which says what was asked for, and `PLAN.md`, which
 says why the engine is shaped this way.
@@ -19,9 +20,18 @@ frequency and a gain once per sub-block and interpolates between.
 **Sub-blocks are anchored to musical time, not to the output block.** A sub-block ends at the
 next multiple of 32 *musical* frames, so a render is bit-identical however the caller carves it
 up. Two things follow that are worth more than they cost: the offline renderer in the tests
-produces exactly what the device produces (`testRenderIsIndependentOfBlockSize` pins this at
-1e-6 across buffer sizes of 512 and 337), and — with the loop points snapped to whole musical
-frames — every pass of a loop reproduces the one before it exactly.
+produces **bit-identical** output to the device, and — with the loop points snapped to whole
+musical frames — every pass of a loop reproduces the one before it exactly.
+
+Bit-identical needed one more thing than the grid. A caller's buffer can end inside a 32-frame
+musical cell, and if the parameter updates follow the truncated slice they move with the buffer
+size. So every continuous parameter is evaluated over the whole cell — the frequency at the
+cell's end, the gain at its midpoint — while the ramp increment is recomputed over the frames
+that remain, which comes out to the same increment on the continuation. Events still fire over
+the slice actually rendered. `testRenderIsIndependentOfBlockSize` asserts exact equality across
+buffers of 1, 7, 32, 64, 337, 480 and 1024 frames, and
+`testBlockSizeIndependenceHoldsForEveryVoice` does the same for a delay line, a filter cascade
+and a per-sample noise source.
 
 **Noise is a function of musical time, not of state.** Every stochastic source — the pluck
 burst, the sarangi's bow, the Klatt breathiness and aspiration — is drawn from a counter-based
@@ -90,8 +100,17 @@ Together those are worth up to ~30 cents near 900 Hz. Measured, on the offline r
 
 A glide from 220 to 440 measures 311.5 Hz at its midpoint against a geometric 311.13 (0.13 %).
 
-The piece fundamental for the tracking low-pass comes from `Score.tuningTones[0]`; with no
-tuning tones it defaults to 220 Hz, so the corner sits at 1760 Hz.
+**The tracking low-pass follows the note, not the piece fundamental.** Synths.vue:780 automates
+`lpNode.frequency` alongside the string's own frequency (`lpEnv[i] = transp * traj.compute(...)
+* 2 ** 3`); the fundamental, from `Score.tuningTones[0]`, only sets the corner's value at spawn.
+The port had it fixed at the fundamental × 8, which made every high note duller than it should
+be. Fixed, and worth knowing about because it was invisible until someone read the scheduling
+code beside the worklet.
+
+Two smaller things fell out of the same reading. A silent segment carries no pitch contour, and
+the port was asking it for one, getting log2 of nothing and retuning the ringing string to 1 Hz;
+a stopped transport did the same. Both now pass zero to `KSVoice::beginSubBlock`, which means
+"hold" — a plucked string is never gated off, it decays at the pitch it had.
 
 ### Chikari — `voices/chikari.{h,cpp}`
 
@@ -159,7 +178,9 @@ a per-note normalisation — the latter would pump on every onset.
 `woodblock.ts` as written: sines at f and 2.7 f through one envelope (1 ms linear attack, then
 an exponential decay to 0.0001 by 120 ms), with a 15 ms burst of noise frequency-modulating the
 upper sine. Vibhag 600 Hz at 0.6, matra 900 Hz at 0.4. Clicks land within 2 ms of their pulse
-times. Drones are one sine per sargam degree with a 10 ms gain ramp so toggling one does not
+times. The two oscillators are summed under one envelope, so a vibhag click reaches 2 × 0.6 and
+clipped on its own at unity gains; `kMetronomeTrim` stands in for the web's metronome bus gain,
+which never reaches the Score, and `VoiceTests` now asserts the metronome does not clip. Drones are one sine per sargam degree with a 10 ms gain ramp so toggling one does not
 click, and the web's 0.25 master on the tuning bus.
 
 ### Articulations
@@ -314,7 +335,7 @@ On the Swift side: `AudioEngine.rawHandle`, `renderRaw`, `render(left:right:fram
 
 ---
 
-## Tests — 42 in `Tests/IDTAPAudioTests`
+## Tests — 47 in `Tests/IDTAPAudioTests`
 
 | file | what it holds |
 |---|---|
@@ -322,11 +343,12 @@ On the Swift side: `AudioEngine.rawHandle`, `renderRaw`, `render(left:right:fram
 | `VoiceTests` (8) | sarangi and all eleven vowels finite / non-silent / unclipped, sarangi glide, chikari strum, metronome timing, drone pitch, vowel lookup |
 | `VowelTests` (3) | every vowel's F1 F2 F3 against the table, the 300 ms onglide, the two held rows |
 | `ArticulationTests` (5) | burst amplitudes, dampen mute and release, overlapping dampens, consonant, dampen decay profile |
-| `TransportTests` (7) | loop containment, loop determinism, block-size independence, half speed, seek, transposition, pause |
+| `TransportTests` (8) | loop containment, loop determinism, bit-exact block-size independence (twice), half speed, seek, transposition, pause |
 | `RecordingTests` (3) | playback and seeking around a banded fixture, gain and muting, the excerpt window |
 | `StretchTests` (5) | unity bypass, half and double speed keep pitch, transposition, musical time under stretch |
 | `RealtimeSafetyTests` (3) | zero allocations in render, the hook's own self-check, score swaps while playing |
 | `PerformanceTests` (1) | the table above; prints, never asserts |
+| `FixtureTests` (4) | the conformance fixtures load, sound, round-trip through JSON, and expand a sweep geometrically |
 | `SmokeTests` (2) | from M0 |
 
 `TestSupport.swift` carries the analysis: a radix-2 FFT with parabolic peak interpolation, a
@@ -342,12 +364,93 @@ fills in while the fixed formant envelope stays put.
 
 ---
 
+---
+
+## The synth-conformance harness — half built, paused
+
+Everything above is checked against the web app's *source* and against measurements, never
+against what the web app actually produces. That gap is real: the tracking-low-pass bug in the
+sitar sat undetected through 46 passing tests and was found by reading Synths.vue more
+carefully, which is not a repeatable process. The harness is meant to make it repeatable.
+
+Work stopped part-way at Jon's request. Here is exactly where it is.
+
+### Done, on `pkg/audio`
+
+**`Sources/IDTAPScore/ScoreDocument.swift`** — a JSON form of a Score, additive: nothing in
+`Score.swift` changed. It is hand-written rather than synthesised `Codable` over the model,
+because the same file has to be read from JavaScript: instruments and articulation kinds are
+names, and a segment's pitch is normally a `sweep` (two frequencies in Hz and a point count)
+that both sides expand the same way, rather than a few hundred `log2` values nobody can check.
+An explicit `logFreq` is still accepted for contours a sweep cannot describe.
+
+**`Fixtures/synth/*.json`** — ten short scores: sitar steady at 220 and at 880, a glide,
+pluck-and-dampen, the hammer/slide amplitudes, a chikari strum, a sarangi glide, two vowels
+(`a` and `ī`), and the metronome. `FixtureTests` renders every one of them through this engine
+and asserts it is finite, audible and unclipped — which is worth having on its own, since a
+fixture that quietly stopped sounding would make a comparison pass for the wrong reason.
+
+**A worktree for the web side**, empty apart from the branch:
+`~/Documents/2026/idtap_project/idtap-swift-wt/platform-synth`, branch `feat/synth-conformance`,
+off `idtap-platform` at `40b99980`. No commits on it. `Fixtures/synth/web/` is gitignored.
+
+### Not done: the web renderer and the comparison
+
+The renderer has to load the app's own worklets into an `OfflineAudioContext` in headless
+Chrome and schedule the fixture scores the way `Synths.vue` does. The research for it is done,
+so whoever picks it up should not need to repeat it:
+
+- **No dependencies are needed.** Chrome is at `/Applications/Google Chrome.app`, Node is
+  v26 — which has a global `WebSocket` — so the driver can be a single `.mjs` that serves the
+  page and the worklets over `http.createServer`, launches
+  `--headless=new --remote-debugging-port=…`, and drives it over CDP with `Runtime.evaluate`
+  and `awaitPromise`. Puppeteer is not installed in either repo and does not need to be. The
+  page must be served over `http://127.0.0.1`, not `file://`, or `audioWorklet.addModule` is
+  blocked by the opaque origin.
+- **The worklets are plain scripts**, no `import`/`export`, so they can be served straight out
+  of `src/audioWorklets/`. Processor names: `karplusStrong` (karplusStrong2.worklet.js),
+  `chikaris4`, `sarangi`, `klatt-synth` (klattSynth2.worklet.js, a minified build of
+  `chdh/klatt-syn`).
+- **Graphs to reproduce**, from `Synths.vue`: sitar is
+  `karplusStrong → highpass 5 Hz → lowpass (automated to note × 8) → intGain → extGain →
+  outGain × 0.707`, with excitation bursts connected to the worklet's *input*; chikari is
+  `chikaris4 (Cutoff 0.7, per-string freq and gain) → mix → highpass 5 Hz → gains`, strum
+  delays posted to the worklet as `{type:'setStrumDelays'}` in ascending-frequency order;
+  sarangi is `sarangi (Frequency/BowGain/Gain, BandPassFrequency 800, Q 1) → intGain → submix
+  → extGain`; the voice is `klatt-synth (f0, f1..f3, b1..b3, flutterLevel 0.15, extGain 0.125)
+  → envGain → intGain → extGain`. The metronome is `src/synths/woodblock.ts`, ~120 lines of
+  plain TypeScript that can be transcribed into the page.
+- **Scheduling**: pitch goes in as `setValueCurveAtTime` over a curve sampled every 20 ms
+  (`valueCt = round(durTot / 0.02)`), *not* the 5 ms the Score carries; the low-pass curve is
+  the same values × 8. Articulation bursts are `sendBurst` with `atk 0.05, dur 0.01` and the
+  amplitude the Score carries. The dampen is four `cutoff` automation points at
+  `+0, +0.025, +0.05, +0.055`.
+- **Open question**: `control.params.outGain`, `extSitarGain`, `extSarangiGain` and `dampen`
+  are user-facing mixer values that never reach the Score, and the defaults were not tracked
+  down. The comparison should normalise both signals to the same RMS before comparing spectra
+  and not try to match absolute level — the port folds that whole chain into the instrument
+  trim constants anyway.
+
+### What the comparison should and should not assert
+
+Worth being clear about, because a naive diff would be worse than nothing:
+
+- **Not sample-for-sample.** The web's pluck burst, sarangi bow and Klatt aspiration all use
+  `Math.random()`, so its output is not reproducible even against itself.
+- **Not pitch, everywhere.** The port deliberately disagrees with the web on tuning: the web's
+  integer delay line and uncompensated loop filter make it flat by up to ~30 cents near 900 Hz,
+  and its Klatt is pitch-synchronous, quantising f0 to ~6 cents at 150 Hz and ~24 at 600 Hz.
+  `sitar-steady-880` exists precisely to measure that gap, not to close it. Each fixture needs
+  to declare its own expectation — "agrees within 5 cents" or "differs, by about this much, for
+  this reason" — rather than one blanket tolerance. That per-fixture manifest is not written
+  yet, deliberately: the tolerances should come from measurements, not from guesses.
+- **Do assert**: onset times within 2 ms (articulations and metronome clicks, where both sides
+  should agree exactly), the band-level spectral envelope after RMS normalisation, and pitch
+  within 5 cents on the fixtures where no deliberate divergence is expected
+  (`sitar-steady-220`, `sitar-glide-220-440`, `sarangi-glide`).
+
 ## Not done
 
-- **No conformance harness against the web.** Everything here is checked against the reference
-  *source* and against measurements, not against the web app's own output. Rendering the same
-  Score through an `OfflineAudioContext` and diffing would catch a class of mistake that none of
-  these tests can. It is the single most valuable thing left.
 - **Klatt AGC**, as above — a fixed trim in place of klatt-syn's offline normalisation.
 - **iOS is untested.** The code paths are there (`AVAudioSession .playback`, the same
   AudioToolbox codecs) but nothing has run on a device or a simulator.

@@ -1,0 +1,32 @@
+{
+  "duration": 1.5,
+  "meterPulses": [],
+  "name": "vocal-ii-165",
+  "renderSeconds": 1.5,
+  "summary": "The same voice on 'i-macron' (vowel index 3, table row 0) at 165 Hz \u2014 the closest F1 in the table and the one the port measures least accurately.",
+  "tracks": [
+    {
+      "instrument": "vocalMale",
+      "instrumentationName": "Vocal (M)",
+      "strings": [
+        {
+          "segments": [
+            {
+              "duration": 1.5,
+              "fromSilence": true,
+              "start": 0,
+              "sweep": {
+                "fromHz": 165,
+                "points": 301,
+                "toHz": 165
+              },
+              "toSilence": true,
+              "vowelIndex": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "tuningTones": []
+}

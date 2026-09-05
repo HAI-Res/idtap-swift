@@ -65,6 +65,7 @@ final class VoiceTests: XCTestCase {
         e.setMetronome(enabled: true)
         let out = e.renderOffline(duration: 2.5)
         XCTAssertTrue(allFinite(out))
+        XCTAssertLessThan(peakLevel(out), 1.0, "the metronome clips at unity gain")
         let onsets = onsetTimes(out, sampleRate: 48_000, relative: 0.05, gapSeconds: 0.2)
         XCTAssertEqual(onsets.count, times.count, "found onsets at \(onsets)")
         for (measured, expected) in zip(onsets, times) {

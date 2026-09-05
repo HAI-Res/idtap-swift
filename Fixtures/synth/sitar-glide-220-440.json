@@ -1,0 +1,38 @@
+{
+  "duration": 1.0,
+  "meterPulses": [],
+  "name": "sitar-glide-220-440",
+  "renderSeconds": 1.0,
+  "summary": "A one-second glide up an octave, plucked at the start. Checks that a moving pitch tracks the same way on both sides, away from the frequencies where the web's tuning error is large.",
+  "tracks": [
+    {
+      "instrument": "sitar",
+      "instrumentationName": "Sitar",
+      "strings": [
+        {
+          "segments": [
+            {
+              "articulations": [
+                {
+                  "amplitude": 0.5,
+                  "kind": "pluck",
+                  "time": 0.005
+                }
+              ],
+              "duration": 1.0,
+              "fromSilence": true,
+              "start": 0,
+              "sweep": {
+                "fromHz": 220,
+                "points": 201,
+                "toHz": 440
+              },
+              "toSilence": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "tuningTones": []
+}

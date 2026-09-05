@@ -1,0 +1,41 @@
+{
+  "duration": 1.5,
+  "meterPulses": [],
+  "name": "chikari-strum",
+  "renderSeconds": 1.5,
+  "summary": "A four-string chikari strummed once, with the main string silent. The web staggers a strum twice over (once when scheduling the bursts and again inside the worklet); the port does it once, in frequency order.",
+  "tracks": [
+    {
+      "chikari": {
+        "frequencies": [
+          220,
+          330,
+          440,
+          660
+        ],
+        "strums": [
+          {
+            "amplitude": 0.5,
+            "stringMask": 15,
+            "strumDelay": 0.01,
+            "time": 0.2
+          }
+        ]
+      },
+      "instrument": "sitar",
+      "instrumentationName": "Sitar",
+      "strings": [
+        {
+          "segments": [
+            {
+              "duration": 1.5,
+              "silent": true,
+              "start": 0
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "tuningTones": []
+}
