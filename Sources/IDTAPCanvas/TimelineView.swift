@@ -202,6 +202,10 @@ public final class TimelineView: TimelinePlatformView {
     /// of its own, ordered above the Metal spectrogram: the view's own backing contents would
     /// sit BELOW every sublayer, which hid the transcription whenever a spectrogram was shown.
     private let contentLayer = CALayer()
+    /// Test hook: the layer the CoreGraphics pass draws into.
+    public var contentLayerForTesting: CALayer? { contentLayer }
+    /// Text matrix orientation used for the layer's display path (see TimelineRenderer).
+    public var layerTextMatrixFlipped = false
     private let overlayLayer = CALayer()
     private let blockPlayheadLayer = CALayer()
     private var dotLayers: [CALayer] = []
@@ -408,14 +412,18 @@ public final class TimelineView: TimelinePlatformView {
     private let contentDelegate = ContentLayerDelegate()
     fileprivate final class ContentLayerDelegate: NSObject, CALayerDelegate {
         weak var view: TimelineView?
-        func draw(_ layer: CALayer, in ctx: CGContext) { view?.drawContents(in: ctx, flipped: true) }
+        func draw(_ layer: CALayer, in ctx: CGContext) {
+            guard let view else { return }
+            view.drawContents(in: ctx, flipped: true, textMatrixFlipped: view.layerTextMatrixFlipped)
+        }
         func action(for layer: CALayer, forKey event: String) -> CAAction? { NSNull() }
     }
 
     /// Paints everything the CoreGraphics pass owns into `ctx`. `flipped` is false for a plain
     /// bitmap context (the snapshot and the tests), true for a view's context.
-    public func drawContents(in ctx: CGContext, flipped: Bool = true) {
+    public func drawContents(in ctx: CGContext, flipped: Bool = true, textMatrixFlipped: Bool = true) {
         var r = renderer
+        r.textMatrixFlipped = textMatrixFlipped
         r.style = style
         r.options = options
         r.flipped = flipped

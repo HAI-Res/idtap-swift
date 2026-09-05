@@ -19,6 +19,10 @@ public struct TimelineRenderer {
     /// True when the context already has a top-left origin (NSView with `isFlipped`, UIView,
     /// a bitmap context the caller flipped). False for a raw CGBitmapContext.
     public var flipped: Bool
+    /// Text matrix orientation. In an NSView's own flipped drawing the y-down CTM needs a flipped
+    /// text matrix to keep glyphs upright; a CALayer delegate context on macOS does not — it
+    /// mirrors glyphs when the matrix is flipped. The view sets this per drawing path.
+    public var textMatrixFlipped: Bool = true
     /// Points below which consecutive trajectory samples are dropped when building the screen
     /// path. At 0.75 pt the polyline is visually identical and a zoomed-out frame costs a
     /// fraction of the samples.
@@ -48,7 +52,7 @@ public struct TimelineRenderer {
             ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
             ctx.scaleBy(x: 1, y: -1)
         }
-        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)   // upright text in a top-left-origin space
+        ctx.textMatrix = textMatrixFlipped ? CGAffineTransform(scaleX: 1, y: -1) : .identity   // upright text in a top-left-origin space
         ctx.clip(to: rect)
         if options.sargamLines, let cache {
             drawSargamLines(in: ctx, rect: rect, viewport: viewport, cache: cache)
@@ -546,7 +550,7 @@ public struct TimelineRenderer {
             ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
             ctx.scaleBy(x: 1, y: -1)
         }
-        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        ctx.textMatrix = textMatrixFlipped ? CGAffineTransform(scaleX: 1, y: -1) : .identity
         let plate = CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil)
         ctx.addPath(plate)
         ctx.setFillColor(style.tooltipBackground)
