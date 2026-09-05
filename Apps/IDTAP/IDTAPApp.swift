@@ -244,6 +244,14 @@ struct RootView: View {
                     log("demo: pulse drag from \(h.time) to \(moved) msg=\(doc.lastEditMessage ?? "-")")
                     doc.editMode = .select
                 }
+                doc.playheadTime = 0.1
+                doc.setPhraseCategory(.phrase, "Mukra", true)
+                doc.setSectionTopLevel("Alap")
+                doc.setSectionChoice(group: "Alap", choice: "Jor")
+                let mukra = doc.currentPhrase?.phraseCategory(.phrase, "Mukra") ?? false
+                let top = doc.currentSectionCategorization?["Top Level"]?.stringValue ?? "?"
+                let jor = doc.currentSectionCategorization?["Alap"]?.objectValue?["Jor"]?.boolValue ?? false
+                log("demo: labels mukra=\(mukra) top=\(top) jor=\(jor) msg=\(doc.lastEditMessage ?? "-")")
                 var qo = QueryOptions(); qo.category = .trajectoryID; qo.trajectoryID = 1; qo.segmentation = .phrase
                 doc.runQuery(qo)
                 log("demo: query bends by phrase → \(doc.queryAnswers.map { $0.title })  \(doc.queryMessage ?? "")")

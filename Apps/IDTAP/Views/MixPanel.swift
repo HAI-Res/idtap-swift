@@ -248,3 +248,65 @@ struct AnalyzePanel: View {
         document.runQuery(o)
     }
 }
+
+
+/// Labels of the phrase and section under the playhead (PhraseLabelEditor / SectionLabelEditor).
+struct LabelsPanel: View {
+    @Bindable var document: DocumentSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let i = document.currentPhraseIdx, let phrase = document.currentPhrase {
+                Text("Phrase \(i + 1)").font(.headline)
+                ForEach(PhraseCategoryGroup.allCases, id: \.self) { group in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.rawValue).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        FlowRow(items: group.keys) { key in
+                            Toggle(key, isOn: Binding(get: { phrase.phraseCategory(group, key) },
+                                                      set: { document.setPhraseCategory(group, key, $0) }))
+                                .toggleStyle(.checkbox).font(.caption)
+                        }
+                    }
+                }
+                HStack {
+                    Text("Ad hoc").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(Array(phrase.adHocCategorizationGrid.enumerated()), id: \.offset) { idx, value in
+                        TextField("label", text: Binding(get: { value }, set: { document.setAdHocPhraseCategory(index: idx, $0) }))
+                            .frame(width: 120)
+                    }
+                }
+                Divider()
+            } else {
+                Text("No phrase under the playhead").foregroundStyle(.secondary)
+            }
+            if let s = document.currentSectionIdx {
+                Text("Section \(s + 1)").font(.headline)
+                let cat = document.currentSectionCategorization ?? [:]
+                let top = cat["Top Level"]?.stringValue ?? "None"
+                Picker("Top level", selection: Binding(get: { top }, set: { document.setSectionTopLevel($0) })) {
+                    ForEach(DocumentSession.sectionTopLevels, id: \.self) { Text($0).tag($0) }
+                }
+                ForEach(Piece.sectionChoiceGroups, id: \.self) { group in
+                    let choices = (Piece.initSecCategorization()[group]?.objectValue ?? [:]).keys.sorted()
+                    let current = (cat[group]?.objectValue ?? [:]).first { $0.value.boolValue == true }?.key ?? ""
+                    Picker(group, selection: Binding(get: { current }, set: { document.setSectionChoice(group: group, choice: $0) })) {
+                        Text("—").tag("")
+                        ForEach(choices, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A wrapping row of small views (checkbox grids).
+struct FlowRow<Item: Hashable, Content: View>: View {
+    var items: [Item]
+    @ViewBuilder var content: (Item) -> Content
+    var body: some View {
+        let columns = [GridItem(.adaptive(minimum: 140), alignment: .leading)]
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
+            ForEach(items, id: \.self) { content($0) }
+        }
+    }
+}

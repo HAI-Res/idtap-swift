@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 10:15 — main at 482 tests (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 10:40 — main at 491 tests (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -55,8 +55,11 @@ Updated: 2026-09-05 10:15 — main at 482 tests (integrator session `idtap-platf
 - Meter mode: the pulses of the meter under the playhead are drag handles on the Sa line
   (release calls offsetPulse); Analyze… runs Core's Query (category / designator /
   segmentation) and lists matches with Go and Loop buttons. Region edges are draggable.
+- Labels…: phrase category checkboxes (five groups) and ad-hoc labels for the phrase under
+  the playhead; section top level and the four choice groups for its section.
 - Not done: drawing on the second string, live audition while dragging, the Analyzer's
-  pitch-sequence categories (need a pitch picker), multi-piece queries.
+  pitch-sequence categories (need a pitch picker), multi-piece queries, assemblage editor UI
+  (model ops exist), raga/tuning editor UI (core is porting the model side).
 
 ## M3 (library management) — started
 

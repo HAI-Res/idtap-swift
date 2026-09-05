@@ -465,6 +465,48 @@ final class DocumentSession {
         applyEdit("Nudge phrase division") { try $0.nudgePhraseDivision(track: track, phraseIdx: pIdx, by: amount) }
     }
 
+    // MARK: Phrase and section labels
+
+    /// Index of the phrase under the playhead on the editing track.
+    var currentPhraseIdx: Int? { phraseIndex(at: playheadTime, track: editingTrack) }
+    var currentPhrase: Phrase? {
+        guard let i = currentPhraseIdx, let m = piece?.model, m.phraseGrid.indices.contains(editingTrack),
+              m.phraseGrid[editingTrack].indices.contains(i) else { return nil }
+        return m.phraseGrid[editingTrack][i]
+    }
+    var currentSectionIdx: Int? {
+        guard let i = currentPhraseIdx, let m = piece?.model else { return nil }
+        return m.sectionIndex(track: editingTrack, phraseIdx: i)
+    }
+    /// The section categorisation JSON of the current section (group → key → Bool).
+    var currentSectionCategorization: [String: JSONValue]? {
+        guard let s = currentSectionIdx, let m = piece?.model, m.sectionCatGrid.indices.contains(editingTrack),
+              m.sectionCatGrid[editingTrack].indices.contains(s) else { return nil }
+        return m.sectionCatGrid[editingTrack][s].objectValue
+    }
+    static let sectionTopLevels = ["Pre-Chiz Alap", "Alap", "Composition", "Improvisation", "Other", "None"]
+
+    func setPhraseCategory(_ group: PhraseCategoryGroup, _ key: String, _ on: Bool) {
+        guard let i = currentPhraseIdx else { return }
+        let t = editingTrack
+        applyEdit("Phrase label") { try $0.setPhraseCategory(track: t, phraseIdx: i, group, key, on) }
+    }
+    func setAdHocPhraseCategory(index: Int, _ value: String) {
+        guard let i = currentPhraseIdx else { return }
+        let t = editingTrack
+        applyEdit("Phrase label") { try $0.setAdHocPhraseCategory(track: t, phraseIdx: i, index: index, value) }
+    }
+    func setSectionTopLevel(_ level: String) {
+        guard let s = currentSectionIdx else { return }
+        let t = editingTrack
+        applyEdit("Section label") { try $0.setSectionTopLevel(track: t, sectionIdx: s, level) }
+    }
+    func setSectionChoice(group: String, choice: String) {
+        guard let s = currentSectionIdx else { return }
+        let t = editingTrack
+        applyEdit("Section label") { try $0.setSectionChoice(track: t, sectionIdx: s, group: group, choice: choice) }
+    }
+
     // MARK: Analysis
 
     var queryAnswers: [QueryAnswer] = []
