@@ -68,6 +68,7 @@ struct DisplayPanel: View {
                 Text("None").tag(PlayheadStyle.none)
             }
             Toggle("Follow playhead (jumps, never slides)", isOn: $document.followPlayhead)
+            Toggle("Time axis in recording time", isOn: $document.showRealTime)
             Divider()
             Picker("Colormap", selection: $document.colormap) {
                 ForEach(colormaps, id: \.self) { Text($0.capitalized).tag($0) }

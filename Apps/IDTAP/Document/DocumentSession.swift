@@ -40,12 +40,16 @@ final class DocumentSession {
     var showPhonemes = true { didSet { savePrefs() } }
     var showMeter = true { didSet { savePrefs() } }
     var followPlayhead = true { didSet { savePrefs() } }
+    /// Time axis labels in recording time (excerpt start added) rather than excerpt time.
+    var showRealTime = false
     /// Tracks hidden from the timeline (the web's `track.displaying`).
     var hiddenTracks: Set<Int> = []
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
-    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
+    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", region = "Loop region", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
+    /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
+    var tooltipText: String?
     /// Draw mode: clicked points waiting for Return (committed through insertTrajectory).
     var pendingPoints: [TrajectoryPoint] = []
     /// Shape id used when committing pending points (Trajectory.names index).
@@ -294,6 +298,8 @@ final class DocumentSession {
             insertPhraseDivision(at: time)
         case .chikaris:
             insertChikari(at: time)
+        case .region:
+            break   // the canvas draws the region and reports it through onRegionChange
         case .draw:
             pendingPoints.append(TrajectoryPoint(time: time, logFreq: logFreq))
             pendingPoints.sort { $0.time < $1.time }
@@ -315,6 +321,41 @@ final class DocumentSession {
     }
 
     func clearPendingPoints() { pendingPoints = [] }
+
+    /// The loop as the canvas draws it.
+    var loopRegion: (Double, Double)? { loopEnabled && loopEnd > loopStart ? (loopStart, loopEnd) : nil }
+
+    /// A region drawn on the timeline or the time axis becomes the loop (nil clears it).
+    func regionChanged(_ r: (Double, Double)?) {
+        if let r {
+            loopStart = r.0
+            loopEnd = r.1
+            loopEnabled = true
+        } else {
+            loopEnabled = false
+        }
+    }
+
+    func hover(time: Double, logFreq: Double, trajectory: DisplayTrajectory?) {
+        guard let p = piece else { tooltipText = nil; return }
+        let hz = pow(2, logFreq)
+        let cents = 1200 * (logFreq - log2(p.fundamental))
+        var lines = [String(format: "%@  %.1f Hz  %+.0f¢ from Sa", timeString(time + (p.excerpt?.start ?? 0)), hz, cents)]
+        if let t = trajectory, !t.isSilent, let m = p.model, let loc = m.location(ofTrajectory: t.id), let traj = m.trajectory(at: loc) {
+            var d = "\(traj.name)  \(String(format: "%.2f s", traj.durTot))"
+            if let v = traj.vowel { d += "  vowel \(v)" }
+            if let c = traj.startConsonant { d += "  \(c)-" }
+            if let c = traj.endConsonant { d += "  -\(c)" }
+            lines.append(d)
+            lines.append(traj.pitches.map { $0.sargamLetter }.joined(separator: " "))
+        }
+        tooltipText = lines.joined(separator: "\n")
+    }
+
+    private func timeString(_ t: Double) -> String {
+        let m = Int(t) / 60, s = Int(t) % 60, cs = Int((t - floor(t)) * 100)
+        return String(format: "%d:%02d.%02d", m, s, cs)
+    }
 
     func copySelection() {
         let locs = selectedLocations
