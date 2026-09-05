@@ -504,8 +504,15 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         int ev = 0;
                         for (int32_t i = 0; i < frames; ++i) {
                             while (ev < evCount && evOffset[ev] == i) {
+                                // Synths.vue playSitarArticulations: pluck, hammer-on,
+                                // hammer-off and slide are all the same excitation burst and
+                                // differ only in the amplitude Core puts in the Score (0.5,
+                                // 0.3, 0.5, 0.1). Dampen dips the loop filter's cutoff instead.
+                                // A consonant is a vocal boundary and has no plucked-string
+                                // meaning; the web sends nothing for it, so neither do we.
                                 switch (evKind[ev]) {
                                     case IDTAP_ART_DAMPEN: sv.ks.dampen(); break;
+                                    case IDTAP_ART_CONSONANT: break;
                                     default: sv.ks.pluck(evSeed[ev], evAmp[ev]); break;
                                 }
                                 ++ev;
