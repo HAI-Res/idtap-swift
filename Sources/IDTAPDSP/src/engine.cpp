@@ -55,8 +55,8 @@ constexpr int kMaxEventsPerSubBlock = 16;
 // per-track "ext" gains that live in the UI, none of which reach the Score; these constants
 // stand in for that chain and put a full-gain note comfortably below clipping. Measured, not
 // guessed — see Sources/IDTAPAudio/HANDOFF.md.
-constexpr float kSitarTrim = 0.10f;
-constexpr float kChikariTrim = 0.06f;
+constexpr float kSitarTrim = 0.40f;
+constexpr float kChikariTrim = 0.24f;
 constexpr float kSarangiTrim = 0.55f;
 constexpr float kVocalTrim = 1.0f;        // KlattVoice::kTrim already carries the calibration
 constexpr float kTuningMaster = 0.25f;

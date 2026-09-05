@@ -70,6 +70,15 @@ public final class AudioEngine {
     }
     public var peakLevel: Float { idtap_engine_peak_level(handle) }
 
+    // MARK: Vowels
+
+    /// Index of a transcription vowel letter in the engine's formant table, or nil if unknown.
+    /// Core uses this to fill `ScoreSegment.vowel`; the table itself lives in IDTAPDSP.
+    public static func vowelIndex(for vowel: String) -> Int32? {
+        let i = vowel.withCString { idtap_vowel_index($0) }
+        return i < 0 ? nil : i
+    }
+
     // MARK: Device output
 
     /// Attach to the default output device and start the audio thread. Worker implements with
