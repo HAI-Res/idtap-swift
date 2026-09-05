@@ -102,20 +102,21 @@ public struct TimelineRenderer {
         ctx.setLineWidth(style.melographWidth)
         ctx.setLineJoin(.round)
         ctx.setLineCap(.round)
-        let path = CGMutablePath()
         var buffer: [CGPoint] = []
+        var converted: [SIMDPoint] = []
         buffer.reserveCapacity(512)
         for chunk in melograph.chunks {
             guard chunk.count >= 2, let first = chunk.first, let last = chunk.last,
                   viewport.intersectsTimeRange(first.t, last.t) else { continue }
             // Chunks arrive in log2 Hz; a value that still looks like a frequency (MelographLayer
             // stores raw Hz) is converted defensively so either form draws.
-            let converted = chunk.map { $0.lf > 20 ? SIMDPoint(t: $0.t, lf: log2($0.lf)) : $0 }
+            converted.removeAll(keepingCapacity: true)
+            for p in chunk { converted.append(p.lf > 20 ? SIMDPoint(t: p.t, lf: log2(p.lf)) : p) }
             screenPoints(converted, into: &buffer, rect: rect, viewport: viewport)
-            if buffer.count >= 2 { path.addLines(between: buffer) }
-        }
-        if !path.isEmpty {
-            ctx.addPath(path)
+            guard buffer.count >= 2 else { continue }
+            // One stroke per chunk, for the same reason trajectories are stroked one at a time:
+            // CoreGraphics stroking cost grows superlinearly with the size of a single path.
+            ctx.addLines(between: buffer)
             ctx.strokePath()
         }
     }
