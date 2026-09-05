@@ -1,0 +1,369 @@
+// DisplayDescription — what the timeline should draw for a Piece, as plain data.
+//
+// IDTAPCanvas owns `DisplayPiece` and must not import Core; Core must not import Canvas. So the
+// builder lives here and produces Core-local structs with the SAME SHAPE as Canvas's
+// `DisplayPiece` / `DisplayTrajectory` / `SargamLine` / `DisplayMarker` (the polyline is named
+// `Polyline` here only because `Trajectory` is the model type). The integrator adapts one line
+// per field. Sampling follows TranscriptionLayer.vue `makeTrajData`: one point every
+// `minDrawDur` (10 ms), `linSpace`d across the trajectory, y = `compute(x, logScale: true)`.
+
+import Foundation
+
+public struct DisplayDescription: Equatable, Sendable {
+
+    public struct Point: Equatable, Sendable {
+        public var t: Double
+        public var lf: Double
+        public init(t: Double, lf: Double) { self.t = t; self.lf = lf }
+    }
+
+    public struct Polyline: Equatable, Sendable {
+        public var id: String
+        public var track: Int
+        public var string: Int
+        public var points: [Point]
+        public var trajectoryID: Int32
+        public var isSilent: Bool
+        public init(id: String, track: Int, string: Int, points: [Point], trajectoryID: Int32, isSilent: Bool) {
+            self.id = id; self.track = track; self.string = string; self.points = points
+            self.trajectoryID = trajectoryID; self.isSilent = isSilent
+        }
+    }
+
+    public struct SargamLine: Equatable, Sendable {
+        public var logFreq: Double
+        public var label: String
+        /// 0 = sa, 1 = pa, 2 = other.
+        public var rank: Int
+        public init(logFreq: Double, label: String, rank: Int) {
+            self.logFreq = logFreq; self.label = label; self.rank = rank
+        }
+    }
+
+    public struct Marker: Equatable, Sendable {
+        public enum Kind: Sendable, Equatable {
+            case pluck, dampen, hammerOn, hammerOff, slide, krintin, chikari, phraseDivision,
+                 sectionStart, meterPulse, sargamLabel, vowel, consonant, bol
+        }
+        public var kind: Kind
+        public var time: Double
+        /// nil = spans the full height (phrase divisions, meter pulses).
+        public var logFreq: Double?
+        public var text: String?
+        /// Meter layer for pulses; track index for everything else.
+        public var layer: Int
+        /// Sargam labels only: where the web puts the text relative to the curve
+        /// (TranscriptionLayer.vue `renderSargam` positions 0…5: 0 below, 1 above, 2 above-left,
+        /// 3 below-left, 4 above-right, 5 below-right). nil for every other kind.
+        public var position: Int?
+        public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0,
+                    position: Int? = nil) {
+            self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer
+            self.position = position
+        }
+    }
+
+    public var duration: Double
+    public var trajectories: [Polyline]
+    public var sargamLines: [SargamLine]
+    public var markers: [Marker]
+
+    public init(duration: Double,
+                trajectories: [Polyline] = [],
+                sargamLines: [SargamLine] = [],
+                markers: [Marker] = []) {
+        self.duration = duration
+        self.trajectories = trajectories
+        self.sargamLines = sargamLines
+        self.markers = markers
+    }
+
+    // MARK: - Builder
+
+    /// The web's `minDrawDur` (EditorComponent.vue:683).
+    public static let defaultMinDrawDur = 0.01
+
+    /// The spectrogram's frequency range, which is also the sargam-line range.
+    public static let lineRange = (low: 75.0, high: 2400.0)
+
+    public static func build(_ piece: Piece, minDrawDur: Double = defaultMinDrawDur) -> DisplayDescription {
+        var trajectories: [Polyline] = []
+        var markers: [Marker] = []
+
+        for t in piece.phraseGrid.indices {
+            let instrument = piece.instrumentation.indices.contains(t) ? piece.instrumentation[t] : .sitar
+            let stringCount = instrument.isPolyphonic ? 2 : 1
+
+            for phrase in piece.phraseGrid[t] {
+                let phraseStart = phrase.startTime ?? 0
+                markers.append(Marker(kind: .phraseDivision, time: phraseStart, layer: t))
+                if phrase.isSectionStart == true {
+                    markers.append(Marker(kind: .sectionStart, time: phraseStart, layer: t))
+                }
+            }
+
+            for s in 0..<stringCount {
+                let trajs = piece.allTrajectories(track: t, stringIdx: s)
+                let starts = trajectoryStarts(piece, track: t, stringIdx: s)
+                for (i, traj) in trajs.enumerated() {
+                    let start = starts[i]
+                    if traj.id == 12 {
+                        trajectories.append(Polyline(id: traj.uniqueId, track: t, string: s, points: [],
+                                                     trajectoryID: 12, isSilent: true))
+                        continue
+                    }
+                    trajectories.append(Polyline(id: traj.uniqueId, track: t, string: s,
+                                                 points: sample(traj, start: start, minDrawDur: minDrawDur),
+                                                 trajectoryID: Int32(traj.id), isSilent: false))
+                    // Glyphs are a sitar thing in the web (renderTraj: plucks, dampener, krintin
+                    // arrows only when the instrumentation is Sitar; consonant symbols for vocal).
+                    if instrument == .sitar {
+                        markers.append(contentsOf: sitarGlyphs(traj, start: start, track: t))
+                    } else if instrument.isVocal {
+                        markers.append(contentsOf: consonantSymbols(traj, start: start, track: t))
+                    }
+                }
+                if s == 0 {
+                    markers.append(contentsOf: sargamLabels(trajs, starts: starts, track: t,
+                                                            phraseEnds: piece.phraseGrid[t].map {
+                                                                ($0.startTime ?? 0) + ($0.durTot ?? 0)
+                                                            }))
+                    markers.append(contentsOf: bols(trajs, starts: starts, track: t))
+                }
+                if instrument.isVocal {
+                    markers.append(contentsOf: vowelLabels(piece, track: t, stringIdx: s))
+                }
+            }
+
+            markers.append(contentsOf: chikariMarkers(piece, track: t))
+        }
+
+        for m in piece.meters {
+            for pulse in m.allPulses {
+                markers.append(Marker(kind: .meterPulse, time: pulse.realTime,
+                                      layer: pulse.lowestLayer ?? 0))
+            }
+        }
+
+        markers.sort { $0.time < $1.time }
+        return DisplayDescription(duration: piece.durTot ?? 0,
+                                  trajectories: trajectories,
+                                  sargamLines: sargamLines(piece.raga),
+                                  markers: markers)
+    }
+
+    /// piece.ts `trajStartTimes`: the main string is cumulative `durTot` from 0; a second string
+    /// is timed from its phrase (`phrase.startTime + traj.startTime`) because its trajectories
+    /// do not line up with the main string's.
+    public static func trajectoryStarts(_ piece: Piece, track t: Int, stringIdx s: Int) -> [Double] {
+        guard piece.phraseGrid.indices.contains(t) else { return [] }
+        if s == 0 {
+            var out: [Double] = []
+            var cursor = 0.0
+            for traj in piece.allTrajectories(track: t, stringIdx: 0) {
+                out.append(cursor)
+                cursor += traj.durTot
+            }
+            return out
+        }
+        var out: [Double] = []
+        for phrase in piece.phraseGrid[t] where phrase.trajectoryGrid.indices.contains(s) {
+            let phraseStart = phrase.startTime ?? 0
+            var cursor = 0.0
+            for traj in phrase.trajectoryGrid[s] {
+                out.append(phraseStart + (traj.startTime ?? cursor))
+                cursor += traj.durTot
+            }
+        }
+        return out
+    }
+
+    /// `makeTrajData`: `round(durTot / minDrawDur)` points, never fewer than two so a very short
+    /// trajectory still draws as a segment.
+    public static func sample(_ traj: Trajectory, start: Double,
+                              minDrawDur: Double = defaultMinDrawDur) -> [Point] {
+        let end = start + traj.durTot
+        let count = Swift.max(2, Int((traj.durTot / minDrawDur).rounded()))
+        let times = linSpace(start, end, count)
+        return times.map { time in
+            let x = traj.durTot > 0 ? (time - start) / traj.durTot : 0
+            return Point(t: time, lf: traj.compute(x, logScale: true))
+        }
+    }
+
+    // MARK: Sitar glyphs (renderPlucks, renderDampener, renderKrintin)
+
+    static func sitarGlyphs(_ traj: Trajectory, start: Double, track: Int) -> [Marker] {
+        var out: [Marker] = []
+        for (key, art) in traj.articulations.sorted(by: { $0.key < $1.key }) {
+            guard let frac = jsNumber(key) ?? Double(key) else { continue }
+            let x = Swift.min(Swift.max(frac, 0), 1)
+            switch art.name {
+            case "pluck":
+                // renderPlucks draws at the pitch at the key; keys are "0.00" in practice.
+                out.append(Marker(kind: .pluck, time: start + frac * traj.durTot,
+                                  logFreq: traj.compute(x, logScale: true), text: art.stroke, layer: track))
+            case "dampen":
+                // renderDampener draws every dampen at the END of the trajectory.
+                out.append(Marker(kind: .dampen, time: start + traj.durTot,
+                                  logFreq: traj.compute(1, logScale: true), layer: track))
+            case "hammer-off", "hammer-on", "slide":
+                // renderKrintin: the arrow sits at the pitch just BEFORE the articulation.
+                let before = traj.compute(Swift.max(x - 0.01, 0), logScale: true)
+                let kind: Marker.Kind = art.name == "hammer-off" ? .hammerOff
+                    : art.name == "hammer-on" ? .hammerOn : .slide
+                var text: String? = nil
+                if kind == .slide {
+                    text = traj.compute(x, logScale: true) > before ? "up" : "down"
+                }
+                out.append(Marker(kind: kind, time: start + frac * traj.durTot,
+                                  logFreq: before, text: text, layer: track))
+            default:
+                continue
+            }
+        }
+        // The krintin family (ids 7…10) gets one tick at its start naming the gesture; the web
+        // shows only the arrows above, this is the canvas's own affordance.
+        if (7...10).contains(traj.id) {
+            out.append(Marker(kind: .krintin, time: start, logFreq: traj.compute(0, logScale: true),
+                              text: traj.name, layer: track))
+        }
+        return out
+    }
+
+    // MARK: Vocal (renderConsonantSymbols, allDisplayVowels, allDisplayEndingConsonants)
+
+    /// A diamond at the start when `"0.00"` is a consonant and at the end when `"1.00"` is;
+    /// the text is the consonant's English transliteration, which is what the ending-consonant
+    /// label shows (the starting one is folded into the vowel label, as in the web).
+    static func consonantSymbols(_ traj: Trajectory, start: Double, track: Int) -> [Marker] {
+        var out: [Marker] = []
+        if let a = traj.articulations["0.00"], a.name == "consonant" {
+            out.append(Marker(kind: .consonant, time: start, logFreq: traj.compute(0, logScale: true),
+                              text: a.engTrans ?? a.stroke, layer: track))
+        }
+        if let b = traj.articulations["1.00"], b.name == "consonant" {
+            out.append(Marker(kind: .consonant, time: start + traj.durTot,
+                              logFreq: traj.compute(1, logScale: true),
+                              text: b.engTrans ?? b.stroke, layer: track))
+        }
+        return out
+    }
+
+    /// piece.ts `allDisplayVowels`: one label per `firstTrajIdxs` trajectory, at the first pitch,
+    /// English transliteration with the starting consonant folded in ("kā").
+    static func vowelLabels(_ piece: Piece, track t: Int, stringIdx s: Int) -> [Marker] {
+        var out: [Marker] = []
+        for phrase in piece.phraseGrid[t] where phrase.trajectoryGrid.indices.contains(s) {
+            let phraseStart = phrase.startTime ?? 0
+            for tIdx in phrase.firstTrajIdxs(stringIdx: s) {
+                let traj = phrase.trajectoryGrid[s][tIdx]
+                let time = phraseStart + (traj.startTime ?? 0)
+                guard let logFreq = traj.logFreqs.first else { continue }
+                var text = traj.vowelEngTrans ?? traj.vowel ?? ""
+                if traj.startConsonant != nil, let art = traj.articulations["0.00"] {
+                    text = (art.engTrans ?? art.stroke ?? "") + text
+                }
+                out.append(Marker(kind: .vowel, time: time, logFreq: logFreq, text: text, layer: t))
+            }
+        }
+        return out
+    }
+
+    // MARK: Sargam labels (allDisplaySargam + renderSargam)
+
+    /// One label per pitch of every sounding trajectory, at the pitch's start within the
+    /// trajectory (plus one at the end for the last pitch), skipping a label whose log-frequency
+    /// equals the previous one's. `position` is the web's placement choice from the neighbours.
+    static func sargamLabels(_ trajs: [Trajectory], starts: [Double], track t: Int,
+                             phraseEnds: [Double]) -> [Marker] {
+        struct Entry { var logFreq: Double; var time: Double; var text: String }
+        var entries: [Entry] = []
+        var lastLogFreq: Double? = nil
+        for (i, traj) in trajs.enumerated() where traj.id != 12 {
+            let durArray = traj.durArray ?? []
+            let subDurs = durArray.map { $0 * traj.durTot }
+            var timePts = getStarts(subDurs)
+            timePts.append(traj.durTot)
+            let logFreqs = traj.logFreqs
+            guard !logFreqs.isEmpty else { continue }
+            for (tpIdx, tp) in timePts.enumerated() {
+                let time = tp + starts[i]
+                let lfIdx = Swift.min(tpIdx, logFreqs.count - 1)
+                let logFreq = logFreqs[lfIdx]
+                if lastLogFreq != logFreq {
+                    let pitch = traj.pitches[Swift.min(tpIdx, traj.pitches.count - 1)]
+                    entries.append(Entry(logFreq: logFreq, time: time, text: pitch.sargamLetter))
+                }
+                lastLogFreq = logFreq
+            }
+        }
+        let pwr = 1e5
+        let roundedEnds = Set(phraseEnds.map { ($0 * pwr).rounded() })
+        return entries.indices.map { idx in
+            let s = entries[idx]
+            var lastHigher = true
+            var nextHigher = true
+            if idx != 0 && idx != entries.count - 1 {
+                lastHigher = entries[idx - 1].logFreq > s.logFreq
+                nextHigher = entries[idx + 1].logFreq > s.logFreq
+            }
+            var pos: Int
+            if lastHigher && nextHigher { pos = 0 }
+            else if !lastHigher && !nextHigher { pos = 1 }
+            else if lastHigher && !nextHigher { pos = 3 }
+            else { pos = 2 }
+            if roundedEnds.contains((s.time * pwr).rounded()) {
+                pos = nextHigher ? 5 : 4
+            }
+            return Marker(kind: .sargamLabel, time: s.time, logFreq: s.logFreq, text: s.text,
+                          layer: t, position: pos)
+        }
+    }
+
+    // MARK: Bols (allDisplayBols + renderBol)
+
+    /// The stroke nickname ("da" / "ra") of every trajectory plucked at its start.
+    static func bols(_ trajs: [Trajectory], starts: [Double], track t: Int) -> [Marker] {
+        var out: [Marker] = []
+        for (i, traj) in trajs.enumerated() {
+            guard let art = traj.articulations["0.00"], art.name == "pluck",
+                  let bol = art.strokeNickname, !bol.isEmpty,
+                  let logFreq = traj.logFreqs.first, logFreq.isFinite else { continue }
+            out.append(Marker(kind: .bol, time: starts[i], logFreq: logFreq, text: bol, layer: t))
+        }
+        return out
+    }
+
+    // MARK: Chikaris (renderChikari)
+
+    /// Drawn on the main string's curve at that moment, or at the fundamental during silence.
+    static func chikariMarkers(_ piece: Piece, track t: Int) -> [Marker] {
+        let trajs = piece.allTrajectories(track: t, stringIdx: 0)
+        let starts = trajectoryStarts(piece, track: t, stringIdx: 0)
+        var out: [Marker] = []
+        for phrase in piece.phraseGrid[t] {
+            let phraseStart = phrase.startTime ?? 0
+            for key in phrase.chikaris.keys.sorted() {
+                guard let offset = jsNumber(key) ?? Double(key) else { continue }
+                let time = phraseStart + offset
+                var logFreq = log2(piece.raga.fundamental)
+                let idx = findLastIndex(starts, where: { $0 <= time })
+                if idx >= 0, trajs[idx].id != 12, trajs[idx].durTot > 0 {
+                    let x = Swift.min(Swift.max((time - starts[idx]) / trajs[idx].durTot, 0), 1)
+                    logFreq = trajs[idx].compute(x, logScale: true)
+                }
+                out.append(Marker(kind: .chikari, time: time, logFreq: logFreq, layer: t))
+            }
+        }
+        return out
+    }
+
+    /// Every raga pitch across the spectrogram's range; sa and pa are ranked for emphasis.
+    public static func sargamLines(_ raga: Raga) -> [SargamLine] {
+        raga.getPitches(low: lineRange.low, high: lineRange.high).map { p in
+            SargamLine(logFreq: p.logFreq, label: p.sargamLetter,
+                       rank: p.swara == 0 ? 0 : (p.swara == 4 ? 1 : 2))
+        }
+    }
+}

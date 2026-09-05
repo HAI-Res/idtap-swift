@@ -41,10 +41,13 @@ final class RecordingStreamer {
 
     let lengthFrames: Int64
     let sourceFormat: AVAudioFormat
+    /// Musical frame 0 maps to this file position (engine frames): the piece's excerpt start.
+    private let offsetFrames: Int64
 
-    init(url: URL, handle: OpaquePointer, engineRate: Double) throws {
+    init(url: URL, handle: OpaquePointer, engineRate: Double, offsetSeconds: Double = 0, lengthSeconds: Double? = nil) throws {
         self.handle = handle
         self.engineRate = engineRate
+        self.offsetFrames = Int64((max(0, offsetSeconds) * engineRate).rounded())
         do {
             self.file = try AVAudioFile(forReading: url)
         } catch {
@@ -65,7 +68,10 @@ final class RecordingStreamer {
         self.inputBuffer = inBuf
         self.outputBuffer = outBuf
         self.rateRatio = file.processingFormat.sampleRate / engineRate
-        self.lengthFrames = Int64((Double(file.length) / rateRatio).rounded())
+        let fileEngineFrames = Int64((Double(file.length) / rateRatio).rounded())
+        var length = max(0, fileEngineFrames - offsetFrames)
+        if let l = lengthSeconds { length = min(length, Int64((l * engineRate).rounded())) }
+        self.lengthFrames = length
     }
 
     func start() {
@@ -92,7 +98,7 @@ final class RecordingStreamer {
             if wanted >= 0 { seek(to: wanted) }
 
             var pushedAnything = false
-            while !stopped.isSet, !atEnd,
+            while !stopped.isSet, !atEnd, pushPosition < lengthFrames,
                   idtap_engine_recording_writable(handle) >= Int32(Self.chunkFrames) {
                 if !pushNextChunk() { break }
                 pushedAnything = true
@@ -109,11 +115,11 @@ final class RecordingStreamer {
     }
 
     private func seek(to engineFrame: Int64) {
-        let fileFrame = Int64((Double(engineFrame) * rateRatio).rounded())
+        let fileFrame = Int64((Double(engineFrame + offsetFrames) * rateRatio).rounded())
         file.framePosition = max(0, min(fileFrame, file.length))
         converter.reset()
         pushPosition = engineFrame
-        atEnd = file.framePosition >= file.length
+        atEnd = file.framePosition >= file.length || engineFrame >= lengthFrames
     }
 
     /// Returns false when there is nothing more to read.

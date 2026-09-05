@@ -58,8 +58,11 @@ public struct DisplayMarker: Equatable, Sendable {
     public var logFreq: Double?      // nil = spans full height (phrase divisions, meter)
     public var text: String?
     public var layer: Int            // meter layer or track index
-    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0) {
-        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer
+    /// Label placement for sargam labels, as renderSargam chooses it: 0 below, 1 above,
+    /// 2 above-left, 3 below-left, 4 above-right, 5 below-right. nil = renderer's default.
+    public var position: Int?
+    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0, position: Int? = nil) {
+        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer; self.position = position
     }
 }
 
@@ -96,3 +99,35 @@ public struct MelographData: Sendable, Equatable {
 }
 
 public enum PlayheadStyle: Sendable { case block, dotted, none }
+
+/// A draggable control point of the selected trajectory (the web's drag dot). The app
+/// computes these from the model; the view draws them and reports a drag's release.
+public struct DragHandle: Equatable, Sendable {
+    public var trajectoryID: String
+    public var index: Int
+    public var time: Double
+    public var logFreq: Double
+    public init(trajectoryID: String, index: Int, time: Double, logFreq: Double) {
+        self.trajectoryID = trajectoryID; self.index = index; self.time = time; self.logFreq = logFreq
+    }
+}
+
+
+/// One entry of a context menu the app supplies for a right-click on the timeline.
+public struct ContextMenuItem {
+    public var title: String
+    public var isEnabled: Bool
+    public var isSeparator: Bool
+    public var isChecked: Bool = false
+    public var children: [ContextMenuItem]? = nil
+    public var action: () -> Void
+    public init(_ title: String, isEnabled: Bool = true, isChecked: Bool = false, action: @escaping () -> Void) {
+        self.title = title; self.isEnabled = isEnabled; self.isSeparator = false; self.isChecked = isChecked; self.action = action
+    }
+    public static func submenu(_ title: String, _ children: [ContextMenuItem]) -> ContextMenuItem {
+        var i = ContextMenuItem(title, action: {}); i.children = children; return i
+    }
+    public static var separator: ContextMenuItem {
+        var i = ContextMenuItem("-", action: {}); i.isSeparator = true; return i
+    }
+}

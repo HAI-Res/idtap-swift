@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "esnext",
+    "moduleResolution": "node",
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["/Users/jon/Documents/2026/idtap_project/idtap-platform/src/*"],
+      "@shared/*": ["/Users/jon/Documents/2026/idtap_project/idtap-platform/shared/*"],
+      "@model": ["/Users/jon/Documents/2026/idtap_project/idtap-platform/src/ts/model/index.ts"],
+      "@model/*": ["/Users/jon/Documents/2026/idtap_project/idtap-platform/src/ts/model/*"]
+    }
+  }
+}
