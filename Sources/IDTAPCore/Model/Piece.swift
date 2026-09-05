@@ -498,8 +498,11 @@ public struct Piece: Equatable, Sendable {
             rows = [.array(legacy)]
             while rows!.count < instrumentation.count { rows!.append(.array([])) }
         }
-        var phraseGrid = (rows ?? []).map { row in
-            (row.arrayValue ?? []).map { Phrase.fromJSON($0, ratios: ratios, fundamental: fundamental) }
+        var phraseGrid = (rows ?? []).enumerated().map { trackIdx, row in
+            let instrument = instrumentation.indices.contains(trackIdx) ? instrumentation[trackIdx] : nil
+            return (row.arrayValue ?? []).map {
+                Phrase.fromJSON($0, ratios: ratios, fundamental: fundamental, instrument: instrument)
+            }
         }
 
         // Migration: an old sectionStartsGrid only fills in phrases that have no flag yet.
