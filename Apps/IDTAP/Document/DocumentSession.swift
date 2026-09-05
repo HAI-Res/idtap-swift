@@ -45,7 +45,12 @@ final class DocumentSession {
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
-    enum EditMode: String, CaseIterable { case select = "Select", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
+    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
+    /// Draw mode: clicked points waiting for Return (committed through insertTrajectory).
+    var pendingPoints: [TrajectoryPoint] = []
+    /// Shape id used when committing pending points (Trajectory.names index).
+    var drawShapeID: Int = 1
+    var clipboard: TrajectoryClipboard?
     var editMode: EditMode = .select
     /// Track that background clicks and insertions apply to.
     var editingTrack = 0
@@ -195,6 +200,9 @@ final class DocumentSession {
 
     /// Control points of the single selected trajectory, for the canvas to draw.
     var dragHandles: [DragHandle] {
+        if editMode == .draw {
+            return pendingPoints.enumerated().map { DragHandle(trajectoryID: "pending", index: $0.offset, time: $0.element.time, logFreq: $0.element.logFreq) }
+        }
         guard selection.count == 1, let id = selection.first, let model = piece?.model,
               let loc = model.location(ofTrajectory: id), let traj = model.trajectory(at: loc),
               traj.id != 12 else { return [] }
@@ -208,6 +216,12 @@ final class DocumentSession {
     }
 
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        if handle.trajectoryID == "pending" {
+            guard pendingPoints.indices.contains(handle.index) else { return }
+            pendingPoints[handle.index] = TrajectoryPoint(time: time, logFreq: logFreq)
+            pendingPoints.sort { $0.time < $1.time }
+            return
+        }
         guard let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { return }
         var applied: (time: Double, logFreq: Double)? = nil
         applyEdit("Move point") { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq) }
@@ -216,6 +230,10 @@ final class DocumentSession {
     }
 
     func clickHandle(_ handle: DragHandle) {
+        if handle.trajectoryID == "pending" {
+            pendingPoints.remove(at: handle.index)   // click a pending point to drop it
+            return
+        }
         selectedDot = selectedDot == handle.index ? nil : handle.index
         if let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID), selectedDot != nil {
             auditionPitch(track: loc.track, logFreq: handle.logFreq)
@@ -276,6 +294,42 @@ final class DocumentSession {
             insertPhraseDivision(at: time)
         case .chikaris:
             insertChikari(at: time)
+        case .draw:
+            pendingPoints.append(TrajectoryPoint(time: time, logFreq: logFreq))
+            pendingPoints.sort { $0.time < $1.time }
+            auditionPitch(track: editingTrack, logFreq: logFreq)
+        }
+    }
+
+    /// Commit the pending points as a new trajectory of `drawShapeID` on the editing track.
+    func commitPendingPoints() {
+        guard pendingPoints.count >= 2 else { lastEditMessage = "Click at least two points"; return }
+        let pts = pendingPoints
+        let track = editingTrack, id = drawShapeID
+        var made: TrajectoryLocation? = nil
+        applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id) }
+        if made != nil {
+            pendingPoints = []
+            if let loc = made, let t = piece?.model?.trajectory(at: loc) { selection = [t.uniqueId] }
+        }
+    }
+
+    func clearPendingPoints() { pendingPoints = [] }
+
+    func copySelection() {
+        let locs = selectedLocations
+        guard !locs.isEmpty, let model = piece?.model else { return }
+        do { clipboard = try model.copyTrajectories(at: locs); lastEditMessage = "Copied \(locs.count)" }
+        catch { lastEditMessage = "Copy: \(error)" }
+    }
+
+    func pasteAtPlayhead() {
+        guard let clip = clipboard else { return }
+        let track = editingTrack, t = playheadTime
+        var pasted: [TrajectoryLocation] = []
+        applyEdit("Paste") { pasted = try $0.pasteTrajectories(clip, track: track, at: t) }
+        if !pasted.isEmpty, let model = piece?.model {
+            selection = Set(pasted.compactMap { model.trajectory(at: $0)?.uniqueId })
         }
     }
 

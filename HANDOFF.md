@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 07:25 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 07:50 (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -45,8 +45,11 @@ Updated: 2026-09-05 07:25 (integrator session `idtap-platform-56`)
   inserts, delete), on phrase divisions (section toggle, nudge, delete), on chikaris (remove)
   and on the background (add division / chikari). Edit modes: Select, Phrase divisions,
   Chikaris. Arrow keys nudge the selected dot (⌥ ×5, ⇧ raga snap); edits audition the pitch.
-- Not done: meter editing, the selection box, new trajectories from clicked points and
-  copy/paste (core is porting these), vibrato parameter editing UI.
+- Draw mode: clicks place points (shown as handles, draggable, click to drop), Return commits
+  them as the chosen shape via Core's insertTrajectory; ⌘C/⌘V copy the selection and paste
+  at the playhead on the editing track. Shift-drag rubber band selects; vibrato popover.
+- Not done: meter editing UI (core is porting the model side now), multi-track drawing on
+  the second string, live audition while dragging.
 
 ## Numbers worth knowing
 

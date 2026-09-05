@@ -1,5 +1,6 @@
 import SwiftUI
 import IDTAPCanvas
+import IDTAPCore
 
 struct PlayerView: View {
     @Environment(AppModel.self) private var model
@@ -41,6 +42,14 @@ struct PlayerView: View {
                         ForEach(document.piece?.tracks ?? []) { Text($0.name).tag($0.id) }
                     }
                     .frame(width: 160)
+                }
+                if document.editMode == .draw {
+                    Picker("Shape", selection: $document.drawShapeID) {
+                        ForEach(Array(Trajectory.names.enumerated()).filter { $0.offset != 12 && $0.offset != 11 }, id: \.offset) { Text($0.element).tag($0.offset) }
+                    }
+                    .frame(width: 200)
+                    Text("\(document.pendingPoints.count) pts").foregroundStyle(.secondary)
+                    Button("Commit (⏎)") { document.commitPendingPoints() }.disabled(document.pendingPoints.count < 2)
                 }
                 if document.selectedTrajectory?.id == 13 {
                     Button("Vibrato…") { showVibrato.toggle() }
