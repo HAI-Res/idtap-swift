@@ -1,6 +1,6 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, eighth pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, ninth pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
@@ -240,6 +240,17 @@ for every category (the reference's push sits inside the `trajSequenceLoose` bra
 Kept as in the reference: `patternCounter` never counts the first window; consonant queries
 have no `endsWith`; a strict trajectory-sequence `startsWith`/`endsWith` tests the first found
 occurrence. `NoteViewPhrase` is not needed by any query and stays unported.
+
+### Phrase categorisation, assemblages, sections (ninth pass)
+
+| API | Source | Notes |
+|---|---|---|
+| `PhraseCategoryGroup` (Phrase, Elaboration, Vocal Articulation, Instrumental Articulation, Incidental; `.keys` in the reference's order), `Phrase.phraseCategory(_:_:)`, `activePhraseCategories(_:)`, `setPhraseCategory(_:_:_:)`, `clearPhraseCategories(_:)`, `setAdHocCategory(index:_:)`, `addAdHocCategory`, `removeLastAdHocCategory`; `Piece.setPhraseCategory(track:phraseIdx:_:_:_:)`, `clearPhraseCategories`, `setAdHocPhraseCategory`, `removeLastAdHocPhraseCategory` | PhraseLabelEditor.vue, shared/types.ts PhraseCatType | checkboxes are independent (multi-select) on `categorizationGrid[0]`; unknown keys throw; a legacy categorisation lacking a group is healed on write |
+| `Assemblage` {instrument, name, id, phraseIDs, strands: [Strand{label, phraseIDs, id}]} with `addStrand`, `removeStrand`, `renameStrand`, `addPhrase(_:strandId:)`, `removePhrase`, `movePhraseToStrand`, `loosePhraseIDs`, `loosePhrases(in:)`, `phrases(ofStrand:in:)`, `descriptor` / `descriptor(in:)`, `Assemblage.fromDescriptor(_:phrases:)`; `Piece.assemblages()`, `assemblage(id:)`, `createAssemblage(track:name:)` → id, `deleteAssemblage(id:)`, `renameAssemblage`, `addStrand(toAssemblage:label:)` → id, `removeStrand(fromAssemblage:strandId:)`, `renameStrand`, `addPhrase(toAssemblage:phraseId:strandId:)`, `removePhrase(fromAssemblage:phraseId:)`, `movePhrase(inAssemblage:phraseId:toStrand:)`, `updateAssemblage(_:)` | assemblage.ts, AssemblageEditor.vue | the Piece stores only `assemblageDescriptors` (JSON, as the wire); every Piece-level op loads → mutates → writes the descriptor back with loose ids in start-time order, so they round-trip. Errors carry the reference's messages. `assemblages()` throws on a descriptor naming a phrase that no longer exists (as the reference's getter does) |
+| `Section` {phrases, categorization, adHocCategorization} with `allPitches(repetition:)`, `trajectories`; `Piece.sectionsGrid`, `sections`; `NoteViewPhrase`, `Phrase.toNoteViewPhrase()` | section.ts, piece.ts:734, noteViewPhrase.ts, phrase.ts toNoteViewPhrase | |
+
+Divergence 14: the reference's Backspace removal of a phrase from an assemblage does not
+write the descriptor back (the change is lost on save); `removePhrase(fromAssemblage:)` does.
 
 **Not ported (M4 later):** the selection model (app-side by decision).
 
