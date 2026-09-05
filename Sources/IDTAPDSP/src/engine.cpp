@@ -263,6 +263,12 @@ void idtap_engine::applySeek(double seconds) {
     resetVoices();
     resetCursors();
     recordingWanted.store(static_cast<int64_t>(musicalFrames), std::memory_order_release);
+    // Free the ring here rather than letting playback drain it a block at a time. Without this
+    // the streaming thread has nowhere to put the data for the new position — the ring is still
+    // full of what was buffered for the old one — and playback resumes with a gap. This is the
+    // one place the right position is known unambiguously: the stretcher reads ahead of the
+    // transport, so the same call anywhere in the render path would throw away what it needs.
+    recording.dropStale(static_cast<int64_t>(musicalFrames));
 }
 
 void idtap_engine::processCommands() {
@@ -504,8 +510,15 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         int ev = 0;
                         for (int32_t i = 0; i < frames; ++i) {
                             while (ev < evCount && evOffset[ev] == i) {
+                                // Synths.vue playSitarArticulations: pluck, hammer-on,
+                                // hammer-off and slide are all the same excitation burst and
+                                // differ only in the amplitude Core puts in the Score (0.5,
+                                // 0.3, 0.5, 0.1). Dampen dips the loop filter's cutoff instead.
+                                // A consonant is a vocal boundary and has no plucked-string
+                                // meaning; the web sends nothing for it, so neither do we.
                                 switch (evKind[ev]) {
                                     case IDTAP_ART_DAMPEN: sv.ks.dampen(); break;
+                                    case IDTAP_ART_CONSONANT: break;
                                     default: sv.ks.pluck(evSeed[ev], evAmp[ev]); break;
                                 }
                                 ++ev;
@@ -952,6 +965,7 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
                 e->resetCursors();
                 e->recordingWanted.store(static_cast<int64_t>(e->musicalFrames),
                                          std::memory_order_release);
+                e->recording.dropStale(static_cast<int64_t>(e->musicalFrames));
             } else if (e->loopEnabled && e->musicalFrames > e->loopEndFrames) {
                 e->musicalFrames = e->loopStartFrames;
                 e->resetVoices();

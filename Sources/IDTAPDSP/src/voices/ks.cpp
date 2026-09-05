@@ -29,6 +29,10 @@ void KSVoice::reset() {
     dampenPos_ = -1;
 }
 
+// One deliberate divergence from Synths.vue:743-750, which ramps the cutoff back to
+// `to.cutoff.value` read at the moment the dampen fires. Normally that is the base cutoff and
+// the two agree; but a dampen landing inside another one reads 0 there and restores 0, leaving
+// the string dead for the rest of the piece. Restoring the base value is what the gesture means.
 void KSVoice::dampen() {
     dampenA_ = static_cast<int32_t>(0.025 * sr_);   // lagTime: cutoff → 0
     dampenB_ = static_cast<int32_t>(0.025 * sr_);   // held at 0

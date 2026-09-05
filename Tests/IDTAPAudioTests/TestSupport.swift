@@ -200,7 +200,7 @@ func steadyScore(instrument: ScoreInstrument, hz: Double, duration: Double,
 
 /// A glide from `fromHz` to `toHz`, sampled every 5 ms as Core would.
 func glideScore(instrument: ScoreInstrument, fromHz: Double, toHz: Double, duration: Double,
-                pluckAt: Double? = nil) -> Score {
+                pluckAt: Double? = nil, vowel: Int32? = nil) -> Score {
     let count = max(2, Int(duration / 0.005) + 1)
     var points = [Float](repeating: 0, count: count)
     for i in 0..<count {
@@ -209,9 +209,98 @@ func glideScore(instrument: ScoreInstrument, fromHz: Double, toHz: Double, durat
     }
     let arts = pluckAt.map { [ScoreArticulation(time: $0, kind: .pluck, amplitude: 0.5)] } ?? []
     let seg = ScoreSegment(start: 0, duration: duration, logFreq: points,
-                           articulations: arts, fromSilence: true, toSilence: true)
+                           articulations: arts, vowel: vowel,
+                           fromSilence: true, toSilence: true)
     return Score(duration: duration,
                  tracks: [ScoreTrack(instrument: instrument,
                                      instrumentationName: "\(instrument)",
                                      strings: [ScoreString(segments: [seg])])])
 }
+
+/// Formant frequencies read out of a rendered vowel.
+///
+/// A voiced spectrum peaks at harmonics of f0, not at formants, so a bare peak-pick is quantised
+/// to the fundamental — up to 18 % of F1 at 110 Hz. The fix is on the synthesis side rather than
+/// the analysis side: render the vowel over a slow pitch glide so that every harmonic sweeps a
+/// band, which fills the comb in while leaving the (fixed) formant envelope alone. What is left
+/// only needs a light smoothing and a +6 dB/octave pre-emphasis to undo the glottal pulse's own
+/// spectral tilt, which otherwise drags every peak estimate downwards.
+///
+/// Returns the peak frequencies in ascending order.
+func formantPeaks(_ samples: [Float], sampleRate: Double, from start: Int, count: Int,
+                  smoothHz: Double = 120, minHz: Double = 150, maxHz: Double = 3500) -> [Double] {
+    var n = 1
+    while n < count { n <<= 1 }
+    var re = [Double](repeating: 0, count: n)
+    var im = [Double](repeating: 0, count: n)
+    for i in 0..<count {
+        let idx = start + i
+        guard idx < samples.count else { break }
+        let w = 0.5 - 0.5 * cos(2.0 * Double.pi * Double(i) / Double(count - 1))
+        re[i] = Double(samples[idx]) * w
+    }
+    fft(real: &re, imag: &im)
+
+    let binHz = sampleRate / Double(n)
+    let half = n / 2
+    var mag = [Double](repeating: 0, count: half)
+    for k in 0..<half {
+        mag[k] = (re[k] * re[k] + im[k] * im[k]).squareRoot() * Double(max(1, k))
+    }
+
+    let width = max(3, Int(smoothHz / binHz) | 1)
+    var kernel = [Double](repeating: 0, count: width)
+    var kSum = 0.0
+    for i in 0..<width {
+        kernel[i] = 0.5 - 0.5 * cos(2.0 * Double.pi * Double(i) / Double(width - 1))
+        kSum += kernel[i]
+    }
+    let lo = max(1, Int(minHz / binHz))
+    let hi = min(half - 2, Int(maxHz / binHz))
+    guard hi > lo + 1 else { return [] }
+
+    // Only the search band needs smoothing; above `maxHz` there is nothing to find, and the
+    // convolution is the expensive part of this function.
+    var envelope = [Double](repeating: 0, count: half)
+    let radius = width / 2
+    for k in max(0, lo - 1)...min(half - 1, hi + 1) {
+        var acc = 0.0
+        for j in 0..<width {
+            let idx = k + j - radius
+            if idx >= 0 && idx < half { acc += mag[idx] * kernel[j] }
+        }
+        envelope[k] = acc / kSum
+    }
+    var peaks: [Double] = []
+    for k in (lo + 1)...(hi - 1) where envelope[k] > envelope[k - 1] && envelope[k] >= envelope[k + 1] {
+        let a = envelope[k - 1], b = envelope[k], c = envelope[k + 1]
+        let denom = a - 2 * b + c
+        let delta = denom != 0 ? 0.5 * (a - c) / denom : 0
+        peaks.append((Double(k) + delta) * binHz)
+    }
+    return peaks
+}
+
+/// The engine's vowel table, mirrored for the tests: kVowelParams[kVowelRowForVowel[v]][1].
+/// Rows 1 and 3 hold their start set, which is why the second entry repeats there.
+let vowelEndFormants: [[Double]] = {
+    let params: [[[Double]]] = [
+        [[310, 2020, 2960], [290, 2070, 2960]],
+        [[400, 1800, 2570], [400, 1800, 2570]],
+        [[480, 1720, 2520], [330, 2020, 2600]],
+        [[530, 1680, 2500], [530, 1680, 2500]],
+        [[620, 1660, 2430], [650, 1490, 2470]],
+        [[700, 1220, 2600], [700, 1220, 2600]],
+        [[600,  990, 2570], [630, 1040, 2600]],
+        [[620, 1220, 2550], [620, 1220, 2550]],
+        [[540, 1100, 2300], [450,  900, 2300]],
+        [[450, 1100, 2350], [500, 1180, 2390]],
+        [[350, 1250, 2200], [320,  900, 2200]],
+        [[470, 1270, 1540], [420, 1310, 1540]],
+        [[660, 1200, 2550], [400, 1880, 2500]],
+        [[640, 1230, 2550], [420,  940, 2350]],
+        [[550,  960, 2400], [360, 1820, 2450]],
+    ]
+    let rowForVowel = [7, 6, 1, 0, 9, 10, 2, 3, 8, 5, 7]
+    return rowForVowel.map { params[$0][1] }
+}()
