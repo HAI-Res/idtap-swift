@@ -4,6 +4,7 @@
 // implementation (AVAudioEngine host, AVAudioFile streaming into the engine's ring, offline
 // render). Do not change public signatures without telling the integrator; add, don't rename.
 
+import AVFoundation
 import Foundation
 import IDTAPDSP
 import IDTAPScore
@@ -11,6 +12,11 @@ import IDTAPScore
 public final class AudioEngine {
     public let sampleRate: Double
     private let handle: OpaquePointer
+    private var streamer: RecordingStreamer?
+    private var avEngine: AVAudioEngine?
+    private var sourceNode: AVAudioSourceNode?
+    /// Duration of the loaded recording in seconds, nil when none is loaded.
+    public private(set) var recordingDuration: Double?
 
     public init(sampleRate: Double = 48_000, maxBlockFrames: Int32 = 1024) throws {
         precondition(idtap_dsp_abi_version() == IDTAP_DSP_ABI_VERSION, "IDTAPDSP ABI mismatch")
@@ -21,7 +27,11 @@ public final class AudioEngine {
         self.handle = h
     }
 
-    deinit { idtap_engine_destroy(handle) }
+    deinit {
+        stopOutput()
+        streamer?.stop()
+        idtap_engine_destroy(handle)
+    }
 
     // MARK: Score
 
@@ -37,7 +47,18 @@ public final class AudioEngine {
     /// Open the recording and start streaming it into the engine. Implemented by the worker
     /// (AVAudioFile on an I/O thread; Opus support to be verified — see PLAN.md spike 1).
     public func loadRecording(url: URL) async throws {
-        throw AudioEngineError.notImplemented("loadRecording")
+        streamer?.stop()
+        streamer = nil
+        let s = try RecordingStreamer(url: url, handle: handle, engineRate: sampleRate)
+        recordingDuration = Double(s.lengthFrames) / sampleRate
+        s.start()
+        streamer = s
+    }
+
+    public func unloadRecording() {
+        streamer?.stop()
+        streamer = nil
+        recordingDuration = nil
     }
 
     // MARK: Transport
@@ -83,8 +104,49 @@ public final class AudioEngine {
 
     /// Attach to the default output device and start the audio thread. Worker implements with
     /// AVAudioEngine + AVAudioSourceNode.
-    public func startOutput() throws { throw AudioEngineError.notImplemented("startOutput") }
-    public func stopOutput() {}
+    public func startOutput() throws {
+        if avEngine != nil { return }
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default)
+        try session.setPreferredSampleRate(sampleRate)
+        try session.setPreferredIOBufferDuration(0.01)
+        try session.setActive(true)
+        #endif
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
+            throw AudioEngineError.creationFailed
+        }
+        let handle = self.handle
+        // Render block: de-interleaved Float32 planes straight from the engine. No Swift
+        // allocation here — the ABL pointers are the destination.
+        let node = AVAudioSourceNode(format: format) { _, _, frameCount, abl -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(abl)
+            guard buffers.count >= 2,
+                  let l = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+                  let r = buffers[1].mData?.assumingMemoryBound(to: Float.self) else {
+                return noErr
+            }
+            idtap_engine_render(handle, l, r, Int32(frameCount))
+            return noErr
+        }
+        let engine = AVAudioEngine()
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.prepare()
+        try engine.start()
+        avEngine = engine
+        sourceNode = node
+    }
+
+    public func stopOutput() {
+        guard let engine = avEngine else { return }
+        engine.stop()
+        if let node = sourceNode { engine.detach(node) }
+        avEngine = nil
+        sourceNode = nil
+    }
+
+    public var isOutputRunning: Bool { avEngine?.isRunning ?? false }
 
     // MARK: Offline
 
