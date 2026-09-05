@@ -55,23 +55,33 @@ float KSVoice::cutoffAt(int32_t pos) const {
     return kBaseCutoff;
 }
 
-void KSVoice::beginSubBlock(double frequencyHz, int32_t frames) {
+void KSVoice::beginSubBlock(double frequencyHz, int32_t rampFrames, int32_t advanceFrames) {
     if (dampenPos_ >= 0) {
         cutoff_ = cutoffAt(dampenPos_);
-        dampenPos_ += frames;
+        dampenPos_ += advanceFrames;
         if (dampenPos_ >= dampenA_ + dampenB_ + dampenC_) dampenPos_ = -1;
     } else {
         cutoff_ = kBaseCutoff;
     }
 
+    if (frequencyHz <= 0) {   // hold: silence on this string, or a stopped transport
+        delayInc_ = 0;
+        return;
+    }
     if (frequencyHz < 20) frequencyHz = 20;
     if (frequencyHz > sr_ * 0.45) frequencyHz = sr_ * 0.45;
+
+    // Synths.vue:780 automates lpNode.frequency alongside the string's own frequency:
+    //     lpEnv[i] = transp * traj.compute(...) * 2 ** 3
+    // so the low-pass tracks the NOTE, not the piece fundamental. The fundamental only sets its
+    // value at spawn. Getting this wrong makes every high note duller than it should be.
+    setLowPassHz(frequencyHz * 8.0);
     // Total loop delay must be one period. The one-pole in the loop already supplies part of it.
     double target = sr_ / frequencyHz - onePolePhaseDelay(cutoff_, frequencyHz, sr_);
     if (target < 2.0) target = 2.0;
     if (target > 4000.0) target = 4000.0;
     if (!primed_) { delayLen_ = target; primed_ = true; }   // first block: jump, don't glide
-    delayInc_ = frames > 0 ? (target - delayLen_) / static_cast<double>(frames) : 0.0;
+    delayInc_ = rampFrames > 0 ? (target - delayLen_) / static_cast<double>(rampFrames) : 0.0;
 }
 
 } // namespace idtap

@@ -66,11 +66,11 @@ void KlattVoice::updateFormants() {
     for (int i = 0; i < 3; ++i) formant_[i + 3].set(kUpperF[i], kUpperB[i], sr_);
 }
 
-void KlattVoice::beginSubBlock(double f0Hz, float gain, int32_t frames) {
+void KlattVoice::beginSubBlock(double f0Hz, float gain, int32_t advanceFrames) {
     f0_ = f0Hz > 0 ? f0Hz : 0.0;
     gain_ = gain;
     if (onglidePos_ < onglideLen_) {
-        onglidePos_ += frames;
+        onglidePos_ += advanceFrames;
         if (onglidePos_ > onglideLen_) onglidePos_ = onglideLen_;
         updateFormants();
     }

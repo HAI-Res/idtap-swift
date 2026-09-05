@@ -34,8 +34,10 @@ public:
     /// Start of a note: latch the vowel and restart the 300 ms onglide.
     void startNote(int32_t vowelIndex);
 
-    /// Per sub-block. `gain` is the score automation × the silence-edge envelope.
-    void beginSubBlock(double f0Hz, float gain, int32_t frames);
+    /// Per sub-block. `gain` is the score automation × the silence-edge envelope;
+    /// `advanceFrames` is how far the 300 ms onglide moves, which is the frames actually
+    /// rendered rather than the width of the musical grid cell (see KSVoice).
+    void beginSubBlock(double f0Hz, float gain, int32_t advanceFrames);
 
     /// `index` is the absolute musical sample index; the noise sources are functions of it, so a
     /// loop pass reproduces the one before it.

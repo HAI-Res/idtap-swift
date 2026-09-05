@@ -34,9 +34,19 @@ public:
     /// Excite the string. `seed` makes the burst reproducible; `amp` is the score's amplitude.
     void pluck(int64_t seed, float amp);
 
-    /// Call once per sub-block, before `process`. Advances the dampen envelope and retargets
-    /// the delay length; the length then glides linearly across the sub-block.
-    void beginSubBlock(double frequencyHz, int32_t frames);
+    /// Call once per sub-block, before `process`. Advances the dampen envelope, retargets the
+    /// delay length (which then glides linearly across the sub-block) and moves the tracking
+    /// low-pass to eight times the played frequency.
+    ///
+    /// A frequency of zero means "hold": the string keeps the pitch and the corner it had and
+    /// simply rings on. That is what a silent segment and a stopped transport both want — a
+    /// plucked string is never gated off, it decays.
+    /// `rampFrames` is the distance to the end of the musical grid cell, over which the delay
+    /// length glides to its target; `advanceFrames` is how much of it this call actually
+    /// renders. They differ when the caller's buffer ends inside a cell, and keeping them apart
+    /// is what makes a render independent of the buffer size: the increment recomputes to the
+    /// same value on the continuation, so a split cell and a whole one produce identical output.
+    void beginSubBlock(double frequencyHz, int32_t rampFrames, int32_t advanceFrames);
 
     inline float process() {
         const float excite = exciter_.next();

@@ -67,18 +67,47 @@ final class TransportTests: XCTestCase {
     }
 
     func testRenderIsIndependentOfBlockSize() throws {
-        // Sub-blocks are anchored to musical time, so the device (whatever buffer size it hands
-        // us) and the offline renderer must agree exactly.
+        // Sub-blocks are anchored to musical time and every continuous parameter is evaluated
+        // over the whole 32-frame musical cell rather than over the slice of it a given buffer
+        // size happens to render. So the device — whatever buffer it hands us — and the offline
+        // renderer must agree bit for bit, not merely closely.
         let score = glideScore(instrument: .sitar, fromHz: 220, toHz: 440, duration: 0.5, pluckAt: 0.01)
-        let a = try AudioEngine(sampleRate: 48_000)
-        a.load(score: score)
-        let outA = a.renderOffline(duration: 0.5, blockFrames: 512)
-        let b = try AudioEngine(sampleRate: 48_000)
-        b.load(score: score)
-        let outB = b.renderOffline(duration: 0.5, blockFrames: 337)
-        var maxDiff: Float = 0
-        for i in 0..<outA.count { maxDiff = max(maxDiff, abs(outA[i] - outB[i])) }
-        XCTAssertLessThan(maxDiff, 1e-6, "block size changed the render by \(maxDiff)")
+        let reference: [Float] = try {
+            let e = try AudioEngine(sampleRate: 48_000)
+            e.load(score: score)
+            return e.renderOffline(duration: 0.5, blockFrames: 512)
+        }()
+        for blockFrames in [1, 7, 32, 64, 337, 480, 1024] {
+            let e = try AudioEngine(sampleRate: 48_000)
+            e.load(score: score)
+            let other = e.renderOffline(duration: 0.5, blockFrames: blockFrames)
+            var maxDiff: Float = 0
+            for i in 0..<reference.count { maxDiff = max(maxDiff, abs(reference[i] - other[i])) }
+            XCTAssertEqual(maxDiff, 0, "a buffer of \(blockFrames) changed the render by \(maxDiff)")
+        }
+    }
+
+    /// The same, for a voice whose state is a filter cascade rather than a delay line, and for
+    /// one whose noise is drawn per sample.
+    func testBlockSizeIndependenceHoldsForEveryVoice() throws {
+        for instrument in [ScoreInstrument.sitar, .sarangi, .vocalMale] {
+            let score = glideScore(instrument: instrument, fromHz: 180, toHz: 260,
+                                   duration: 0.4, pluckAt: 0.01, vowel: 2)
+            let reference: [Float] = try {
+                let e = try AudioEngine(sampleRate: 48_000)
+                e.load(score: score)
+                return e.renderOffline(duration: 0.4, blockFrames: 512)
+            }()
+            for blockFrames in [13, 100, 337] {
+                let e = try AudioEngine(sampleRate: 48_000)
+                e.load(score: score)
+                let other = e.renderOffline(duration: 0.4, blockFrames: blockFrames)
+                var maxDiff: Float = 0
+                for i in 0..<reference.count { maxDiff = max(maxDiff, abs(reference[i] - other[i])) }
+                XCTAssertEqual(maxDiff, 0,
+                               "\(instrument) with a buffer of \(blockFrames): \(maxDiff)")
+            }
+        }
     }
 
     func testHalfSpeedStretchesTheGlide() throws {
