@@ -44,6 +44,10 @@ public struct TimelineConfiguration {
     public var regionMode: Bool = false
     /// A short plate in a fixed corner; the app usually fills it from `onHover`.
     public var tooltipText: String? = nil
+    /// A pinned plate in the opposite corner (a legend, the region's length…).
+    public var legendText: String? = nil
+    /// Draw-mode preview: a static dashed polyline through these points.
+    public var pendingPoints: [SIMDPoint] = []
 
     public init(displayPiece: DisplayPiece? = nil,
                 spectrogram: SpectrogramData? = nil,
@@ -61,7 +65,9 @@ public struct TimelineConfiguration {
                 selectedHandleIndex: Int? = nil,
                 region: (Double, Double)? = nil,
                 regionMode: Bool = false,
-                tooltipText: String? = nil) {
+                tooltipText: String? = nil,
+                legendText: String? = nil,
+                pendingPoints: [SIMDPoint] = []) {
         self.displayPiece = displayPiece
         self.spectrogram = spectrogram
         self.melograph = melograph
@@ -79,6 +85,8 @@ public struct TimelineConfiguration {
         self.region = region
         self.regionMode = regionMode
         self.tooltipText = tooltipText
+        self.legendText = legendText
+        self.pendingPoints = pendingPoints
     }
 }
 
@@ -166,6 +174,8 @@ public struct TimelineRepresentable {
         if !idtapRegionsEqual(view.region, c.region) { view.region = c.region }
         if view.regionMode != c.regionMode { view.regionMode = c.regionMode }
         if view.tooltipText != c.tooltipText { view.tooltipText = c.tooltipText }
+        if view.legendText != c.legendText { view.legendText = c.legendText }
+        if view.pendingPoints != c.pendingPoints { view.pendingPoints = c.pendingPoints }
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu

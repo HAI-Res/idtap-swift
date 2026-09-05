@@ -64,6 +64,11 @@ public struct CanvasStyle: @unchecked Sendable {
     public var tooltipTextColor: CGColor
     public var tooltipFontSize: CGFloat = 11
     public var tooltipPadding: CGFloat = 6
+    /// The draw-mode preview polyline (dashed, so it cannot be mistaken for a committed
+    /// trajectory) and the ghost line a region edge leaves while it is being dragged.
+    public var previewColor: CGColor
+    public var previewWidth: CGFloat = 2
+    public var previewDash: [CGFloat] = [5, 4]
     /// The block playhead is drawn at 50 % opacity (the web app's playhead rect).
     public var playheadAlpha: CGFloat = 0.5
     public var labelColor: CGColor
@@ -95,6 +100,7 @@ public struct CanvasStyle: @unchecked Sendable {
                 regionColor: CGColor = .idtapHex("#2060c0"),
                 tooltipBackground: CGColor = .idtapHex("#ffffff", alpha: 0.92),
                 tooltipTextColor: CGColor = .idtapHex("#101010"),
+                previewColor: CGColor = .idtapHex("#c05000"),
                 labelColor: CGColor = .idtapHex("#101010"),
                 axisColor: CGColor = .idtapHex("#404040"),
                 articulationColor: CGColor = .idtapHex("#000000")) {
@@ -110,6 +116,7 @@ public struct CanvasStyle: @unchecked Sendable {
         self.regionColor = regionColor
         self.tooltipBackground = tooltipBackground
         self.tooltipTextColor = tooltipTextColor
+        self.previewColor = previewColor
         self.labelColor = labelColor
         self.axisColor = axisColor
         self.articulationColor = articulationColor
@@ -141,6 +148,7 @@ public struct CanvasStyle: @unchecked Sendable {
                             regionColor: .idtapHex("#60a0ff"),
                             tooltipBackground: .idtapHex("#181820", alpha: 0.92),
                             tooltipTextColor: .idtapHex("#f0f0f0"),
+                            previewColor: .idtapHex("#ffb060"),
                             labelColor: .idtapHex("#f0f0f0"),
                             axisColor: .idtapHex("#c0c0c0"),
                             articulationColor: .idtapHex("#ffffff"))
@@ -185,4 +193,37 @@ public func idtapRegionsEqual(_ a: (Double, Double)?, _ b: (Double, Double)?) ->
     case let (x?, y?): return x.0 == y.0 && x.1 == y.1
     default: return false
     }
+}
+
+// MARK: - Touch targets
+
+/// Apple's minimum comfortable touch target. Everything the finger has to find on the iPad is
+/// sized from this rather than from what looks right with a mouse.
+public let idtapMinimumTouchTarget: CGFloat = 44
+
+/// The radius a drag handle is *hit* at: the drawn radius plus a little slack for a pointer,
+/// at least half a touch target for a finger. Pure so both branches can be tested on the Mac.
+public func idtapHandleHitRadius(handleRadius: CGFloat, touchRadius: CGFloat, isTouch: Bool) -> CGFloat {
+    isTouch ? max(touchRadius, idtapMinimumTouchTarget / 2) : handleRadius + 3
+}
+
+/// The stroke width a trajectory is hit at (the web app's 10 pt trajShadow with a mouse, a
+/// finger-sized band on the iPad).
+public func idtapTrajectoryHitWidth(pointerWidth: CGFloat, touchWidth: CGFloat, isTouch: Bool) -> CGFloat {
+    isTouch ? max(touchWidth, idtapMinimumTouchTarget / 2) : pointerWidth
+}
+
+/// How wide either edge of the loop region is grabbable.
+public func idtapRegionEdgeGrab(pointerWidth: CGFloat, touchWidth: CGFloat, isTouch: Bool) -> CGFloat {
+    isTouch ? max(touchWidth, idtapMinimumTouchTarget / 2) : pointerWidth
+}
+
+/// Thickness the app should give the axis views. The time axis is draggable (scrub, region,
+/// region edges) so on a touch screen it needs a full target; the pitch axis is only read.
+public func idtapRecommendedTimeAxisThickness(isTouch: Bool) -> CGFloat {
+    isTouch ? idtapMinimumTouchTarget : 26
+}
+
+public func idtapRecommendedPitchAxisThickness(isTouch: Bool) -> CGFloat {
+    isTouch ? 56 : 52
 }

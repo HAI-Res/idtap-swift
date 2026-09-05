@@ -431,6 +431,74 @@ public struct TimelineRenderer {
         ctx.restoreGState()
     }
 
+    /// Small grips at the top and bottom of each region edge, so it reads as draggable.
+    public func drawRegionGrips(in ctx: CGContext, rect: CGRect, viewport: Viewport,
+                                region: ClosedRange<Double>, gripLength: CGFloat = 14) {
+        ctx.saveGState()
+        ctx.setStrokeColor(style.regionColor)
+        ctx.setLineWidth(style.regionEdgeWidth * 2)
+        ctx.setLineCap(.round)
+        for time in [region.lowerBound, region.upperBound] {
+            guard viewport.containsTime(time) else { continue }
+            let x = viewport.x(forTime: time, in: rect).rounded() + 0.5
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x, y: rect.minY + 2))
+            ctx.addLine(to: CGPoint(x: x, y: rect.minY + 2 + gripLength))
+            ctx.move(to: CGPoint(x: x, y: rect.maxY - 2 - gripLength))
+            ctx.addLine(to: CGPoint(x: x, y: rect.maxY - 2))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    /// The dashed line a region edge leaves under the pointer while it is being dragged. The
+    /// region itself does not move until release — the same ghost-until-release rule the drag
+    /// dots follow, for the same reason.
+    public func drawRegionEdgeGhost(in ctx: CGContext, rect: CGRect, viewport: Viewport, time: Double) {
+        guard viewport.containsTime(time) else { return }
+        ctx.saveGState()
+        ctx.setStrokeColor(style.previewColor)
+        ctx.setLineWidth(style.previewWidth)
+        ctx.setLineDash(phase: 0, lengths: style.previewDash)
+        let x = viewport.x(forTime: time, in: rect).rounded() + 0.5
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x, y: rect.minY))
+        ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    // MARK: - Draw-mode preview
+
+    /// The shape the user is about to commit, as a dashed polyline with a dot at each point.
+    /// Static: it is redrawn when the points change and never animates or tracks the pointer
+    /// between changes.
+    public func drawPendingPolyline(in ctx: CGContext, rect: CGRect, viewport: Viewport,
+                                    points: [SIMDPoint], alreadyFlipped: Bool = false) {
+        guard !points.isEmpty else { return }
+        ctx.saveGState()
+        if !alreadyFlipped, !flipped {
+            ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
+            ctx.scaleBy(x: 1, y: -1)
+        }
+        let screen = points.map { viewport.point(time: $0.t, logFreq: $0.lf, in: rect) }
+        ctx.setStrokeColor(style.previewColor)
+        ctx.setLineWidth(style.previewWidth)
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+        if screen.count >= 2 {
+            ctx.setLineDash(phase: 0, lengths: style.previewDash)
+            ctx.addLines(between: screen)
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
+        ctx.setFillColor(style.previewColor)
+        for p in screen {
+            ctx.fillEllipse(in: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5))
+        }
+        ctx.restoreGState()
+    }
+
     // MARK: - Tooltip
 
     /// Size of the tooltip plate for `text` — the view uses it to place the plate in a corner.

@@ -132,6 +132,30 @@ final class MotionAuditTests: XCTestCase {
         assertNoAnimations(view)
     }
 
+    /// Edge dragging, the pinned legend and the draw-mode preview are CoreGraphics too.
+    func testEdgeDragLegendAndPreviewAnimateNothing() {
+        let view = makeView()
+        view.onRegionChange = { _ in }
+        view.region = (10, 40)
+        view.beginRegionEdgeDrag(.upper, at: CGPoint(x: 600, y: 100))
+        for x in stride(from: 600.0, through: 850.0, by: 25) {
+            view.updateRegionEdgeDrag(to: CGPoint(x: x, y: 100))
+        }
+        view.endRegionEdgeDrag(at: CGPoint(x: 850, y: 100))
+        assertNoAnimations(view)
+        view.legendText = "S = sa\nP = pa"
+        view.tooltipText = "G"
+        var points: [SIMDPoint] = []
+        for i in 0..<12 {
+            points.append(SIMDPoint(t: 10 + Double(i), lf: 8 + 0.05 * Double(i % 3)))
+            view.pendingPoints = points
+        }
+        assertNoAnimations(view)
+        view.pendingPoints = []
+        view.legendText = nil
+        assertNoAnimations(view)
+    }
+
     func testViewIsNotInsideAScrollView() {
         // Structural: the view must never be given a scroll-view ancestor by anything in this
         // package. (The integrator is told the same in the brief; this is the reminder.)

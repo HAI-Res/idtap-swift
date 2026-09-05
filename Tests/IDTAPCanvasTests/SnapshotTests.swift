@@ -201,6 +201,80 @@ final class SnapshotTests: XCTestCase {
         print("[snapshot] one step scroll later: \(steppedURL.path)")
     }
 
+    /// The iPad layout at touch metrics, with the pieces a finger has to find: region grips and
+    /// an edge ghost mid-drag, a drag handle, the pinned legend beside the hover plate, and a
+    /// draw-mode preview. Arithmetic and pixels only — nothing has run on a device.
+    func testWritesAnIPadScenePNG() throws {
+        let duration = 240.0
+        var piece = makeSyntheticPiece(count: 120, pointsPer: 120, duration: duration, tracks: 2)
+        piece.markers.append(contentsOf: markerShowcase(piece: piece, from: 40, to: 70))
+        let cache = DisplayCache(piece: piece)
+        let viewport = Viewport(timeStart: 40, timeEnd: 70, logFreqMin: log2(110), logFreqMax: log2(1000))
+
+        let screen = CGSize(width: 1180, height: 820)          // iPad 10.9, landscape
+        let axisWidth = idtapRecommendedPitchAxisThickness(isTouch: true)
+        let axisHeight = idtapRecommendedTimeAxisThickness(isTouch: true)
+        let plot = CGRect(x: axisWidth, y: axisHeight,
+                          width: screen.width - axisWidth, height: screen.height - axisHeight)
+        let ctx = makeBitmapContext(width: Int(screen.width), height: Int(screen.height))
+        let style = CanvasStyle.dark
+        ctx.setFillColor(style.background)
+        ctx.fill(CGRect(origin: .zero, size: screen))
+
+        let spectrogram = makeSpectrogramScene(cols: 1600, duration: duration)
+        let shading = SpectrogramShading(power: 0.85, maxValue: Double(spectrogram.maxValue()), colormap: .cividis)
+        if let image = spectrogramImage(spectrogram, viewport: viewport, shading: shading,
+                                        width: Int(plot.width), height: Int(plot.height)) {
+            ctx.draw(image, in: plot)
+        }
+
+        var renderer = TimelineRenderer(style: style, flipped: false)
+        renderer.options.phonemes = true
+        let region = 48.0...61.0
+        renderer.draw(in: ctx, rect: plot, viewport: viewport, cache: cache,
+                      melograph: makeSyntheticMelograph(duration: duration, chunks: 60),
+                      selection: [piece.trajectories[30].id], region: region)
+        renderer.drawRegionGrips(in: ctx, rect: plot, viewport: viewport, region: region)
+        renderer.drawRegionEdgeGhost(in: ctx, rect: plot, viewport: viewport, time: 64.5)
+        renderer.drawPendingPolyline(in: ctx, rect: plot, viewport: viewport, points: (0..<7).map {
+            SIMDPoint(t: 42 + Double($0) * 0.7, lf: log2(230) + 0.18 * sin(Double($0) * 0.9))
+        })
+        renderer.drawBlockPlayhead(in: ctx, rect: plot, viewport: viewport, time: 55.3)
+
+        // Both plates, at the corners the view would put them.
+        let hover = "G (shuddh) · track 1\n0:55.3 · 293 Hz"
+        let legend = "S = sa   P = pa\nregion 0:48–1:01 · 13.0 s"
+        for (text, topRight) in [(hover, true), (legend, false)] {
+            let size = renderer.tooltipSize(text)
+            let x = topRight ? plot.maxX - 8 - size.width : plot.minX + 8
+            let y = topRight ? plot.maxY - 8 - size.height : plot.minY + 8
+            renderer.drawTooltip(text, in: ctx, rect: CGRect(x: x, y: y, width: size.width, height: size.height))
+        }
+
+        let timeAxis = TimeAxisView(frame: CGRect(x: 0, y: 0, width: plot.width, height: axisHeight))
+        timeAxis.style = style
+        timeAxis.onRegionChange = { _ in }        // so the axis draws its grips
+        timeAxis.region = (region.lowerBound, region.upperBound)
+        timeAxis.timeOffset = 512
+        timeAxis.viewport = viewport
+        timeAxis.drawAxis(in: ctx, flipped: false,
+                          rect: CGRect(x: axisWidth, y: 0, width: plot.width, height: axisHeight))
+        let pitchAxis = PitchAxisView(frame: CGRect(x: 0, y: 0, width: axisWidth, height: plot.height))
+        pitchAxis.style = style
+        pitchAxis.sargamLines = piece.sargamLines
+        pitchAxis.viewport = viewport
+        pitchAxis.drawAxis(in: ctx, flipped: false,
+                           rect: CGRect(x: 0, y: axisHeight, width: axisWidth, height: plot.height))
+
+        let image = try XCTUnwrap(ctx.makeImage())
+        try FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
+        let url = snapshotDirectory.appendingPathComponent("ipad-scene.png")
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        print("[snapshot] iPad layout (1180x820, touch metrics): \(url.path)")
+    }
+
     /// A strip of every colormap, so the shipped tables can be eyeballed against d3's.
     func testWritesAColormapSheet() throws {
         let maps = Colormap.allCases
