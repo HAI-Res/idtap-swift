@@ -313,3 +313,62 @@ public extension Piece {
         settleAfterEdit(track: track)
     }
 }
+
+// MARK: - nudgePhraseDiv (TranscriptionLayer.vue:5805)
+
+public extension Piece {
+
+    /// Moves the division that starts phrase `phraseIdx` by one trajectory: `+1` past the
+    /// phrase's first trajectory, `-1` before the previous phrase's last one. Implemented as the
+    /// web does it — delete the division, re-insert it at the new boundary — while carrying the
+    /// phrase's categorisation, ad-hoc categories and section status (with its categorisation)
+    /// across. Does nothing when the move would empty a phrase.
+    mutating func nudgePhraseDivision(track: Int, phraseIdx: Int, by amount: Int) throws {
+        guard phraseGrid.indices.contains(track), phraseGrid[track].indices.contains(phraseIdx) else {
+            throw EditError.noSuchPhrase(track: track, phraseIdx: phraseIdx)
+        }
+        guard phraseIdx > 0 else { throw EditError.notEditable("the first phrase has no division before it") }
+        guard amount == 1 || amount == -1 else { throw EditError.notEditable("nudge by ±1") }
+        let phrase = phraseGrid[track][phraseIdx]
+        let prev = phraseGrid[track][phraseIdx - 1]
+        let newDivisionTime: Double
+        if amount == 1 {
+            guard phrase.trajectories.count >= 2 else { return }
+            newDivisionTime = (phrase.startTime ?? 0) + phrase.trajectories[0].durTot
+        } else {
+            guard prev.trajectories.count > 1 else { return }
+            let keep = prev.trajectories.dropLast().reduce(0) { $0 + $1.durTot }
+            newDivisionTime = (prev.startTime ?? 0) + keep
+        }
+        let wasSection = phrase.isSectionStart == true
+        var sectionCat: JSONValue? = nil
+        var adHocSectionCat: [String]? = nil
+        if wasSection, let sIdx = sectionStartsGridComputed[track].firstIndex(of: phraseIdx) {
+            if sectionCatGrid.indices.contains(track), sectionCatGrid[track].indices.contains(sIdx) {
+                sectionCat = sectionCatGrid[track][sIdx]
+            }
+            if adHocSectionCatGrid.indices.contains(track), adHocSectionCatGrid[track].indices.contains(sIdx) {
+                adHocSectionCat = adHocSectionCatGrid[track][sIdx]
+            }
+        }
+        let categorization = phrase.categorizationGrid
+        let adHoc = phrase.adHocCategorizationGrid
+
+        try deletePhraseDivision(track: track, phraseIdx: phraseIdx)
+        try insertPhraseDivision(track: track, phraseIdx: phraseIdx - 1, at: newDivisionTime)
+        guard phraseGrid[track].indices.contains(phraseIdx) else { return }
+        phraseGrid[track][phraseIdx].categorizationGrid = categorization
+        phraseGrid[track][phraseIdx].adHocCategorizationGrid = adHoc
+        phraseGrid[track][phraseIdx - 1].consolidateContinuousTrajectories()
+        if wasSection {
+            phraseGrid[track][phraseIdx].isSectionStart = true
+            if let sIdx = sectionStartsGridComputed[track].firstIndex(of: phraseIdx) {
+                while sectionCatGrid.count <= track { sectionCatGrid.append([]) }
+                while adHocSectionCatGrid.count <= track { adHocSectionCatGrid.append([]) }
+                sectionCatGrid[track].insert(sectionCat ?? Piece.initSecCategorization(), at: min(sIdx, sectionCatGrid[track].count))
+                adHocSectionCatGrid[track].insert(adHocSectionCat ?? [], at: min(sIdx, adHocSectionCatGrid[track].count))
+            }
+        }
+        settleAfterEdit(track: track)
+    }
+}
