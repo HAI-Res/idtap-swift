@@ -84,6 +84,10 @@ public final class TimelineView: TimelinePlatformView {
     public var onSelectionRect: (([String], Bool) -> Void)?
     private var selectionRectStart: CGPoint?
     private var selectionRect: CGRect?
+    #if canImport(UIKit)
+    private var editMenuInteraction: UIEditMenuInteraction?
+    fileprivate var pendingContextMenuItems: [ContextMenuItem] = []
+    #endif
 
     // MARK: - Viewport
 
@@ -193,9 +197,27 @@ public final class TimelineView: TimelinePlatformView {
         #if canImport(UIKit)
         isOpaque = true
         backgroundColor = nil
-        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
+        // One finger: scroll in steps, or drag a handle if the finger starts on one.
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        addGestureRecognizer(pan)
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:))))
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+        // Two fingers dragged in parallel: rubber-band selection (the Mac's shift-drag). A pinch
+        // changes the distance between the fingers and wins instead; the two are deliberately
+        // NOT simultaneous, so a selection never zooms the picture underneath it.
+        let band = UIPanGestureRecognizer(target: self, action: #selector(handleRubberBand(_:)))
+        band.minimumNumberOfTouches = 2
+        band.maximumNumberOfTouches = 2
+        addGestureRecognizer(band)
+        // Long press opens the context menu. UIEditMenuInteraction, not UIContextMenuInteraction:
+        // the latter lifts and blurs the whole view, which is exactly the kind of motion this
+        // package exists to avoid.
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        press.minimumPressDuration = 0.45
+        addGestureRecognizer(press)
+        editMenuInteraction = UIEditMenuInteraction(delegate: self)
+        addInteraction(editMenuInteraction!)
         #endif
     }
 
@@ -701,21 +723,96 @@ public final class TimelineView: TimelinePlatformView {
     #if canImport(UIKit)
     private var lastPanTranslation: CGPoint = .zero
 
+    /// One finger. If it starts on a drag handle it drags that handle (ghost only, applied on
+    /// release, exactly like the Mac); otherwise it accumulates into quantised scroll steps.
     @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+        let p = g.location(in: self)
         switch g.state {
         case .began:
             lastPanTranslation = .zero
+            if let h = handle(at: p) {
+                draggingHandle = h
+                dragStart = p
+                dragGhost = p
+                redrawContents()
+            }
         case .changed:
+            if draggingHandle != nil {
+                dragGhost = p
+                redrawContents()
+                return
+            }
             let t = g.translation(in: self)
             accumulateScroll(dx: -(t.x - lastPanTranslation.x), dy: -(t.y - lastPanTranslation.y))
             lastPanTranslation = t
         case .ended, .cancelled, .failed:
+            if let h = draggingHandle {
+                let start = dragStart
+                draggingHandle = nil
+                dragStart = nil
+                dragGhost = nil
+                if g.state == .ended {
+                    if let s0 = start, abs(s0.x - p.x) < 6, abs(s0.y - p.y) < 6 {
+                        onHandleClick?(h)
+                    } else {
+                        let c = coordinates(at: p)
+                        onHandleDragEnd?(h, c.time, c.logFreq)
+                    }
+                }
+                redraw()
+            }
             // No velocity, no deceleration: the picture stops when the finger stops.
             resetGestureAccumulators()
             lastPanTranslation = .zero
         default:
             break
         }
+    }
+
+    /// Two fingers dragged together: the rubber band.
+    @objc private func handleRubberBand(_ g: UIPanGestureRecognizer) {
+        guard onSelectionRect != nil else { return }
+        let p = g.location(in: self)
+        switch g.state {
+        case .began:
+            selectionRectStart = p
+            selectionRect = CGRect(origin: p, size: .zero)
+            redrawContents()
+        case .changed:
+            guard let s0 = selectionRectStart else { return }
+            selectionRect = CGRect(x: min(s0.x, p.x), y: min(s0.y, p.y),
+                                   width: abs(p.x - s0.x), height: abs(p.y - s0.y))
+            redrawContents()
+        case .ended, .cancelled, .failed:
+            let r = selectionRect ?? .zero
+            let wasDragging = selectionRectStart != nil
+            selectionRectStart = nil
+            selectionRect = nil
+            if wasDragging, g.state == .ended, r.width > 2 || r.height > 2 {
+                // No command key on iPad: a second band replaces the selection. The app adds a
+                // toggle if it wants union.
+                onSelectionRect?(trajectoryIDs(in: r), false)
+            }
+            redraw()
+        default:
+            break
+        }
+    }
+
+    @objc private func handleLongPress(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, let onContextMenu else { return }
+        let p = g.location(in: self)
+        let c = coordinates(at: p)
+        let items = onContextMenu(trajectory(at: p), marker(at: p), c.time, c.logFreq)
+        guard !items.isEmpty, let interaction = editMenuInteraction else { return }
+        pendingContextMenuItems = items
+        interaction.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: p))
+    }
+
+    /// Redraws the CoreGraphics content only — used while a finger is down, where the
+    /// spectrogram and the playhead have not changed.
+    private func redrawContents() {
+        withoutImplicitAnimations { setNeedsDisplay() }
     }
 
     @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
@@ -733,10 +830,48 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     @objc private func handleTap(_ g: UITapGestureRecognizer) {
-        handleClick(at: g.location(in: self))
+        let p = g.location(in: self)
+        if let h = handle(at: p) { onHandleClick?(h); return }
+        handleClick(at: p)
+    }
+
+    /// ContextMenuItem → UIMenu. Separators become inline sections, which is how UIKit spells
+    /// them; children become submenus.
+    func uiMenu(from items: [ContextMenuItem], title: String = "") -> UIMenu {
+        var sections: [[ContextMenuItem]] = [[]]
+        for item in items {
+            if item.isSeparator { sections.append([]) } else { sections[sections.count - 1].append(item) }
+        }
+        let groups: [UIMenuElement] = sections.filter { !$0.isEmpty }.map { section in
+            let elements: [UIMenuElement] = section.map { item in
+                if let children = item.children {
+                    return uiMenu(from: children, title: item.title)
+                }
+                let action = UIAction(title: item.title,
+                                      attributes: item.isEnabled ? [] : [.disabled],
+                                      state: item.isChecked ? .on : .off) { _ in item.action() }
+                return action
+            }
+            return UIMenu(title: "", options: [.displayInline], children: elements)
+        }
+        return UIMenu(title: title, children: groups)
     }
     #endif
 }
+
+#if canImport(UIKit)
+extension TimelineView: UIEditMenuInteractionDelegate {
+    public func editMenuInteraction(_ interaction: UIEditMenuInteraction,
+                                    menuFor configuration: UIEditMenuConfiguration,
+                                    suggestedActions: [UIMenuElement]) -> UIMenu? {
+        // The suggested actions are the system's text ones; this view has no text to act on.
+        let items = pendingContextMenuItems
+        pendingContextMenuItems = []
+        guard !items.isEmpty else { return nil }
+        return uiMenu(from: items)
+    }
+}
+#endif
 
 
 #if canImport(AppKit)
