@@ -156,6 +156,51 @@ final class MotionAuditTests: XCTestCase {
         assertNoAnimations(view)
     }
 
+    /// The overview strip: the box jumps to the viewport and a drag leaves a dashed ghost, so
+    /// no layer under it may animate either.
+    func testOverviewStripAnimatesNothing() {
+        let strip = OverviewStripView(frame: CGRect(x: 0, y: 0, width: 900, height: 72))
+        strip.displayPiece = makeSyntheticPiece(count: 60, pointsPer: 20, duration: 300)
+        strip.viewport = Viewport(timeStart: 0, timeEnd: 30, logFreqMin: log2(120), logFreqMax: log2(1200))
+        strip.onCenterRequest = { _ in }
+        func assertStripStill(file: StaticString = #filePath, line: UInt = #line) {
+            CATransaction.flush()
+            guard let root = strip.layer else { return }
+            for layer in allLayers(root) {
+                let keys = (layer.animationKeys() ?? []).joined(separator: ", ")
+                XCTAssertTrue(keys.isEmpty, "\(type(of: layer)) animates \(keys)", file: file, line: line)
+                for key in ["position", "bounds", "contents", "opacity"] {
+                    XCTAssertNil(layer.animation(forKey: key), file: file, line: line)
+                }
+            }
+        }
+        assertStripStill()
+        for t in stride(from: 0.0, through: 240.0, by: 15) {
+            strip.viewport = Viewport(timeStart: t, timeEnd: t + 30,
+                                      logFreqMin: log2(120), logFreqMax: log2(1200))
+        }
+        assertStripStill()
+        strip.beginBoxDrag(at: CGPoint(x: 700, y: 36))
+        for x in stride(from: 700.0, through: 200.0, by: -50) {
+            strip.updateBoxDrag(to: CGPoint(x: x, y: 36))
+        }
+        strip.endBoxDrag(at: CGPoint(x: 200, y: 36))
+        assertStripStill()
+    }
+
+    /// Moving a region by its middle is a ghost too.
+    func testRegionBodyDragAnimatesNothing() {
+        let view = makeView()
+        view.onRegionChange = { _ in }
+        view.region = (30, 90)
+        view.beginRegionBodyDrag(at: CGPoint(x: 450, y: 200))
+        for x in stride(from: 450.0, through: 800.0, by: 25) {
+            view.updateRegionBodyDrag(to: CGPoint(x: x, y: 200))
+        }
+        view.endRegionBodyDrag(at: CGPoint(x: 800, y: 200))
+        assertNoAnimations(view)
+    }
+
     func testViewIsNotInsideAScrollView() {
         // Structural: the view must never be given a scroll-view ancestor by anything in this
         // package. (The integrator is told the same in the brief; this is the reminder.)

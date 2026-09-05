@@ -139,6 +139,10 @@ public final class TimelineView: TimelinePlatformView {
     public enum RegionEdge: Sendable { case lower, upper }
     private var draggingRegionEdge: RegionEdge?
     private var regionEdgeGhost: Double?
+    /// True while the whole region is being dragged by its middle.
+    private var draggingRegionBody = false
+    private var regionBodyGrabOffset: Double = 0
+    private var regionBodyGhost: (Double, Double)?
     #if canImport(UIKit)
     private var editMenuInteraction: UIEditMenuInteraction?
     fileprivate var pendingContextMenuItems: [ContextMenuItem] = []
@@ -432,6 +436,10 @@ public final class TimelineView: TimelinePlatformView {
         }
         if let ghost = regionEdgeGhost {
             r.drawRegionEdgeGhost(in: ctx, rect: bounds, viewport: viewport, time: ghost)
+        }
+        if let ghost = regionBodyGhost {
+            r.drawRegionGhostOutline(in: ctx, rect: bounds, viewport: viewport,
+                                     region: min(ghost.0, ghost.1)...max(ghost.0, ghost.1))
         }
         drawHandles(in: ctx)
         drawSelectionRect(in: ctx)
@@ -756,6 +764,53 @@ public final class TimelineView: TimelinePlatformView {
         onRegionChange?(normalised)
     }
 
+    /// True when `point` is inside the region but not on either edge — the grab that moves the
+    /// whole region.
+    public func isInsideRegionBody(_ point: CGPoint) -> Bool {
+        guard let region, onRegionChange != nil, regionEdge(at: point) == nil else { return false }
+        let t = viewport.time(forX: point.x, in: bounds)
+        return t > min(region.0, region.1) && t < max(region.0, region.1)
+    }
+
+    /// Drags the region as a whole. Ghost-until-release, like the edges: the committed region
+    /// stays where it is and a dashed outline shows where it would land.
+    public func beginRegionBodyDrag(at point: CGPoint) {
+        guard let region else { return }
+        draggingRegionBody = true
+        regionBodyGrabOffset = viewport.time(forX: point.x, in: bounds) - min(region.0, region.1)
+        regionBodyGhost = (min(region.0, region.1), max(region.0, region.1))
+        redrawContentsPublic()
+    }
+
+    public func updateRegionBodyDrag(to point: CGPoint) {
+        guard draggingRegionBody, let region else { return }
+        regionBodyGhost = movedRegion(region, to: point)
+        redrawContentsPublic()
+    }
+
+    /// Applies the move on release. The region keeps its length and is clamped inside
+    /// [0, duration]; a release where it started is a no-op.
+    public func endRegionBodyDrag(at point: CGPoint, cancelled: Bool = false) {
+        guard draggingRegionBody, let current = region else { return }
+        draggingRegionBody = false
+        regionBodyGhost = nil
+        defer { redraw() }
+        guard !cancelled else { return }
+        let moved = movedRegion(current, to: point)
+        guard abs(moved.0 - min(current.0, current.1)) > 1e-9 else { return }
+        region = moved
+        onRegionChange?(moved)
+    }
+
+    private func movedRegion(_ current: (Double, Double), to point: CGPoint) -> (Double, Double) {
+        let lower = min(current.0, current.1), upper = max(current.0, current.1)
+        let length = upper - lower
+        var start = viewport.time(forX: point.x, in: bounds) - regionBodyGrabOffset
+        let limit = max(limits.duration, upper)
+        start = min(max(start, 0), max(limit - length, 0))
+        return (start, start + length)
+    }
+
     /// True when a press at `point` should start a region drag rather than a click.
     private func shouldStartRegionDrag(at point: CGPoint, shiftHeld: Bool) -> Bool {
         regionMode && !shiftHeld && onRegionChange != nil && handle(at: point) == nil
@@ -868,6 +923,10 @@ public final class TimelineView: TimelinePlatformView {
             beginRegionEdgeDrag(edge, at: p)
             return
         }
+        if !event.modifierFlags.contains(.shift), isInsideRegionBody(p), trajectory(at: p) == nil {
+            beginRegionBodyDrag(at: p)
+            return
+        }
         if event.modifierFlags.contains(.shift), trajectory(at: p) == nil, onSelectionRect != nil {
             selectionRectStart = p
             selectionRect = CGRect(origin: p, size: .zero)
@@ -885,6 +944,10 @@ public final class TimelineView: TimelinePlatformView {
         let p = convert(event.locationInWindow, from: nil)
         if draggingRegionEdge != nil {
             updateRegionEdgeDrag(to: p)
+            return
+        }
+        if draggingRegionBody {
+            updateRegionBodyDrag(to: p)
             return
         }
         if regionDragStart != nil {
@@ -907,6 +970,10 @@ public final class TimelineView: TimelinePlatformView {
     public override func mouseUp(with event: NSEvent) {
         if draggingRegionEdge != nil {
             endRegionEdgeDrag(at: convert(event.locationInWindow, from: nil))
+            return
+        }
+        if draggingRegionBody {
+            endRegionBodyDrag(at: convert(event.locationInWindow, from: nil))
             return
         }
         if regionDragStart != nil {
@@ -1003,6 +1070,8 @@ public final class TimelineView: TimelinePlatformView {
                 redrawContents()
             } else if let edge = regionEdge(at: p) {
                 beginRegionEdgeDrag(edge, at: p)
+            } else if isInsideRegionBody(p) {
+                beginRegionBodyDrag(at: p)
             } else if shouldStartRegionDrag(at: p, shiftHeld: false) {
                 beginRegionDrag(at: p)
             }
@@ -1016,6 +1085,10 @@ public final class TimelineView: TimelinePlatformView {
                 updateRegionEdgeDrag(to: p)
                 return
             }
+            if draggingRegionBody {
+                updateRegionBodyDrag(to: p)
+                return
+            }
             if regionDragStart != nil {
                 updateRegionDrag(to: p)
                 return
@@ -1026,6 +1099,12 @@ public final class TimelineView: TimelinePlatformView {
         case .ended, .cancelled, .failed:
             if draggingRegionEdge != nil {
                 endRegionEdgeDrag(at: p, cancelled: g.state != .ended)
+                resetGestureAccumulators()
+                lastPanTranslation = .zero
+                return
+            }
+            if draggingRegionBody {
+                endRegionBodyDrag(at: p, cancelled: g.state != .ended)
                 resetGestureAccumulators()
                 lastPanTranslation = .zero
                 return

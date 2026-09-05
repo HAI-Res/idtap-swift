@@ -1,7 +1,8 @@
 # HANDOFF — IDTAPCanvas
 
-Written by the `swift-canvas` worker (branch `pkg/canvas`), 2026-09-05 08:40, after merging
-main. Everything below is either in the code or in a test; where something is a judgement call
+Written by the `swift-canvas` worker (branch `pkg/canvas`), 2026-09-05 09:20, after merging
+main. **The session was paused here by Jon**; see "Where things stand" at the end for exactly
+what is finished and what was never started. Everything below is either in the code or in a test; where something is a judgement call
 I have said so and said why.
 
 ## The one rule this package exists to keep
@@ -62,6 +63,9 @@ checked separately, including that its layers are retired rather than accumulati
   in order. A press that travels less than 3 pt is not a zero-length region: on the axis it
   scrubs, on the timeline it clears. `beginRegionDrag` / `updateRegionDrag` / `endRegionDrag`
   are public so the app can drive a region from a toolbar instead of a drag.
+- **Moving a region** — a grab in the middle (`isInsideRegionBody`) drags the whole region,
+  ghost-until-release: a dashed outline shows where it would land, the region keeps its length,
+  it is clamped inside the piece, and `onRegionChange` fires once on release.
 - **Region edges** — either edge can be dragged, from the plot or from the axis, following the
   drag dots' ghost-until-release rule: while the finger is down the committed region stays put
   and a dashed line shows where the edge would land; `onRegionChange` fires once, on release.
@@ -86,6 +90,30 @@ checked separately, including that its layers are retired rather than accumulati
 - **SwiftUI** — `TimelineRepresentable` with a `Viewport` binding and a `TimelineConfiguration`
   carrying everything else, plus `TimeAxisRepresentable` / `PitchAxisRepresentable`. Identity
   checks are cheap fingerprints, never `Equatable` on a 3000-trajectory piece.
+
+## The overview strip
+
+`OverviewStripView` (NSView / UIView, plus `OverviewStripRepresentable`) is the whole piece at a
+glance. It is a **cached still**: decimated per-track polylines, phrase divisions and section
+starts, and optionally a downsampled spectrogram behind them, rendered once into a `CGImage`
+(`thumbnailImage(size:)`) and rebuilt only when the piece, the style, the options or the size
+change — never when the viewport moves. On top of it the viewport box **jumps** to wherever the
+timeline is, with everything outside dimmed.
+
+A click or tap away from the box calls `onCenterRequest(time)`. A drag on the box follows the
+same ghost-until-release rule as everything else here: the box stays where the app put it, a
+dashed outline shows where it would land, and one `onCenterRequest` with the centre fires on
+release. On iPad a drag that starts off the box grabs it by its centre, so a finger is not asked
+to find a small target first. The strip owns no viewport of its own — the app remains the only
+thing that moves the timeline.
+
+`SpectrogramThumbnail.makeImage(...)` does the background on the CPU rather than through the
+Metal renderer: the strip needs one small still, not a viewport, and this keeps it free of a
+device, a drawable and a present. Columns are **max-pooled**, not averaged — a peak that
+survives one column of a 30-minute recording is exactly what a thumbnail should show, and there
+is a test with a single bright column that a mean would erase. Reads are bounded by the output
+size (at most `samplesPerCell` values per output pixel), so 361 × 120,000 down to 900 × 72 takes
+32 ms in a debug build regardless of how long the recording is.
 
 ## Touch targets (iPad)
 
@@ -158,7 +186,7 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
 
 ## Verified, and not
 
-- `swift build && swift test --filter IDTAPCanvasTests`: **89 tests, 0 failures** (2 benchmarks
+- `swift build && swift test --filter IDTAPCanvasTests`: **104 tests, 0 failures** (2 benchmarks
   skipped unless `IDTAP_BENCH=1`). Timings unchanged by the region, tooltip, legend and preview
   work — all of them are a handful of fills per frame, and they repaint only the CoreGraphics
   pass (`redrawContentsPublic()`), never the spectrogram.
@@ -197,3 +225,24 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
   what it is given.
 - A region still cannot be moved as a whole (only its edges). A grab in the middle could shift
   both edges together; it would use the same ghost.
+
+## Where things stand (paused 2026-09-05 09:20)
+
+Finished, merged-ready and pushed on `pkg/canvas`:
+
+- Moving a region as a whole by its middle, ghost-until-release, with tests and a motion audit.
+- `OverviewStripView` + `OverviewStripRepresentable` + `SpectrogramThumbnail`, with tests
+  covering the box geometry, the click-to-centre and drag-to-centre paths, thumbnail caching,
+  the max-pooling, and a motion audit that drives the viewport across the whole piece and then
+  drags the box.
+- `sectionStart` drawn distinctly from `phraseDivision` (heavier, solid, named, label flipping
+  at the right edge) and `DisplayOptions.glyphMarkers` so the strip can suppress per-note glyphs.
+
+Not started, and deliberately not begun when the pause came:
+
+- No snapshot PNG of the strip. `SnapshotTests` still writes `timeline-scene.png`,
+  `timeline-scene-stepped.png`, `ipad-scene.png` and `colormaps.png`; a strip scene would be a
+  few lines in the same style, using `drawStrip(in:flipped:rect:)`.
+- The strip has not been measured in release, only the 32 ms debug thumbnail figure above.
+- The strip draws no playhead. A one-pixel mark at the current time would be a natural addition
+  and would not move anything (it would jump like the block playhead).
