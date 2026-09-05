@@ -64,6 +64,13 @@ public final class TimelineView: TimelinePlatformView {
     }
     public var melograph: MelographData? { didSet { redraw() } }
     public var selection: Set<String> = [] { didSet { redraw() } }
+    /// Control points to draw for the selected trajectory; dragging one and releasing calls
+    /// `onHandleDragEnd`. Nothing moves until release except a hollow ghost under the pointer.
+    public var dragHandles: [DragHandle] = [] { didSet { redraw() } }
+    public var handleRadius: CGFloat = 5
+    public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
+    private var draggingHandle: DragHandle?
+    private var dragGhost: CGPoint?
 
     // MARK: - Viewport
 
@@ -304,6 +311,39 @@ public final class TimelineView: TimelinePlatformView {
         }
         r.draw(in: ctx, rect: bounds, viewport: viewport, cache: cache,
                melograph: options.melograph ? melograph : nil, selection: selection)
+        drawHandles(in: ctx)
+    }
+
+    private func drawHandles(in ctx: CGContext) {
+        guard !dragHandles.isEmpty else { return }
+        ctx.saveGState()
+        for h in dragHandles {
+            guard viewport.containsTime(h.time) else { continue }
+            let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds), y: viewport.y(forLogFreq: h.logFreq, in: bounds))
+            let rect = CGRect(x: p.x - handleRadius, y: p.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
+            ctx.setFillColor(style.playheadColor)
+            ctx.fillEllipse(in: rect)
+            ctx.setStrokeColor(style.background)
+            ctx.setLineWidth(1.5)
+            ctx.strokeEllipse(in: rect)
+        }
+        if let g = dragGhost {
+            let rect = CGRect(x: g.x - handleRadius, y: g.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
+            ctx.setStrokeColor(style.playheadColor)
+            ctx.setLineWidth(2)
+            ctx.strokeEllipse(in: rect)
+        }
+        ctx.restoreGState()
+    }
+
+    /// The handle under a view point, if any (within `handleRadius + 3`).
+    public func handle(at point: CGPoint) -> DragHandle? {
+        let r = handleRadius + 3
+        for h in dragHandles {
+            let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds), y: viewport.y(forLogFreq: h.logFreq, in: bounds))
+            if abs(p.x - point.x) <= r, abs(p.y - point.y) <= r { return h }
+        }
+        return nil
     }
 
     // MARK: - Playhead
@@ -503,7 +543,32 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        handleClick(at: convert(event.locationInWindow, from: nil))
+        let p = convert(event.locationInWindow, from: nil)
+        if let h = handle(at: p) {
+            draggingHandle = h
+            dragGhost = p
+            return
+        }
+        handleClick(at: p)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard draggingHandle != nil else { return }
+        dragGhost = convert(event.locationInWindow, from: nil)
+        withoutImplicitAnimations {
+            setNeedsDisplay(bounds)
+            displayIfNeeded()
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard let h = draggingHandle else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        draggingHandle = nil
+        dragGhost = nil
+        let c = coordinates(at: p)
+        onHandleDragEnd?(h, c.time, c.logFreq)
+        redraw()
     }
 
     public override func mouseMoved(with event: NSEvent) {

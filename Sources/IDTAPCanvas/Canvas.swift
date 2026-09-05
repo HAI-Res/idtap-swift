@@ -99,3 +99,15 @@ public struct MelographData: Sendable, Equatable {
 }
 
 public enum PlayheadStyle: Sendable { case block, dotted, none }
+
+/// A draggable control point of the selected trajectory (the web's drag dot). The app
+/// computes these from the model; the view draws them and reports a drag's release.
+public struct DragHandle: Equatable, Sendable {
+    public var trajectoryID: String
+    public var index: Int
+    public var time: Double
+    public var logFreq: Double
+    public init(trajectoryID: String, index: Int, time: Double, logFreq: Double) {
+        self.trajectoryID = trajectoryID; self.index = index; self.time = time; self.logFreq = logFreq
+    }
+}

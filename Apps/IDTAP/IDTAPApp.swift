@@ -158,6 +158,14 @@ struct RootView: View {
                     doc.insertSilent(left: false)
                 }
                 let n4 = sounding()
+                if let third = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                    doc.selectTrajectory(third.id, extend: false)
+                    if let h = doc.dragHandles.last {
+                        doc.endHandleDrag(h, time: h.time - 0.05, logFreq: h.logFreq + 0.1)
+                        let moved = doc.dragHandles.last
+                        log("demo: drag handles=\(doc.dragHandles.count) last before t=\(h.time) lf=\(h.logFreq) after t=\(moved?.time ?? -1) lf=\(moved?.logFreq ?? -1) msg=\(doc.lastEditMessage ?? "-")")
+                    }
+                }
                 log("demo: edit trajs before=\(n0) afterDelete=\(n1) afterUndo=\(n2) afterRedo=\(n3) afterInsertSilent(total=\(doc.piece?.display.trajectories.count ?? 0))=\(n4) msg=\(doc.lastEditMessage ?? "-") dirty=\(doc.isDirty)")
             }
             if let sp = env["IDTAP_SPEED"].flatMap(Double.init) { doc.speed = sp }

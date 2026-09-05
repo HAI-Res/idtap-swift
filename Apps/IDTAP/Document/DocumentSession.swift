@@ -186,6 +186,25 @@ final class DocumentSession {
         applyEdit("Slope") { try $0.nudgeSlope(at: loc, up ? .up : .down) }
     }
 
+    /// Control points of the single selected trajectory, for the canvas to draw.
+    var dragHandles: [DragHandle] {
+        guard selection.count == 1, let id = selection.first, let model = piece?.model,
+              let loc = model.location(ofTrajectory: id), let traj = model.trajectory(at: loc),
+              traj.id != 12 else { return [] }
+        let times = model.dragDotTimes(at: loc)
+        var xs = [0.0]
+        var acc = 0.0
+        for d in traj.durArray ?? [1] { acc += d; xs.append(acc) }
+        return zip(times, xs).enumerated().map { i, pair in
+            DragHandle(trajectoryID: id, index: i, time: pair.0, logFreq: traj.compute(min(1, max(0, pair.1)), logScale: true))
+        }
+    }
+
+    func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        guard let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { return }
+        applyEdit("Move point") { try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq) }
+    }
+
     func selectTrajectory(_ id: String, extend: Bool) {
         if extend {
             if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }

@@ -36,6 +36,7 @@ public struct TimelineConfiguration {
     public var selection: Set<String>
     public var limits: ViewportLimits?
     public var followsPlayhead: Bool
+    public var dragHandles: [DragHandle] = []
 
     public init(displayPiece: DisplayPiece? = nil,
                 spectrogram: SpectrogramData? = nil,
@@ -48,7 +49,8 @@ public struct TimelineConfiguration {
                 options: DisplayOptions = DisplayOptions(),
                 selection: Set<String> = [],
                 limits: ViewportLimits? = nil,
-                followsPlayhead: Bool = false) {
+                followsPlayhead: Bool = false,
+                dragHandles: [DragHandle] = []) {
         self.displayPiece = displayPiece
         self.spectrogram = spectrogram
         self.melograph = melograph
@@ -61,6 +63,7 @@ public struct TimelineConfiguration {
         self.selection = selection
         self.limits = limits
         self.followsPlayhead = followsPlayhead
+        self.dragHandles = dragHandles
     }
 }
 
@@ -71,19 +74,22 @@ public struct TimelineRepresentable {
     public var onMarkerClick: ((DisplayMarker) -> Void)?
     public var onBackgroundClick: ((Double, Double) -> Void)?
     public var onHover: ((Double, Double, DisplayTrajectory?) -> Void)?
+    public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
 
     public init(viewport: Binding<Viewport>,
                 configuration: TimelineConfiguration,
                 onTrajectoryClick: ((DisplayTrajectory) -> Void)? = nil,
                 onMarkerClick: ((DisplayMarker) -> Void)? = nil,
                 onBackgroundClick: ((Double, Double) -> Void)? = nil,
-                onHover: ((Double, Double, DisplayTrajectory?) -> Void)? = nil) {
+                onHover: ((Double, Double, DisplayTrajectory?) -> Void)? = nil,
+                onHandleDragEnd: ((DragHandle, Double, Double) -> Void)? = nil) {
         self._viewport = viewport
         self.configuration = configuration
         self.onTrajectoryClick = onTrajectoryClick
         self.onMarkerClick = onMarkerClick
         self.onBackgroundClick = onBackgroundClick
         self.onHover = onHover
+        self.onHandleDragEnd = onHandleDragEnd
     }
 
     fileprivate func makeView() -> TimelineView {
@@ -98,6 +104,7 @@ public struct TimelineRepresentable {
         view.onMarkerClick = onMarkerClick
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
+        view.onHandleDragEnd = onHandleDragEnd
         apply(to: view)
         return view
     }
@@ -119,6 +126,8 @@ public struct TimelineRepresentable {
             view.melograph = c.melograph
         }
         if view.selection != c.selection { view.selection = c.selection }
+        if view.dragHandles != c.dragHandles { view.dragHandles = c.dragHandles }
+        view.onHandleDragEnd = onHandleDragEnd
         if view.options != c.options { view.options = c.options }
         if view.colormap != c.colormap { view.colormap = c.colormap }
         if view.intensityPower != c.intensityPower { view.intensityPower = c.intensityPower }
@@ -139,6 +148,7 @@ extension TimelineRepresentable: NSViewRepresentable {
         view.onMarkerClick = onMarkerClick
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
+        view.onHandleDragEnd = onHandleDragEnd
         apply(to: view)
     }
 }
@@ -151,6 +161,7 @@ extension TimelineRepresentable: UIViewRepresentable {
         view.onMarkerClick = onMarkerClick
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
+        view.onHandleDragEnd = onHandleDragEnd
         apply(to: view)
     }
 }

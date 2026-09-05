@@ -41,7 +41,8 @@ struct TimelineHost: View {
             options: options,
             selection: document.selection,
             limits: limits,
-            followsPlayhead: document.followPlayhead)
+            followsPlayhead: document.followPlayhead,
+            dragHandles: document.dragHandles)
     }
 
     var body: some View {
@@ -63,7 +64,8 @@ struct TimelineHost: View {
                         #endif
                         document.selectTrajectory(traj.id, extend: shift)
                     },
-                    onBackgroundClick: { time, _ in document.seek(to: time) })
+                    onBackgroundClick: { time, _ in document.seek(to: time) },
+                    onHandleDragEnd: { h, t, lf in document.endHandleDrag(h, time: t, logFreq: lf) })
             }
             HStack(spacing: 0) {
                 Color.clear.frame(width: axisWidth, height: axisHeight)
