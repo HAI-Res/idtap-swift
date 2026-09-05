@@ -44,7 +44,8 @@ struct LibraryView: View {
             }
         }
         .task {
-            if model.user != nil, model.library.isEmpty { await model.refreshLibrary() }
+            if model.user == nil { await model.restoreSession() }
+            else if model.library.isEmpty { await model.refreshLibrary() }
         }
     }
 

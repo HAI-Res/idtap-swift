@@ -17,7 +17,7 @@ enum MediaLoaders {
         }
         let rows = shape[0], cols = shape[1]
         let raw: Data
-        let u8URL = dataURL.deletingPathExtension().appendingPathExtension("u8")
+        let u8URL = media.specBytesURL ?? dataURL.deletingPathExtension().appendingPathExtension("u8")
         if FileManager.default.fileExists(atPath: u8URL.path) {
             raw = try Data(contentsOf: u8URL, options: .mappedIfSafe)
         } else {
