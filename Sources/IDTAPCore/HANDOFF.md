@@ -1,6 +1,6 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, tenth pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, eleventh pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
@@ -283,6 +283,35 @@ one phrase edited):
 |---|---|---|
 | debug | 142 ms | 25 ms |
 | release | 16 ms | 3 ms |
+
+### Second string, differences, validation (eleventh pass)
+
+- **Second string.** Every editing operation takes its string from the `TrajectoryLocation`
+  (or `NewTrajectoryOptions.stringIdx` / `pasteTrajectories(stringIdx:)`) and already follows
+  the web's second-string mode: its own silence, its own neighbours (`previousLocation` /
+  `nextLocation(onSameString:)`), division locks per string, phrase divisions cutting it
+  (`nudgeSecondString`), and `settleAfterEdit`'s string sync keeping it spanning the phrase.
+  `SecondStringEditTests` pins insert, delete, drag, nudge, draw, phrase division, copy/paste
+  and retype on `stringIdx: 1`. Groups stay main-string only, as in the web.
+- `Piece.summaryOfDifferences(from other:) -> [String]`: human-readable lines, coarse to fine —
+  document fields, raga (name, fundamental, rule set with the letters, tuning), duration,
+  meters matched by id (added / removed / start, tempo, cycles, hierarchy, pulses moved,
+  visible range), per track phrase counts and phrases matched by uniqueId (added / removed /
+  moved / duration / trajectories per string / chikaris / groups / categorisation / section
+  start), section categorisations, assemblages. Empty for a reload of the same piece. For the
+  save-conflict warning: `server.summaryOfDifferences(from: baseline)` says what moved under
+  you, `mine.summaryOfDifferences(from: baseline)` what you changed.
+- `Piece.validate() -> [String]`, `isValid`: the invariants the loader and builders rely on —
+  grids sized to the instrumentation; phrase start/durTot/pieceIdx against the main string;
+  phrase and track durArrays summing to 1; polyphonic second string spanning the phrase;
+  trajectory durTot > 0, num/phraseIdx/startTime, pitches present, durArray summing to 1 with
+  the shape's segment count (multi-bend, slide and vibrato excepted), finite frequencies,
+  numeric articulation keys, groupId naming a group; unique phrase / trajectory / chikari ids;
+  groups with ≥ 2 adjacent members on the main string whose nums match; first phrase a section
+  start and section categorisations counted against the section starts; meters sound and
+  non-overlapping (the `addMeter` rule); assemblages naming existing phrases. `settleAfterEdit`
+  repairs the timing class; identity problems (duplicate ids) it cannot. Note the contract
+  fixtures reuse ids on purpose and report exactly that class.
 
 **Not ported (M4 later):** the selection model (app-side by decision).
 
