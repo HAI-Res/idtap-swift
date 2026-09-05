@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Compression
 import IDTAPAPI
@@ -17,7 +18,7 @@ enum MediaLoaders {
         }
         let rows = shape[0], cols = shape[1]
         let raw: Data
-        let u8URL = dataURL.deletingPathExtension().appendingPathExtension("u8")
+        let u8URL = media.specBytesURL ?? dataURL.deletingPathExtension().appendingPathExtension("u8")
         if FileManager.default.fileExists(atPath: u8URL.path) {
             raw = try Data(contentsOf: u8URL, options: .mappedIfSafe)
         } else {
@@ -29,6 +30,42 @@ enum MediaLoaders {
         }
         return SpectrogramData(rows: rows, cols: cols, bytes: raw,
                                logFreqMin: log2(75), logFreqMax: log2(2400), duration: duration)
+    }
+
+    /// Length of the recording file in seconds (header read only).
+    static func recordingDuration(of url: URL) -> Double? {
+        guard let f = try? AVAudioFile(forReading: url), f.fileFormat.sampleRate > 0 else { return nil }
+        return Double(f.length) / f.fileFormat.sampleRate
+    }
+
+    /// Keep only the columns covering [start, end] seconds of a `total`-second recording and
+    /// re-time the matrix to the excerpt, as the web worker's `initialize(start, end)` does.
+    static func crop(_ s: SpectrogramData, start: Double, end: Double, total: Double) -> SpectrogramData {
+        guard total > 0, end > start else { return s }
+        let c0 = max(0, Int(floor(Double(s.cols) * start / total)))
+        let c1 = min(s.cols, Int(ceil(Double(s.cols) * end / total)))
+        guard c1 > c0 else { return s }
+        let w = c1 - c0
+        var out = Data(count: s.rows * w)
+        s.bytes.withUnsafeBytes { src in
+            out.withUnsafeMutableBytes { dst in
+                for r in 0..<s.rows {
+                    memcpy(dst.baseAddress! + r * w, src.baseAddress! + r * s.cols + c0, w)
+                }
+            }
+        }
+        return SpectrogramData(rows: s.rows, cols: w, bytes: out, logFreqMin: s.logFreqMin,
+                               logFreqMax: s.logFreqMax, duration: end - start)
+    }
+
+    /// Shift melograph times by `-start` and drop chunks outside the excerpt.
+    static func crop(_ m: MelographData, start: Double, end: Double) -> MelographData {
+        var chunks: [[SIMDPoint]] = []
+        for chunk in m.chunks {
+            let pts = chunk.filter { $0.t >= start && $0.t <= end }.map { SIMDPoint(t: $0.t - start, lf: $0.lf) }
+            if pts.count > 1 { chunks.append(pts) }
+        }
+        return MelographData(chunks: chunks)
     }
 
     static func melograph(from media: MediaBundle) async throws -> MelographData {

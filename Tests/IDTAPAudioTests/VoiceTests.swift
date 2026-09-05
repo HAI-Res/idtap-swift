@@ -1,0 +1,105 @@
+// Sarangi, voice, chikari and metronome: the parts of the engine that are judged by not
+// misbehaving rather than by a number — non-silent, finite, and inside the headroom — plus the
+// metronome, whose whole job is to land on the beat.
+
+import XCTest
+import IDTAPScore
+@testable import IDTAPAudio
+
+final class VoiceTests: XCTestCase {
+
+    func testSarangiRendersCleanly() throws {
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.load(score: steadyScore(instrument: .sarangi, hz: 220, duration: 2.0, points: 401))
+        let out = e.renderOffline(duration: 2.0)
+        XCTAssertTrue(allFinite(out), "sarangi produced a NaN or an infinity")
+        XCTAssertGreaterThan(rms(out[48_000..<96_000]), 0.001, "sarangi is silent")
+        XCTAssertLessThan(peakLevel(out), 1.0)
+    }
+
+    func testVocalRendersCleanly() throws {
+        for vowel in Int32(0)..<11 {
+            let e = try AudioEngine(sampleRate: 48_000)
+            e.load(score: steadyScore(instrument: .vocalMale, hz: 220, duration: 1.0,
+                                      points: 201, vowel: vowel))
+            let out = e.renderOffline(duration: 1.0)
+            XCTAssertTrue(allFinite(out), "vowel \(vowel) produced a NaN or an infinity")
+            XCTAssertGreaterThan(rms(out[24_000..<48_000]), 0.001, "vowel \(vowel) is silent")
+            XCTAssertLessThan(peakLevel(out), 1.0, "vowel \(vowel) clipped")
+        }
+    }
+
+    func testGlidingSarangiTracksItsPitch() throws {
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.load(score: glideScore(instrument: .sarangi, fromHz: 220, toHz: 440, duration: 1.5))
+        let out = e.renderOffline(duration: 1.5)
+        XCTAssertTrue(allFinite(out))
+        let f = autocorrelationHz(out, sampleRate: 48_000, centerSeconds: 0.75)
+        XCTAssertEqual(f, 311.127, accuracy: 311.127 * 0.02, "measured \(f) Hz")
+    }
+
+    func testChikariStrumSounds() throws {
+        let chikari = ChikariPart(frequencies: [220, 330, 440, 660],
+                                  strums: [ChikariStrum(time: 0.2, stringMask: 0b1111,
+                                                        strumDelay: 0.01, amplitude: 0.5)])
+        let seg = ScoreSegment(start: 0, duration: 1.0, silent: true)
+        let score = Score(duration: 1.0,
+                          tracks: [ScoreTrack(instrument: .sitar, instrumentationName: "Sitar",
+                                              strings: [ScoreString(segments: [seg])],
+                                              chikari: chikari)])
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.load(score: score)
+        let out = e.renderOffline(duration: 1.0)
+        XCTAssertTrue(allFinite(out))
+        XCTAssertEqual(peakLevel(Array(out[0..<9_500])), 0, accuracy: 1e-9, "sounded before the strum")
+        XCTAssertGreaterThan(rms(out[12_000..<36_000]), 0.001, "the strum is silent")
+        XCTAssertLessThan(peakLevel(out), 1.0)
+    }
+
+    func testMetronomePulsesLandOnTheBeat() throws {
+        let times = [0.1, 0.6, 1.1, 1.6, 2.1]
+        let pulses = times.enumerated().map { MeterPulse(time: $1, isVibhag: $0 % 4 == 0) }
+        let score = Score(duration: 2.5, tracks: [], meterPulses: pulses)
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.load(score: score)
+        e.setMetronome(enabled: true)
+        let out = e.renderOffline(duration: 2.5)
+        XCTAssertTrue(allFinite(out))
+        let onsets = onsetTimes(out, sampleRate: 48_000, relative: 0.05, gapSeconds: 0.2)
+        XCTAssertEqual(onsets.count, times.count, "found onsets at \(onsets)")
+        for (measured, expected) in zip(onsets, times) {
+            XCTAssertEqual(measured, expected, accuracy: 0.002, "click at \(measured), expected \(expected)")
+        }
+    }
+
+    func testTuningDroneRingsAtItsDegree() throws {
+        let score = Score(duration: 2.0, tracks: [], meterPulses: [],
+                          tuningTones: [TuningTone(frequency: 261.6255653, label: "S")])
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.load(score: score)
+        e.setTuningGain(degree: 0, gain: 1.0)
+        let out = e.renderOffline(duration: 2.0)
+        let f = spectralPeakHz(out, sampleRate: 48_000, from: 24_000, count: 32_768)
+        XCTAssertEqual(cents(f, 261.6255653), 0, accuracy: 2, "measured \(f) Hz")
+    }
+
+    func testVowelIndexLookup() {
+        XCTAssertEqual(AudioEngine.vowelIndex(for: "a"), 0)
+        XCTAssertEqual(AudioEngine.vowelIndex(for: "ā"), 1)
+        XCTAssertEqual(AudioEngine.vowelIndex(for: "au"), 9)
+        XCTAssertEqual(AudioEngine.vowelIndex(for: "_"), 10)
+        XCTAssertNil(AudioEngine.vowelIndex(for: "zz"))
+    }
+}
+
+import IDTAPCore
+import IDTAPDSP
+
+final class VowelTableAgreementTests: XCTestCase {
+    /// Core keeps its own copy of the vowel order (it cannot link the DSP); the two must agree.
+    func testCoreVowelOrderMatchesTheEngine() {
+        for (i, name) in ScoreBuilder.vowelNames.enumerated() {
+            XCTAssertEqual(name.withCString { idtap_vowel_index($0) }, Int32(i), "vowel \(name)")
+        }
+    }
+}

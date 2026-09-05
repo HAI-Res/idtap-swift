@@ -1,0 +1,86 @@
+import SwiftUI
+import IDTAPCanvas
+#if canImport(AppKit)
+import AppKit
+#endif
+
+/// Hosts the canvas package's timeline with its two axes. Everything positional is quantised
+/// inside `TimelineView`; this wrapper only forwards state.
+struct TimelineHost: View {
+    @Bindable var document: DocumentSession
+
+    private var style: CanvasStyle { CanvasStyle() }
+
+    private var options: DisplayOptions {
+        var o = DisplayOptions()
+        o.spectrogram = document.showSpectrogram
+        o.melograph = document.showMelograph
+        o.sargamLines = document.showSargamLines
+        o.sargamLabels = document.showLabels
+        o.phonemes = document.showPhonemes
+        o.meter = document.showMeter
+        o.hiddenTracks = document.hiddenTracks
+        return o
+    }
+
+    private var limits: ViewportLimits? {
+        guard let p = document.piece else { return nil }
+        return ViewportLimits(duration: p.duration)
+    }
+
+    private var configuration: TimelineConfiguration {
+        TimelineConfiguration(
+            displayPiece: document.piece?.display,
+            spectrogram: document.spectrogram,
+            melograph: document.melograph,
+            playheadTime: document.playheadTime,
+            playheadStyle: document.playheadStyle,
+            colormap: Colormap(rawValue: document.colormap) ?? .viridis,
+            intensityPower: document.intensity,
+            style: style,
+            options: options,
+            selection: document.selection,
+            limits: limits,
+            followsPlayhead: document.followPlayhead,
+            dragHandles: document.dragHandles,
+            selectedHandleIndex: document.selectedDot)
+    }
+
+    var body: some View {
+        let axisWidth: CGFloat = 44
+        let axisHeight: CGFloat = 22
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                PitchAxisRepresentable(viewport: document.viewport, style: style,
+                                       sargamLines: document.piece?.display.sargamLines ?? [])
+                    .frame(width: axisWidth)
+                TimelineRepresentable(
+                    viewport: $document.viewport,
+                    configuration: configuration,
+                    onTrajectoryClick: { traj in
+                        #if canImport(AppKit)
+                        let shift = NSEvent.modifierFlags.contains(.shift)
+                        #else
+                        let shift = false
+                        #endif
+                        document.selectTrajectory(traj.id, extend: shift)
+                    },
+                    onMarkerClick: { m in document.markerClick(m) },
+                    onBackgroundClick: { time, lf in document.backgroundClick(time: time, logFreq: lf) },
+                    onHandleDragEnd: { h, t, lf in document.endHandleDrag(h, time: t, logFreq: lf) },
+                    onHandleClick: { h in document.clickHandle(h) },
+                    onContextMenu: { t, m, time, lf in document.contextMenu(trajectory: t, marker: m, time: time, logFreq: lf) },
+                    onSelectionRect: { ids, extend in
+                        if extend { document.selection.formUnion(ids) } else { document.selection = Set(ids) }
+                    })
+            }
+            HStack(spacing: 0) {
+                Color.clear.frame(width: axisWidth, height: axisHeight)
+                TimeAxisRepresentable(viewport: document.viewport, style: style,
+                                      labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
+                                      onScrub: { t in document.seek(to: t) })
+                    .frame(height: axisHeight)
+            }
+        }
+    }
+}

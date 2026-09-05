@@ -1,0 +1,183 @@
+import XCTest
+@testable import IDTAPCore
+
+final class DragDotTests: XCTestCase {
+
+    // Phrase 0 (0-3): bend 0-1 | silent 1-1.5 | fixed P 1.5-3.  Phrase 1 (3-5): krintin 3-4 (dots 3, 3.2, 4) | fixed S 4-5.
+    private let bend = TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 0)
+    private let fixedP = TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 2)
+    private let krintin = TrajectoryLocation(track: 0, phraseIdx: 1, trajIdx: 0)
+    private let fixedS = TrajectoryLocation(track: 0, phraseIdx: 1, trajIdx: 1)
+
+    func testDotTimes() {
+        let p = EditFixtures.sitarPiece()
+        XCTAssertEqual(p.dragDotTimes(at: krintin).map { ($0 * 1e9).rounded() / 1e9 }, [3, 3.2, 4])
+        XCTAssertEqual(p.dragDotTimes(at: bend), [0, 1])
+    }
+
+    func testConstraints() {
+        let p = EditFixtures.sitarPiece()
+        // Dots on a phrase division are locked.
+        XCTAssertEqual(p.constrainDragDotTime(at: krintin, dot: 0, time: 2.5), 3)
+        XCTAssertEqual(p.constrainDragDotTime(at: fixedP, dot: 1, time: 4), 3)
+        // An inner dot stays minTrajDur inside its neighbours.
+        XCTAssertEqual(p.constrainDragDotTime(at: krintin, dot: 1, time: 2), 3.01, accuracy: 1e-9)
+        XCTAssertEqual(p.constrainDragDotTime(at: krintin, dot: 1, time: 4.5), 3.99, accuracy: 1e-9)
+        // The boundary with a sounding neighbour keeps minTrajDur of it.
+        XCTAssertEqual(p.constrainDragDotTime(at: fixedS, dot: 0, time: 3.05), 3.2 + 0.01, accuracy: 1e-9,
+                       "no closer than the krintin's last segment start")
+        XCTAssertEqual(p.constrainDragDotTime(at: fixedS, dot: 0, time: 4.995), 4.99, accuracy: 1e-9)
+        // A silent neighbour can be squeezed to nothing.
+        XCTAssertEqual(p.constrainDragDotTime(at: fixedP, dot: 0, time: 0.5), 1.0, accuracy: 1e-9)
+        XCTAssertEqual(p.constrainDragDotTime(at: bend, dot: 1, time: 1.4), 1.4, accuracy: 1e-9)
+        XCTAssertEqual(p.constrainDragDotTime(at: bend, dot: 1, time: 2), 1.5, accuracy: 1e-9)
+    }
+
+    func testInnerDotReshapesDurArrayAndReKeysTheKrintin() throws {
+        var p = EditFixtures.sitarPiece()
+        let before = p
+        try p.moveDragDot(at: krintin, dot: 1, time: 3.5, logFreq: EditFixtures.pitch(2).logFreq)
+        let k = p.phraseGrid[0][1].trajectories[0]
+        XCTAssertEqual(k.durTot, 1, accuracy: 1e-9)
+        XCTAssertEqual(k.durArray!, [0.5, 0.5])
+        XCTAssertEqual(k.articulations.keys.sorted(), ["0.00", "0.5"])
+        XCTAssertEqual(k.articulations["0.5"]?.name, "hammer-off")
+        XCTAssertEqual(k.pitches[1].swara, 2)
+        XCTAssertEqual(p.durTot ?? -1, before.durTot ?? -2, accuracy: 1e-9)
+        assertSettled(p)
+    }
+
+    func testEndDotMovesTheBoundaryWithTheNextTrajectory() throws {
+        var p = EditFixtures.sitarPiece()
+        try p.moveDragDot(at: krintin, dot: 2, time: 4.3, logFreq: EditFixtures.pitch(2).logFreq)
+        let k = p.phraseGrid[0][1].trajectories[0]
+        let s = p.phraseGrid[0][1].trajectories[1]
+        XCTAssertEqual(k.durTot, 1.3, accuracy: 1e-9)
+        XCTAssertEqual(s.durTot, 0.7, accuracy: 1e-9)
+        XCTAssertEqual(s.startTime ?? -1, 1.3, accuracy: 1e-9)
+        // The first segment kept its length; the last absorbed the change.
+        XCTAssertEqual(k.durArray![0] * k.durTot, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(p.phraseGrid[0][1].durTot ?? -1, 2, accuracy: 1e-9)
+        assertSettled(p)
+    }
+
+    func testStartDotMovesTheBoundaryWithThePreviousTrajectoryAndRequantisesThePitch() throws {
+        var p = EditFixtures.sitarPiece()
+        // Drag the fixed S's start left to 3.8 and up to G (fixed: both pitches follow).
+        try p.moveDragDot(at: fixedS, dot: 0, time: 3.8, logFreq: EditFixtures.pitch(2).logFreq + 0.001)
+        let k = p.phraseGrid[0][1].trajectories[0]
+        let s = p.phraseGrid[0][1].trajectories[1]
+        XCTAssertEqual(k.durTot, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(s.durTot, 1.2, accuracy: 1e-9)
+        XCTAssertEqual(s.pitches.map(\.swara), [2])
+        XCTAssertEqual(s.pitches[0].logOffset, 0.001, accuracy: 1e-9, "quantised through the raga, offset kept")
+        assertSettled(p)
+    }
+
+    func testStartDotOfAPhraseAbsorbsIntoThePreviousPhraseOnlyWhenNotLocked() throws {
+        var p = EditFixtures.sitarPiece()
+        // The krintin starts phrase 1: locked, so nothing moves.
+        let before = p
+        try p.moveDragDot(at: krintin, dot: 0, time: 2.5, logFreq: EditFixtures.pitch(4).logFreq)
+        XCTAssertEqual(p.phraseGrid[0][1].startTime ?? -1, 3, accuracy: 1e-9)
+        XCTAssertEqual(p.phraseGrid[0][0].trajectories.map(\.durTot), before.phraseGrid[0][0].trajectories.map(\.durTot))
+        assertSettled(p)
+    }
+
+    func testAttachAcrossASilence() throws {
+        var p = EditFixtures.sitarPiece()
+        // The fixed P starts at 1.5 after a silence that follows the bend (ends 1.0 on P).
+        // Dragging its start to 1.03 at P's pitch attaches to the bend's end: the silence closes.
+        let pa = EditFixtures.pitch(4).logFreq
+        let result = try p.moveDragDot(at: fixedP, dot: 0, time: 1.03, logFreq: pa + 0.01)
+        XCTAssertEqual(result.time, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(result.logFreq, pa, accuracy: 1e-12)
+        XCTAssertEqual(p.phraseGrid[0][0].trajectories.map(\.id), [1, 0], "the zero-length silence is gone")
+        XCTAssertEqual(p.phraseGrid[0][0].trajectories[1].durTot, 2, accuracy: 1e-9)
+        assertSettled(p)
+        // Far in pitch: no attachment, the silence just shrinks.
+        var q = EditFixtures.sitarPiece()
+        let r = try q.moveDragDot(at: fixedP, dot: 0, time: 1.03, logFreq: pa + 0.3)
+        XCTAssertEqual(r.time, 1.03, accuracy: 1e-9)
+        XCTAssertEqual(q.phraseGrid[0][0].trajectories.map(\.id), [1, 12, 0])
+        XCTAssertEqual(q.phraseGrid[0][0].trajectories[1].durTot, 0.03, accuracy: 1e-9)
+        assertSettled(q)
+    }
+
+    func testSargamMagnet() throws {
+        var p = EditFixtures.sitarPiece()
+        var opts = DragDotOptions()
+        opts.sargamMagnetLogFreqs = EditFixtures.raga.getPitches(low: 100, high: 800).map(\.logFreq)
+        let r = try p.moveDragDot(at: fixedS, dot: 1, time: 5, logFreq: EditFixtures.pitch(1).logFreq + 0.02, options: opts)
+        XCTAssertEqual(r.logFreq, EditFixtures.pitch(1).logFreq, accuracy: 1e-12)
+        XCTAssertEqual(p.phraseGrid[0][1].trajectories[1].pitches.map(\.swara), [1])
+        assertSettled(p)
+    }
+
+    func testNudges() throws {
+        var p = EditFixtures.sitarPiece()
+        // Right: the krintin's inner dot moves 10 ms (50 with alt).
+        var r = try p.nudgeDragDot(at: krintin, dot: 1, .right)
+        XCTAssertEqual(r.time, 3.21, accuracy: 1e-9)
+        r = try p.nudgeDragDot(at: krintin, dot: 1, .left, alted: true)
+        XCTAssertEqual(r.time, 3.16, accuracy: 1e-9)
+        // Up: 0.0025 log2 without the magnet, the next scale degree with it.
+        let sa = EditFixtures.pitch(0).logFreq
+        r = try p.nudgeDragDot(at: fixedS, dot: 0, .up)
+        XCTAssertEqual(r.logFreq, sa + 0.0025, accuracy: 1e-9)
+        XCTAssertEqual(p.phraseGrid[0][1].trajectories[1].pitches[0].logOffset, 0.0025, accuracy: 1e-9)
+        r = try p.nudgeDragDot(at: fixedS, dot: 0, .up, sargamMagnet: true)
+        XCTAssertEqual(r.logFreq, EditFixtures.pitch(1).logFreq, accuracy: 1e-9)
+        r = try p.nudgeDragDot(at: fixedS, dot: 0, .down, sargamMagnet: true)
+        XCTAssertEqual(r.logFreq, sa, accuracy: 1e-9)
+        r = try p.nudgeDragDot(at: fixedS, dot: 0, .down, sargamMagnet: true)
+        XCTAssertEqual(r.logFreq, EditFixtures.pitch(6, -1).logFreq, accuracy: 1e-9, "wraps to Ni below")
+        assertSettled(p)
+    }
+
+    func testSlopeNudgeClampsInLogSpace() throws {
+        var p = EditFixtures.sitarPiece()
+        p.phraseGrid[0][0].trajectories[0] = Trajectory(id: 2, pitches: [EditFixtures.pitch(0), EditFixtures.pitch(4)], durTot: 1)
+        p.settleAfterEdit()
+        XCTAssertEqual(p.trajectory(at: bend)!.slope, 2)
+        try p.nudgeSlope(at: bend, .up)
+        XCTAssertEqual(p.trajectory(at: bend)!.slope, pow(2, 1.1), accuracy: 1e-12)
+        for _ in 0..<30 { try p.nudgeSlope(at: bend, .right) }
+        XCTAssertEqual(p.trajectory(at: bend)!.slope, 8, accuracy: 1e-9)
+        for _ in 0..<40 { try p.nudgeSlope(at: bend, .down) }
+        XCTAssertEqual(p.trajectory(at: bend)!.slope, 1, accuracy: 1e-9)
+        // A bend (id 1) has no slope to nudge.
+        try p.nudgeSlope(at: fixedS, .up)
+        XCTAssertEqual(p.trajectory(at: fixedS)!.slope, 2)
+        assertSettled(p)
+    }
+}
+
+final class GroupEditTests: XCTestCase {
+    func testCreateAndExtendAGroup() throws {
+        var p = EditFixtures.sitarPiece()
+        let gid = try p.createGroup(track: 0, phraseIdx: 0, trajIdxs: [0, 1])
+        XCTAssertEqual(p.phraseGrid[0][0].groupsGrid[0].count, 1)
+        XCTAssertEqual(p.phraseGrid[0][0].trajectories[0].groupId, gid)
+        XCTAssertEqual(p.phraseGrid[0][0].trajectories[1].groupId, gid)
+        try p.addTrajectory(at: TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 2), toGroup: gid)
+        let g = p.phraseGrid[0][0].getGroupFromId(gid)!
+        XCTAssertEqual(g.trajectoryNums, [0, 1, 2])
+        XCTAssertEqual(p.phraseGrid[0][0].trajectories[2].groupId, gid)
+        // Survives the wire and reconnects.
+        let again = Piece.fromJSON(p.toJSON())
+        XCTAssertEqual(again.phraseGrid[0][0].getGroupFromId(gid)?.trajectoryUniqueIds, g.trajectoryUniqueIds)
+        assertSettled(p)
+    }
+
+    func testAdjacencyIsEnforced() throws {
+        var p = EditFixtures.sitarPiece()
+        XCTAssertThrowsError(try p.createGroup(track: 0, phraseIdx: 0, trajIdxs: [0, 2])) { XCTAssertEqual($0 as? EditError, .notAdjacent) }
+        XCTAssertThrowsError(try p.createGroup(track: 0, phraseIdx: 0, trajIdxs: [0]))
+        let gid = try p.createGroup(track: 0, phraseIdx: 1, trajIdxs: [0, 1])
+        XCTAssertThrowsError(try p.addTrajectory(at: TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 2), toGroup: gid)) {
+            XCTAssertEqual($0 as? EditError, .noSuchGroup(gid))
+        }
+        XCTAssertNil(p.phraseGrid[0][0].trajectories[2].groupId)
+    }
+}

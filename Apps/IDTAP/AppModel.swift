@@ -24,6 +24,16 @@ final class AppModel {
         self.user = client.currentUser
     }
 
+    /// Validate a stored token at launch so a stale session never shows a stale library.
+    func restoreSession() async {
+        if let real = (client as? DemoAwareClient)?.inner as? IDTAPClient {
+            user = await real.restoreSession()
+        } else {
+            user = client.currentUser
+        }
+        if user != nil { await refreshLibrary() }
+    }
+
     var filteredLibrary: [TranscriptionSummary] {
         let q = libraryFilter.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return library }

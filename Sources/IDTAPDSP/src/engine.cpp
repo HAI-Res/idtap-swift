@@ -1,72 +1,993 @@
-// engine.cpp — STUB. The IDTAPAudio worker replaces this with the real engine.
+// engine.cpp — the one sample clock.
 //
-// The stub exists so the package builds and the Swift facade can be compiled against the ABI
-// from day one. It renders silence and tracks musical time so the transport can be exercised.
+// Everything the app hears is produced here: the synthesised parts of the score, the metronome,
+// the tuning drones, auditions, and the streamed recording, all advanced by one render callback
+// against one musical-time position. There is no node graph and no parameter timeline; a voice
+// is asked for a frequency and a gain once per sub-block and interpolates in between.
+//
+// Threading, in full:
+//   • idtap_engine_render runs on the audio thread. It allocates nothing, locks nothing, and
+//     frees nothing. Every buffer it touches was sized at create() or at set_score().
+//   • Every other entry point runs on one control thread. Things that must land in order at a
+//     block boundary (score swaps, seeks, auditions) go through an SPSC command queue; things
+//     that are just values (gains, speed, transposition) are relaxed atomics.
+//   • A replaced Program is handed back to the control thread through a second SPSC queue and
+//     deleted there, on the next control call. Nothing is ever deleted on the audio thread.
+//
+// Sub-blocks are anchored to musical time, not to the output block: a sub-block ends at the next
+// multiple of 32 musical frames. So a render is bit-identical however the caller carves it up —
+// the offline renderer in the tests and the device callback produce the same samples — and, with
+// the loop points snapped to whole musical frames, so does every pass of a loop.
 
 #include "idtap_dsp.h"
+
 #include <atomic>
+#include <cmath>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <vector>
+
+#include "commands.h"
+#include "dsp_util.h"
+#include "ring.h"
+#include "score.h"
+#include "stretch/signalsmith-stretch.h"
+#include "vowels.h"
+#include "voices/chikari.h"
+#include "voices/klatt.h"
+#include "voices/ks.h"
+#include "voices/sarangi.h"
+#include "voices/sine.h"
+#include "voices/woodblock.h"
+
+using namespace idtap;
+
+namespace {
+
+constexpr int kMaxTracks = 32;
+constexpr int kMaxStrings = 4;
+constexpr int kMaxTuning = 16;
+constexpr int kMusicalSubBlock = 32;      // musical frames per sub-block
+constexpr int kMaxSubBlockFrames = 256;   // output frames, at the slowest supported speed
+constexpr int kMaxEventsPerSubBlock = 16;
+
+// Per-instrument output trims. The web app's mixer applies outGain × 0.707 and a set of
+// per-track "ext" gains that live in the UI, none of which reach the Score; these constants
+// stand in for that chain and put a full-gain note comfortably below clipping. Measured, not
+// guessed — see Sources/IDTAPAudio/HANDOFF.md.
+constexpr float kSitarTrim = 0.40f;
+constexpr float kChikariTrim = 0.24f;
+constexpr float kSarangiTrim = 0.55f;
+constexpr float kVocalTrim = 1.0f;        // KlattVoice::kTrim already carries the calibration
+constexpr float kTuningMaster = 0.25f;
+
+/// The silence-edge envelope both the sarangi and the voice use: 10 ms in, 10 ms out.
+constexpr double kEdgeFade = 0.01;
+
+struct PendingStrike {
+    double time = 0;
+    int string = 0;
+    float amp = 0;
+    int64_t seed = 0;
+};
+
+struct StringVoice {
+    KSVoice ks;
+    SarangiVoice sarangi;
+    KlattVoice klatt;
+    size_t segCursor = 0;
+    size_t artCursor = 0;
+    size_t startedSegment = static_cast<size_t>(-1);
+};
+
+struct TrackVoice {
+    int32_t instrument = IDTAP_INSTRUMENT_SITAR;
+    std::vector<StringVoice> strings;
+    bool hasChikari = false;
+    ChikariVoice chikari;
+    size_t strumCursor = 0;
+    PendingStrike pending[16];
+    int pendingCount = 0;
+};
+
+/// A score and the voices sized for it, built together on the control thread so the audio thread
+/// never has to allocate when the piece changes.
+struct Program {
+    ScoreData score;
+    std::vector<TrackVoice> tracks;
+};
+
+inline double log2ToHz(float logFreq) { return std::exp2(static_cast<double>(logFreq)); }
+
+} // namespace
+
+// ---------------------------------------------------------------------------------------------
 
 struct idtap_engine {
     double sampleRate = 48000;
     int32_t maxBlock = 1024;
-    std::atomic<int32_t> playing{0};
-    std::atomic<double> musicalTime{0};
-    double speed = 1.0;
-    float peak = 0;
+
+    CommandQueue<128> commands;      // control → audio
+    CommandQueue<64> retired;        // audio → control (Program* to delete)
+
+    Program* program = nullptr;      // audio thread only
+
+    // Transport. `musicalFrames` is the position in musical samples and may be fractional when
+    // the speed is not 1; it is the single source of truth for where everything is.
+    double musicalFrames = 0;
+    std::atomic<double> musicalTimeOut{0};
+    std::atomic<int32_t> playingFlag{0};   // mirrors the transport for the UI, set on both threads
+    bool playing = false;
+
+    std::atomic<double> speed{1.0};
+    std::atomic<double> transposeRatio{1.0};
+    bool loopEnabled = false;
+    double loopStartFrames = 0;
+    double loopEndFrames = 0;
+
+    // Mix, written by the control thread and read by the audio thread.
+    std::atomic<float> trackGain[kMaxTracks];
+    std::atomic<float> stringGain[kMaxTracks][kMaxStrings];
+    std::atomic<float> chikariGain[kMaxTracks];
+    std::atomic<float> recordingGain{1.0f};
+    std::atomic<float> metronomeGain{1.0f};
+    std::atomic<int32_t> metronomeEnabled{0};
+    std::atomic<float> tuningGain[kMaxTuning];
+    std::atomic<float> masterGain{1.0f};
+    std::atomic<float> peak{0};
+
+    // Global voices.
+    Metronome metronome;
+    size_t pulseCursor = 0;
+    SineVoice tuning[kMaxTuning];
+
+    KSVoice auditionKs;
+    SarangiVoice auditionSarangi;
+    KlattVoice auditionKlatt;
+    int32_t auditionInstrument = -1;
+    double auditionFreq = 220;
+    int32_t auditionRemaining = 0;
+    int32_t auditionTotal = 0;
+
+    // Recording stream.
+    RecordingRing recording;
+    std::atomic<int64_t> recordingWanted{-1};
+    std::atomic<int64_t> recordingLength{0};
+    std::vector<float> recScratchL, recScratchR;
+
+    // Time-stretch / pitch-shift for the recording (Signalsmith Stretch, MIT). Engaged only when
+    // speed != 1 or transposition != 0; otherwise the recording is copied straight through so the
+    // common case costs nothing and stays sample-exact. Seeded so renders are deterministic.
+    signalsmith::stretch::SignalsmithStretch<float> stretch{12345L};
+    bool stretchActive = false;
+    double stretchInputPos = 0;      // musical frame of the next input sample to feed
+    double stretchInputAcc = 0;      // fractional input frames carried between sub-blocks
+    double stretchRatioApplied = 1.0;
+    std::vector<float> stretchInL, stretchInR, stretchOutL, stretchOutR;
+    void readRecordingInto(int64_t first, float* l, float* r, int32_t n);
+
+    // Sub-block scratch.
+    std::vector<float> subL, subR;
+
+    double lowPassHz = 1760;   // piece fundamental × 8, from the score's first tuning tone
+
+    // ---- helpers (audio thread) ----
+
+    void applySeek(double seconds);
+    void resetVoices();
+    void resetCursors();
+    void processCommands();
+    void renderSubBlock(float* outL, float* outR, int32_t frames, double startFrames, double sp);
+    void renderRecording(float* outL, float* outR, int32_t frames, double startFrames, double sp);
+
+    // ---- helpers (control thread) ----
+    void reclaim();
 };
+
+namespace {
+
+void resetTrackVoices(TrackVoice& tv, double sr) {
+    for (auto& s : tv.strings) {
+        s.ks.reset();
+        s.sarangi.reset();
+        s.klatt.reset();
+        s.startedSegment = static_cast<size_t>(-1);
+    }
+    if (tv.hasChikari) tv.chikari.reset();
+    tv.pendingCount = 0;
+    (void)sr;
+}
+
+/// Amplitude envelope at the edges of a non-silent segment: fade in over 10 ms when the segment
+/// follows silence, fade out over the last 10 ms when silence follows it (Synths.vue:892-960 for
+/// the sarangi's BowGain, :1052-1058 for the voice's envGain).
+float edgeEnvelope(const Segment& seg, double t) {
+    float e = 1.0f;
+    if (seg.fromSilence) {
+        const double d = t - seg.start;
+        if (d < kEdgeFade) e *= static_cast<float>(d < 0 ? 0.0 : d / kEdgeFade);
+    }
+    if (seg.toSilence) {
+        const double d = seg.end() - t;
+        if (d < kEdgeFade) e *= static_cast<float>(d < 0 ? 0.0 : d / kEdgeFade);
+    }
+    return e;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------------------------
+// Transport helpers
+
+void idtap_engine::resetVoices() {
+    stretchActive = false;
+    if (program) for (auto& tv : program->tracks) resetTrackVoices(tv, sampleRate);
+    metronome.reset();
+    auditionKs.reset();
+    auditionSarangi.reset();
+    auditionKlatt.reset();
+    auditionRemaining = 0;
+    auditionInstrument = -1;
+}
+
+void idtap_engine::resetCursors() {
+    if (!program) return;
+    const double t = musicalFrames / sampleRate;
+    for (size_t ti = 0; ti < program->tracks.size(); ++ti) {
+        TrackVoice& tv = program->tracks[ti];
+        const Track& track = program->score.tracks[ti];
+        for (size_t si = 0; si < tv.strings.size(); ++si) {
+            tv.strings[si].segCursor = track.strings[si].indexAt(t);
+            tv.strings[si].artCursor = 0;
+            tv.strings[si].startedSegment = static_cast<size_t>(-1);
+        }
+        if (tv.hasChikari) {
+            const auto& strums = track.chikari.strums;
+            size_t lo = 0, hi = strums.size();
+            while (lo < hi) {
+                const size_t mid = (lo + hi) / 2;
+                if (strums[mid].time < t) lo = mid + 1; else hi = mid;
+            }
+            tv.strumCursor = lo;
+        }
+        tv.pendingCount = 0;
+    }
+    pulseCursor = program->score.pulseIndexAt(t);
+}
+
+void idtap_engine::applySeek(double seconds) {
+    if (seconds < 0) seconds = 0;
+    musicalFrames = std::round(seconds * sampleRate);
+    musicalTimeOut.store(musicalFrames / sampleRate, std::memory_order_relaxed);
+    resetVoices();
+    resetCursors();
+    recordingWanted.store(static_cast<int64_t>(musicalFrames), std::memory_order_release);
+}
+
+void idtap_engine::processCommands() {
+    Command c;
+    while (commands.pop(c)) {
+        switch (c.type) {
+            case CommandType::SetProgram: {
+                Program* old = program;
+                program = static_cast<Program*>(c.ptr);
+                if (old) {
+                    Command back;
+                    back.type = CommandType::SetProgram;
+                    back.ptr = old;
+                    retired.push(back);   // deleted on the control thread
+                }
+                lowPassHz = 1760;
+                if (program && !program->score.tuning.empty() && program->score.tuning[0] > 20)
+                    lowPassHz = program->score.tuning[0] * 8.0;
+                if (program) {
+                    for (auto& tv : program->tracks)
+                        for (auto& s : tv.strings) s.ks.setLowPassHz(lowPassHz);
+                    const double ratio = transposeRatio.load(std::memory_order_relaxed);
+                    for (size_t ti = 0; ti < program->tracks.size(); ++ti)
+                        if (program->tracks[ti].hasChikari)
+                            program->tracks[ti].chikari.setRatio(ratio);
+                }
+                resetVoices();
+                resetCursors();
+                break;
+            }
+            case CommandType::Seek:
+                applySeek(c.a);
+                break;
+            case CommandType::Play:
+                playing = true;
+                break;
+            case CommandType::Pause:
+                playing = false;
+                break;
+            case CommandType::SetLoop:
+                loopEnabled = c.i != 0;
+                // Snapped to whole musical frames so a loop is an exact number of samples long
+                // and every pass reproduces the one before it.
+                loopStartFrames = std::round(c.a * sampleRate);
+                loopEndFrames = std::round(c.b * sampleRate);
+                if (loopEndFrames <= loopStartFrames) loopEnabled = false;
+                break;
+            case CommandType::Audition:
+                auditionInstrument = c.i;
+                auditionFreq = c.a > 0 ? c.a : 220;
+                auditionTotal = static_cast<int32_t>(c.b * sampleRate);
+                if (auditionTotal < 1) auditionTotal = 1;
+                auditionRemaining = auditionTotal;
+                switch (auditionInstrument) {
+                    case IDTAP_INSTRUMENT_SITAR:
+                        auditionKs.reset();
+                        auditionKs.setLowPassHz(lowPassHz);
+                        auditionKs.pluck(static_cast<int64_t>(auditionFreq * 1000.0), 0.5f);
+                        break;
+                    case IDTAP_INSTRUMENT_SARANGI:
+                        auditionSarangi.reset();
+                        break;
+                    default:
+                        auditionKlatt.reset();
+                        auditionKlatt.startNote(0);
+                        break;
+                }
+                break;
+            case CommandType::None:
+                break;
+        }
+    }
+}
+
+void idtap_engine::reclaim() {
+    Command c;
+    while (retired.pop(c)) delete static_cast<Program*>(c.ptr);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recording
+
+void idtap_engine::readRecordingInto(int64_t first, float* l, float* r, int32_t n) {
+    std::memset(l, 0, sizeof(float) * static_cast<size_t>(n));
+    std::memset(r, 0, sizeof(float) * static_cast<size_t>(n));
+    if (first < 0) {
+        const int64_t skip = -first;
+        if (skip >= n) return;
+        recording.read(0, l + skip, r + skip, static_cast<int32_t>(n - skip));
+        return;
+    }
+    recording.read(first, l, r, n);
+}
+
+void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
+                                   double startFrames, double sp) {
+    if (!recording.allocated() || frames <= 0) return;
+    const int64_t total = recordingLength.load(std::memory_order_relaxed);
+    if (total <= 0) { stretchActive = false; return; }
+    const float g = recordingGain.load(std::memory_order_relaxed);
+    const double ratio = transposeRatio.load(std::memory_order_relaxed);
+    const bool useStretch = std::fabs(sp - 1.0) > 1e-9 || std::fabs(ratio - 1.0) > 1e-9;
+
+    if (!useStretch) {
+        stretchActive = false;
+        const int64_t first = static_cast<int64_t>(std::floor(startFrames));
+        if (first >= total) return;
+        int64_t need = frames + 2;
+        if (need > static_cast<int64_t>(recScratchL.size())) need = static_cast<int64_t>(recScratchL.size());
+        readRecordingInto(first, recScratchL.data(), recScratchR.data(), static_cast<int32_t>(need));
+        for (int32_t i = 0; i < frames; ++i) {
+            const double pos = startFrames + static_cast<double>(i) - static_cast<double>(first);
+            const int64_t idx = static_cast<int64_t>(pos);
+            if (idx < 0 || idx + 1 >= need) continue;
+            const float f = static_cast<float>(pos - static_cast<double>(idx));
+            const size_t j = static_cast<size_t>(idx);
+            outL[i] += (recScratchL[j] * (1.0f - f) + recScratchL[j + 1] * f) * g;
+            outR[i] += (recScratchR[j] * (1.0f - f) + recScratchR[j + 1] * f) * g;
+        }
+        return;
+    }
+
+    // ---- stretched path ----
+    if (frames > kMaxSubBlockFrames) frames = kMaxSubBlockFrames;
+    if (std::fabs(ratio - stretchRatioApplied) > 1e-12) {
+        stretch.setTransposeFactor(static_cast<float>(ratio));
+        stretchRatioApplied = ratio;
+    }
+    float* ins[2] = { stretchInL.data(), stretchInR.data() };
+    float* outs[2] = { stretchOutL.data(), stretchOutR.data() };
+
+    if (!stretchActive) {
+        // Prime so that the first sample process() returns lines up with startFrames: feed the
+        // stretcher inputLatency + speed × outputLatency frames starting at the current position.
+        int primeLen = stretch.outputSeekLength(static_cast<float>(sp));
+        if (primeLen < 1) primeLen = 1;
+        if (primeLen > static_cast<int>(stretchInL.size())) primeLen = static_cast<int>(stretchInL.size());
+        const int64_t first = static_cast<int64_t>(std::floor(startFrames));
+        readRecordingInto(first, ins[0], ins[1], primeLen);
+        stretch.outputSeek(ins, primeLen);
+        stretchInputPos = static_cast<double>(first) + primeLen;
+        stretchInputAcc = 0;
+        stretchActive = true;
+    }
+
+    stretchInputAcc += static_cast<double>(frames) * sp;
+    int nIn = static_cast<int>(std::floor(stretchInputAcc));
+    stretchInputAcc -= nIn;
+    if (nIn > static_cast<int>(stretchInL.size())) nIn = static_cast<int>(stretchInL.size());
+    if (nIn > 0) {
+        readRecordingInto(static_cast<int64_t>(std::llround(stretchInputPos)), ins[0], ins[1], nIn);
+        stretchInputPos += nIn;
+    }
+    stretch.process(ins, nIn, outs, frames);
+    for (int32_t i = 0; i < frames; ++i) {
+        outL[i] += outs[0][i] * g;
+        outR[i] += outs[1][i] * g;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One sub-block
+
+void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
+                                  double startFrames, double sp) {
+    const double t0 = startFrames / sampleRate;
+    const double t1 = (startFrames + static_cast<double>(frames) * sp) / sampleRate;
+    const double ratio = transposeRatio.load(std::memory_order_relaxed);
+    const int64_t noiseBase = static_cast<int64_t>(std::llround(startFrames));
+
+    // ---- score voices ----
+    if (program && playing) {
+        Program& prog = *program;
+        for (size_t ti = 0; ti < prog.tracks.size() && ti < kMaxTracks; ++ti) {
+            TrackVoice& tv = prog.tracks[ti];
+            const Track& track = prog.score.tracks[ti];
+            const float tGain = trackGain[ti].load(std::memory_order_relaxed);
+
+            for (size_t si = 0; si < tv.strings.size(); ++si) {
+                StringVoice& sv = tv.strings[si];
+                const StringPart& part = track.strings[si];
+                if (part.segments.empty()) continue;
+                const float sGain = tGain * (si < kMaxStrings
+                    ? stringGain[ti][si].load(std::memory_order_relaxed) : 1.0f);
+
+                // Advance the cursor to the segment containing t0.
+                while (sv.segCursor + 1 < part.segments.size() &&
+                       part.segments[sv.segCursor + 1].start <= t0) {
+                    ++sv.segCursor;
+                    sv.artCursor = 0;
+                }
+                const Segment& seg = part.segments[sv.segCursor];
+                const bool inSegment = (t0 >= seg.start && t0 < seg.end());
+                const bool sounding = inSegment && !seg.silent;
+
+                if (sounding && sv.startedSegment != sv.segCursor) {
+                    sv.startedSegment = sv.segCursor;
+                    sv.artCursor = 0;
+                    if (tv.instrument == IDTAP_INSTRUMENT_VOCAL_MALE ||
+                        tv.instrument == IDTAP_INSTRUMENT_VOCAL_FEMALE)
+                        sv.klatt.startNote(seg.vowel);
+                }
+
+                // Articulations landing in this sub-block, at their exact sample offsets.
+                int32_t evOffset[kMaxEventsPerSubBlock];
+                int32_t evKind[kMaxEventsPerSubBlock];
+                float evAmp[kMaxEventsPerSubBlock];
+                int64_t evSeed[kMaxEventsPerSubBlock];
+                int evCount = 0;
+                if (sounding) {
+                    while (sv.artCursor < seg.articulations.size() &&
+                           seg.articulations[sv.artCursor].time < t0)
+                        ++sv.artCursor;
+                    while (evCount < kMaxEventsPerSubBlock &&
+                           sv.artCursor < seg.articulations.size() &&
+                           seg.articulations[sv.artCursor].time < t1) {
+                        const Articulation& a = seg.articulations[sv.artCursor];
+                        double off = (a.time * sampleRate - startFrames) / sp;
+                        int32_t o = static_cast<int32_t>(std::floor(off + 0.5));
+                        if (o < 0) o = 0;
+                        if (o >= frames) o = frames - 1;
+                        evOffset[evCount] = o;
+                        evKind[evCount] = a.kind;
+                        evAmp[evCount] = a.amplitude;
+                        // Seeded from the articulation's own time, so the burst is identical on
+                        // every pass and every run.
+                        evSeed[evCount] = static_cast<int64_t>(std::llround(a.time * 1e6));
+                        ++evCount;
+                        ++sv.artCursor;
+                    }
+                }
+
+                switch (tv.instrument) {
+                    case IDTAP_INSTRUMENT_SITAR: {
+                        // The string rings on through silence: a plucked note is never gated off.
+                        const double fEnd = sounding ? log2ToHz(seg.logFreqAt(t1)) * ratio
+                                                     : log2ToHz(seg.logFreqAt(seg.end())) * ratio;
+                        sv.ks.beginSubBlock(fEnd, frames);
+                        int ev = 0;
+                        for (int32_t i = 0; i < frames; ++i) {
+                            while (ev < evCount && evOffset[ev] == i) {
+                                switch (evKind[ev]) {
+                                    case IDTAP_ART_DAMPEN: sv.ks.dampen(); break;
+                                    default: sv.ks.pluck(evSeed[ev], evAmp[ev]); break;
+                                }
+                                ++ev;
+                            }
+                            const float y = sv.ks.process() * kSitarTrim * sGain;
+                            outL[i] += y;
+                            outR[i] += y;
+                        }
+                        break;
+                    }
+                    case IDTAP_INSTRUMENT_SARANGI: {
+                        const double tm = (t0 + t1) * 0.5;
+                        const double f = sounding ? log2ToHz(seg.logFreqAt(tm)) * ratio : 0.0;
+                        const float env = sounding ? edgeEnvelope(seg, tm) : 0.0f;
+                        const float bow = sounding ? 0.5f * env : 0.0f;
+                        const float gain = sounding ? seg.gainAt(tm) : 0.0f;
+                        sv.sarangi.beginSubBlock(f > 0 ? f : 110.0, bow, gain, frames);
+                        for (int32_t i = 0; i < frames; ++i) {
+                            const float y = sv.sarangi.process(noiseBase + i) * kSarangiTrim * sGain;
+                            outL[i] += y;
+                            outR[i] += y;
+                        }
+                        break;
+                    }
+                    default: {
+                        const double tm = (t0 + t1) * 0.5;
+                        const double f = sounding ? log2ToHz(seg.logFreqAt(tm)) * ratio : 0.0;
+                        const float gain = sounding ? seg.gainAt(tm) * edgeEnvelope(seg, tm) : 0.0f;
+                        sv.klatt.beginSubBlock(f, gain, frames);
+                        for (int32_t i = 0; i < frames; ++i) {
+                            const float y = sv.klatt.process(noiseBase + i) * kVocalTrim * sGain;
+                            outL[i] += y;
+                            outR[i] += y;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            // ---- chikari ----
+            if (tv.hasChikari) {
+                const auto& strums = track.chikari.strums;
+                while (tv.strumCursor < strums.size() && strums[tv.strumCursor].time < t0)
+                    ++tv.strumCursor;
+                while (tv.strumCursor < strums.size() && strums[tv.strumCursor].time < t1) {
+                    const Strum& st = strums[tv.strumCursor];
+                    const int* order = tv.chikari.strumOrder();
+                    int step = 0;
+                    for (int k = 0; k < tv.chikari.stringCount(); ++k) {
+                        const int s = order[k];
+                        if ((st.stringMask & (1u << s)) == 0) continue;
+                        if (tv.pendingCount < 16) {
+                            PendingStrike& p = tv.pending[tv.pendingCount++];
+                            p.time = st.time + st.strumDelay * step;
+                            p.string = s;
+                            p.amp = st.amplitude;
+                            p.seed = static_cast<int64_t>(std::llround(st.time * 1e6)) + s * 7919;
+                        }
+                        ++step;
+                    }
+                    ++tv.strumCursor;
+                }
+
+                tv.chikari.setRatio(ratio);
+                tv.chikari.beginSubBlock(frames);
+                const float cGain = chikariGain[ti].load(std::memory_order_relaxed) * tGain;
+                for (int32_t i = 0; i < frames; ++i) {
+                    const double now = (startFrames + static_cast<double>(i) * sp) / sampleRate;
+                    for (int p = 0; p < tv.pendingCount;) {
+                        if (tv.pending[p].time <= now) {
+                            tv.chikari.strike(tv.pending[p].string, tv.pending[p].seed, tv.pending[p].amp);
+                            tv.pending[p] = tv.pending[--tv.pendingCount];
+                        } else {
+                            ++p;
+                        }
+                    }
+                    const float y = tv.chikari.process() * kChikariTrim * cGain;
+                    outL[i] += y;
+                    outR[i] += y;
+                }
+            }
+        }
+
+        // ---- metronome ----
+        if (metronomeEnabled.load(std::memory_order_relaxed)) {
+            const auto& pulses = program->score.pulses;
+            while (pulseCursor < pulses.size() && pulses[pulseCursor].time < t0) ++pulseCursor;
+            const float mg = metronomeGain.load(std::memory_order_relaxed);
+            int32_t nextOffset = -1;
+            if (pulseCursor < pulses.size() && pulses[pulseCursor].time < t1) {
+                const double off = (pulses[pulseCursor].time * sampleRate - startFrames) / sp;
+                nextOffset = static_cast<int32_t>(std::floor(off + 0.5));
+                if (nextOffset < 0) nextOffset = 0;
+                if (nextOffset >= frames) nextOffset = frames - 1;
+            }
+            for (int32_t i = 0; i < frames; ++i) {
+                while (nextOffset == i && pulseCursor < pulses.size()) {
+                    metronome.strike(pulses[pulseCursor].isVibhag,
+                                     static_cast<int64_t>(std::llround(pulses[pulseCursor].time * 1e6)));
+                    ++pulseCursor;
+                    nextOffset = -1;
+                    if (pulseCursor < pulses.size() && pulses[pulseCursor].time < t1) {
+                        const double off = (pulses[pulseCursor].time * sampleRate - startFrames) / sp;
+                        nextOffset = static_cast<int32_t>(std::floor(off + 0.5));
+                        if (nextOffset < i) nextOffset = i;
+                        if (nextOffset >= frames) nextOffset = frames - 1;
+                    }
+                }
+                const float y = metronome.process() * mg;
+                outL[i] += y;
+                outR[i] += y;
+            }
+        } else {
+            const auto& pulses = program->score.pulses;
+            while (pulseCursor < pulses.size() && pulses[pulseCursor].time < t1) ++pulseCursor;
+        }
+    } else if (program) {
+        // Paused: strings keep ringing, nothing new is excited.
+        for (size_t ti = 0; ti < program->tracks.size() && ti < kMaxTracks; ++ti) {
+            TrackVoice& tv = program->tracks[ti];
+            const float tGain = trackGain[ti].load(std::memory_order_relaxed);
+            for (size_t si = 0; si < tv.strings.size(); ++si) {
+                if (tv.instrument != IDTAP_INSTRUMENT_SITAR) continue;
+                StringVoice& sv = tv.strings[si];
+                const float sGain = tGain * (si < kMaxStrings
+                    ? stringGain[ti][si].load(std::memory_order_relaxed) : 1.0f);
+                sv.ks.beginSubBlock(0, frames);
+                for (int32_t i = 0; i < frames; ++i) {
+                    const float y = sv.ks.process() * kSitarTrim * sGain;
+                    outL[i] += y;
+                    outR[i] += y;
+                }
+            }
+        }
+    }
+
+    // ---- tuning drones ----
+    if (program) {
+        const float step = 1.0f / static_cast<float>(0.01 * sampleRate);
+        const size_t n = program->score.tuning.size();
+        for (size_t d = 0; d < n && d < kMaxTuning; ++d) {
+            SineVoice& sv = tuning[d];
+            sv.freq = program->score.tuning[d] * ratio;
+            sv.targetGain = tuningGain[d].load(std::memory_order_relaxed) * kTuningMaster;
+            if (sv.gain <= 0.0f && sv.targetGain <= 0.0f) continue;
+            for (int32_t i = 0; i < frames; ++i) {
+                const float y = sv.process(sampleRate, step);
+                outL[i] += y;
+                outR[i] += y;
+            }
+        }
+    }
+
+    // ---- audition ----
+    if (auditionRemaining > 0) {
+        const int32_t n = auditionRemaining < frames ? auditionRemaining : frames;
+        const double fadeSamples = 0.01 * sampleRate;
+        switch (auditionInstrument) {
+            case IDTAP_INSTRUMENT_SITAR: {
+                auditionKs.beginSubBlock(auditionFreq * ratio, n);
+                for (int32_t i = 0; i < n; ++i) {
+                    const float y = auditionKs.process() * kSitarTrim;
+                    outL[i] += y;
+                    outR[i] += y;
+                }
+                break;
+            }
+            case IDTAP_INSTRUMENT_SARANGI: {
+                const int32_t done = auditionTotal - auditionRemaining;
+                float env = 1.0f;
+                if (done < fadeSamples) env = static_cast<float>(done / fadeSamples);
+                if (auditionRemaining < fadeSamples)
+                    env = std::min(env, static_cast<float>(auditionRemaining / fadeSamples));
+                auditionSarangi.beginSubBlock(auditionFreq * ratio, 0.5f * env, env, n);
+                for (int32_t i = 0; i < n; ++i) {
+                    const float y = auditionSarangi.process(noiseBase + i) * kSarangiTrim;
+                    outL[i] += y;
+                    outR[i] += y;
+                }
+                break;
+            }
+            default: {
+                const int32_t done = auditionTotal - auditionRemaining;
+                float env = 1.0f;
+                if (done < fadeSamples) env = static_cast<float>(done / fadeSamples);
+                if (auditionRemaining < fadeSamples)
+                    env = std::min(env, static_cast<float>(auditionRemaining / fadeSamples));
+                auditionKlatt.beginSubBlock(auditionFreq * ratio, env, n);
+                for (int32_t i = 0; i < n; ++i) {
+                    const float y = auditionKlatt.process(noiseBase + i) * kVocalTrim;
+                    outL[i] += y;
+                    outR[i] += y;
+                }
+                break;
+            }
+        }
+        auditionRemaining -= n;
+    }
+
+    // ---- recording ----
+    if (playing) renderRecording(outL, outR, frames, startFrames, sp);
+}
+
+// ---------------------------------------------------------------------------------------------
+// ABI
 
 extern "C" {
 
 idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames) {
-    auto* e = new idtap_engine();
+    if (sample_rate < 8000 || max_block_frames < 1) return nullptr;
+    auto* e = new (std::nothrow) idtap_engine();
+    if (!e) return nullptr;
     e->sampleRate = sample_rate;
     e->maxBlock = max_block_frames;
+    for (int i = 0; i < kMaxTracks; ++i) {
+        e->trackGain[i].store(1.0f, std::memory_order_relaxed);
+        e->chikariGain[i].store(1.0f, std::memory_order_relaxed);
+        for (int s = 0; s < kMaxStrings; ++s)
+            e->stringGain[i][s].store(1.0f, std::memory_order_relaxed);
+    }
+    for (int i = 0; i < kMaxTuning; ++i) e->tuningGain[i].store(0.0f, std::memory_order_relaxed);
+    e->metronome.init(sample_rate);
+    e->auditionKs.init(sample_rate, e->lowPassHz);
+    e->auditionSarangi.init(sample_rate);
+    e->auditionKlatt.init(sample_rate);
+    e->recording.allocate();
+    // Speed is capped at 2.0, so a sub-block never needs more than 2 input frames per output
+    // frame; +8 covers the interpolator's lookahead.
+    const size_t scratch = static_cast<size_t>(kMaxSubBlockFrames) * 2 + 8;
+    e->recScratchL.assign(scratch, 0.0f);
+    e->recScratchR.assign(scratch, 0.0f);
+    e->subL.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
+    e->subR.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
+    // Stretcher: the "cheaper" preset (100 ms block, 40 ms interval) with split computation so
+    // the FFT work is spread across sub-blocks instead of landing in one. Priming a seek needs
+    // inputLatency + 2 × outputLatency frames of input at the fastest speed; 32768 covers it.
+    e->stretch.presetCheaper(2, static_cast<float>(sample_rate), true);
+    e->stretchInL.assign(32768, 0.0f);
+    e->stretchInR.assign(32768, 0.0f);
+    e->stretchOutL.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
+    e->stretchOutR.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
     return e;
 }
-void idtap_engine_destroy(idtap_engine* e) { delete e; }
-void idtap_engine_set_score(idtap_engine*, const idtap_score*) {}
 
-int32_t idtap_engine_recording_push(idtap_engine*, const float*, int32_t frame_count, int64_t) { return frame_count; }
-int32_t idtap_engine_recording_writable(const idtap_engine*) { return 1 << 16; }
-int64_t idtap_engine_recording_wanted_position(const idtap_engine*) { return -1; }
-void idtap_engine_recording_set_length(idtap_engine*, int64_t) {}
-void idtap_engine_recording_clear(idtap_engine*) {}
-
-void idtap_engine_play(idtap_engine* e) { e->playing.store(1); }
-void idtap_engine_pause(idtap_engine* e) { e->playing.store(0); }
-void idtap_engine_seek(idtap_engine* e, double s) { e->musicalTime.store(s); }
-void idtap_engine_set_speed(idtap_engine* e, double r) { e->speed = r; }
-void idtap_engine_set_transposition(idtap_engine*, double) {}
-void idtap_engine_set_loop(idtap_engine*, int32_t, double, double) {}
-int32_t idtap_engine_is_playing(const idtap_engine* e) { return e->playing.load(); }
-double idtap_engine_musical_time(const idtap_engine* e) { return e->musicalTime.load(); }
-
-void idtap_engine_set_track_gain(idtap_engine*, int32_t, int32_t, float) {}
-void idtap_engine_set_chikari_gain(idtap_engine*, int32_t, float) {}
-void idtap_engine_set_recording_gain(idtap_engine*, float) {}
-void idtap_engine_set_metronome_enabled(idtap_engine*, int32_t) {}
-void idtap_engine_set_metronome_gain(idtap_engine*, float) {}
-void idtap_engine_set_tuning_gain(idtap_engine*, int32_t, float) {}
-void idtap_engine_set_master_gain(idtap_engine*, float) {}
-void idtap_engine_audition(idtap_engine*, int32_t, double, double) {}
-
-void idtap_engine_render(idtap_engine* e, float* l, float* r, int32_t n) {
-    std::memset(l, 0, sizeof(float) * n);
-    std::memset(r, 0, sizeof(float) * n);
-    if (e->playing.load()) {
-        e->musicalTime.store(e->musicalTime.load() + (double)n / e->sampleRate * e->speed);
-    }
-    e->peak = 0;
+void idtap_engine_destroy(idtap_engine* e) {
+    if (!e) return;
+    e->reclaim();
+    delete e->program;
+    delete e;
 }
-float idtap_engine_peak_level(const idtap_engine* e) { return e->peak; }
+
+void idtap_engine_set_score(idtap_engine* e, const idtap_score* score) {
+    if (!e) return;
+    e->reclaim();
+    auto* p = new (std::nothrow) Program();
+    if (!p) return;
+    copyScore(score, p->score);
+    p->tracks.resize(p->score.tracks.size());
+    for (size_t i = 0; i < p->score.tracks.size(); ++i) {
+        const Track& t = p->score.tracks[i];
+        TrackVoice& tv = p->tracks[i];
+        tv.instrument = t.instrument;
+        tv.strings.resize(t.strings.size());
+        double lp = 1760;
+        if (!p->score.tuning.empty() && p->score.tuning[0] > 20) lp = p->score.tuning[0] * 8.0;
+        for (auto& s : tv.strings) {
+            s.ks.init(e->sampleRate, lp);
+            s.sarangi.init(e->sampleRate);
+            s.klatt.init(e->sampleRate);
+        }
+        tv.hasChikari = t.hasChikari;
+        if (tv.hasChikari) {
+            tv.chikari.init(e->sampleRate);
+            tv.chikari.setFrequencies(t.chikari.frequencies, t.chikari.frequencyCount);
+        }
+    }
+    Command c;
+    c.type = CommandType::SetProgram;
+    c.ptr = p;
+    if (!e->commands.push(c)) delete p;
+}
+
+int32_t idtap_engine_recording_push(idtap_engine* e, const float* interleaved_stereo,
+                                    int32_t frame_count, int64_t position_frames) {
+    if (!e || !interleaved_stereo || frame_count <= 0) return 0;
+    return e->recording.push(interleaved_stereo, frame_count, position_frames);
+}
+
+int32_t idtap_engine_recording_writable(const idtap_engine* e) {
+    return e ? e->recording.writableFrames() : 0;
+}
+
+int64_t idtap_engine_recording_wanted_position(const idtap_engine* e) {
+    if (!e) return -1;
+    // Consumed on read: the value is a one-shot instruction to the I/O thread to re-seek.
+    return const_cast<idtap_engine*>(e)->recordingWanted.exchange(-1, std::memory_order_acq_rel);
+}
+
+void idtap_engine_recording_set_length(idtap_engine* e, int64_t total_frames) {
+    if (e) e->recordingLength.store(total_frames, std::memory_order_relaxed);
+}
+
+void idtap_engine_recording_clear(idtap_engine* e) {
+    if (!e) return;
+    e->recordingLength.store(0, std::memory_order_relaxed);
+    e->recordingWanted.store(-1, std::memory_order_release);
+}
+
+void idtap_engine_play(idtap_engine* e) {
+    if (!e) return;
+    e->playingFlag.store(1, std::memory_order_relaxed);
+    Command c; c.type = CommandType::Play;
+    e->commands.push(c);
+    e->reclaim();
+}
+
+void idtap_engine_pause(idtap_engine* e) {
+    if (!e) return;
+    e->playingFlag.store(0, std::memory_order_relaxed);
+    Command c; c.type = CommandType::Pause;
+    e->commands.push(c);
+    e->reclaim();
+}
+
+void idtap_engine_seek(idtap_engine* e, double musical_seconds) {
+    if (!e) return;
+    e->musicalTimeOut.store(musical_seconds < 0 ? 0 : musical_seconds, std::memory_order_relaxed);
+    Command c; c.type = CommandType::Seek; c.a = musical_seconds;
+    e->commands.push(c);
+    e->reclaim();
+}
+
+void idtap_engine_set_speed(idtap_engine* e, double ratio) {
+    if (!e) return;
+    if (ratio < 0.25) ratio = 0.25;
+    if (ratio > 2.0) ratio = 2.0;
+    e->speed.store(ratio, std::memory_order_relaxed);
+    e->reclaim();
+}
+
+void idtap_engine_set_transposition(idtap_engine* e, double cents) {
+    if (!e) return;
+    e->transposeRatio.store(centsToRatio(cents), std::memory_order_relaxed);
+    e->reclaim();
+}
+
+void idtap_engine_set_loop(idtap_engine* e, int32_t enabled, double start, double end) {
+    if (!e) return;
+    Command c; c.type = CommandType::SetLoop; c.i = enabled; c.a = start; c.b = end;
+    e->commands.push(c);
+    e->reclaim();
+}
+
+int32_t idtap_engine_is_playing(const idtap_engine* e) {
+    return e ? e->playingFlag.load(std::memory_order_relaxed) : 0;
+}
+
+double idtap_engine_musical_time(const idtap_engine* e) {
+    return e ? e->musicalTimeOut.load(std::memory_order_relaxed) : 0.0;
+}
+
+void idtap_engine_set_track_gain(idtap_engine* e, int32_t track, int32_t string_index, float gain) {
+    if (!e || track < 0 || track >= kMaxTracks) return;
+    if (string_index < 0) e->trackGain[track].store(gain, std::memory_order_relaxed);
+    else if (string_index < kMaxStrings) e->stringGain[track][string_index].store(gain, std::memory_order_relaxed);
+}
+
+void idtap_engine_set_chikari_gain(idtap_engine* e, int32_t track, float gain) {
+    if (!e || track < 0 || track >= kMaxTracks) return;
+    e->chikariGain[track].store(gain, std::memory_order_relaxed);
+}
+
+void idtap_engine_set_recording_gain(idtap_engine* e, float gain) {
+    if (e) e->recordingGain.store(gain, std::memory_order_relaxed);
+}
+
+void idtap_engine_set_metronome_enabled(idtap_engine* e, int32_t enabled) {
+    if (e) e->metronomeEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void idtap_engine_set_metronome_gain(idtap_engine* e, float gain) {
+    if (e) e->metronomeGain.store(gain, std::memory_order_relaxed);
+}
+
+void idtap_engine_set_tuning_gain(idtap_engine* e, int32_t degree, float gain) {
+    if (!e || degree < 0 || degree >= kMaxTuning) return;
+    e->tuningGain[degree].store(gain, std::memory_order_relaxed);
+}
+
+void idtap_engine_set_master_gain(idtap_engine* e, float gain) {
+    if (e) e->masterGain.store(gain, std::memory_order_relaxed);
+}
+
+void idtap_engine_audition(idtap_engine* e, int32_t instrument, double frequency_hz, double duration) {
+    if (!e) return;
+    Command c;
+    c.type = CommandType::Audition;
+    c.i = instrument;
+    c.a = frequency_hz;
+    c.b = duration > 0 ? duration : 0.5;
+    e->commands.push(c);
+    e->reclaim();
+}
+
+void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int32_t frame_count) {
+    if (!e || !out_left || !out_right || frame_count <= 0) return;
+    e->processCommands();
+    std::memset(out_left, 0, sizeof(float) * static_cast<size_t>(frame_count));
+    std::memset(out_right, 0, sizeof(float) * static_cast<size_t>(frame_count));
+
+    const double sp = e->speed.load(std::memory_order_relaxed);
+    int32_t done = 0;
+    while (done < frame_count) {
+        int32_t sub = frame_count - done;
+        if (sub > kMaxSubBlockFrames) sub = kMaxSubBlockFrames;
+
+        bool wrap = false;
+        if (e->playing) {
+            // End the sub-block at the next multiple of 32 musical frames, so the carve-up is a
+            // function of musical time rather than of the caller's buffer size.
+            const double phase = e->musicalFrames -
+                std::floor(e->musicalFrames / kMusicalSubBlock) * kMusicalSubBlock;
+            const double toGrid = (static_cast<double>(kMusicalSubBlock) - phase) / sp;
+            int32_t gridSub = static_cast<int32_t>(std::ceil(toGrid - 1e-9));
+            if (gridSub < 1) gridSub = 1;
+            if (gridSub < sub) sub = gridSub;
+
+            if (e->loopEnabled && e->musicalFrames < e->loopEndFrames) {
+                const double toEnd = (e->loopEndFrames - e->musicalFrames) / sp;
+                int32_t endSub = static_cast<int32_t>(std::ceil(toEnd - 1e-9));
+                if (endSub < 1) endSub = 1;
+                if (endSub <= sub) { sub = endSub; wrap = true; }
+            }
+        }
+
+        e->renderSubBlock(out_left + done, out_right + done, sub, e->musicalFrames, sp);
+
+        if (e->playing) {
+            e->musicalFrames += static_cast<double>(sub) * sp;
+            if (wrap) {
+                const double over = e->musicalFrames - e->loopEndFrames;
+                e->musicalFrames = e->loopStartFrames + (over > 0 ? over : 0);
+                e->resetVoices();
+                e->resetCursors();
+                e->recordingWanted.store(static_cast<int64_t>(e->musicalFrames),
+                                         std::memory_order_release);
+            } else if (e->loopEnabled && e->musicalFrames > e->loopEndFrames) {
+                e->musicalFrames = e->loopStartFrames;
+                e->resetVoices();
+                e->resetCursors();
+            }
+        }
+        done += sub;
+    }
+
+    const float master = e->masterGain.load(std::memory_order_relaxed);
+    float peak = 0;
+    for (int32_t i = 0; i < frame_count; ++i) {
+        float l = out_left[i] * master;
+        float r = out_right[i] * master;
+        if (!std::isfinite(l)) l = 0;
+        if (!std::isfinite(r)) r = 0;
+        out_left[i] = l;
+        out_right[i] = r;
+        const float a = std::fabs(l) > std::fabs(r) ? std::fabs(l) : std::fabs(r);
+        if (a > peak) peak = a;
+    }
+    e->peak.store(peak, std::memory_order_relaxed);
+    e->musicalTimeOut.store(e->musicalFrames / e->sampleRate, std::memory_order_relaxed);
+}
+
+float idtap_engine_peak_level(const idtap_engine* e) {
+    return e ? e->peak.load(std::memory_order_relaxed) : 0.0f;
+}
 
 int32_t idtap_vowel_index(const char* v) {
-    static const char* vowels[] = {"a", "ā", "i", "ī", "u", "ū", "ē", "ai", "ō", "au", "_"};
-    for (int32_t i = 0; i < 11; ++i) if (std::strcmp(v, vowels[i]) == 0) return i;
+    if (!v) return -1;
+    for (int32_t i = 0; i < kVowelCount; ++i)
+        if (std::strcmp(v, kVowelNames[i]) == 0) return i;
     return -1;
 }
+
 int32_t idtap_dsp_abi_version(void) { return IDTAP_DSP_ABI_VERSION; }
 
 } // extern "C"

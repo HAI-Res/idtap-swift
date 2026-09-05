@@ -11,6 +11,10 @@ struct TransportBar: View {
             }
             .keyboardShortcut(.space, modifiers: [])
             Button(action: { document.nudge(by: 15) }) { Image(systemName: "goforward.15") }
+            Button(action: { document.goToPreviousPhrase() }) { Image(systemName: "backward.end") }
+                .help("Previous phrase")
+            Button(action: { document.goToNextPhrase() }) { Image(systemName: "forward.end") }
+                .help("Next phrase")
 
             Text(timeString(document.playheadTime) + " / " + timeString(document.piece?.duration ?? 0))
                 .font(.system(.body, design: .monospaced))

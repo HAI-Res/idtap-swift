@@ -3,6 +3,7 @@ import Observation
 import IDTAPAPI
 import IDTAPAudio
 import IDTAPCanvas
+import IDTAPCore
 import IDTAPScore
 
 /// One open transcription: its piece, media, engine, viewport and transport state.
@@ -26,19 +27,41 @@ final class DocumentSession {
     var spectrogram: SpectrogramData?
     var melograph: MelographData?
 
-    // View state
+    // View state (display prefs persist per user in UserDefaults; see DisplayPrefs)
     var viewport = Viewport(timeStart: 0, timeEnd: 30, logFreqMin: 6.5, logFreqMax: 10.5)
-    var playheadStyle: PlayheadStyle = .block
+    var playheadStyle: PlayheadStyle = .block { didSet { savePrefs() } }
     var playheadTime: Double = 0
-    var colormap = "viridis"
-    var intensity: Double = 1
-    var showSpectrogram = true
-    var showMelograph = true
-    var showSargamLines = true
-    var showLabels = true
-    var showPhonemes = true
-    var showMeter = true
-    var followPlayhead = true
+    var colormap = "viridis" { didSet { savePrefs() } }
+    var intensity: Double = 1 { didSet { savePrefs() } }
+    var showSpectrogram = true { didSet { savePrefs() } }
+    var showMelograph = true { didSet { savePrefs() } }
+    var showSargamLines = true { didSet { savePrefs() } }
+    var showLabels = true { didSet { savePrefs() } }
+    var showPhonemes = true { didSet { savePrefs() } }
+    var showMeter = true { didSet { savePrefs() } }
+    var followPlayhead = true { didSet { savePrefs() } }
+    /// Tracks hidden from the timeline (the web's `track.displaying`).
+    var hiddenTracks: Set<Int> = []
+    /// Tracks muted in the mix (the web's `track.sounding`).
+    var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
+
+    enum EditMode: String, CaseIterable { case select = "Select", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
+    var editMode: EditMode = .select
+    /// Track that background clicks and insertions apply to.
+    var editingTrack = 0
+
+    // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
+    var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil } } }
+    /// Index of the selected control point of the single selected trajectory (arrow keys nudge it).
+    var selectedDot: Int?
+    var isDirty = false
+    var lastEditMessage: String?
+    @ObservationIgnored private var undoStack: [Piece] = []
+    @ObservationIgnored private var redoStack: [Piece] = []
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var isEditable: Bool { piece?.model != nil }
+    var canSave: Bool { isEditable && summary.canEdit && !summary.id.hasPrefix("local:") && summary.id != DemoPiece.summary.id }
 
     // Transport
     var isPlaying = false
@@ -62,6 +85,373 @@ final class DocumentSession {
         self.summary = summary
         self.client = client
         self.pieces = pieces
+        loadPrefs()
+    }
+
+    // MARK: Display prefs
+
+    private struct DisplayPrefs: Codable {
+        var playhead: String, colormap: String, intensity: Double
+        var spectrogram: Bool, melograph: Bool, sargamLines: Bool, labels: Bool, phonemes: Bool, meter: Bool, follow: Bool
+    }
+    @ObservationIgnored private var prefsLoaded = false
+    private static let prefsKey = "studio.swara.idtap.displayPrefs"
+
+    private func loadPrefs() {
+        defer { prefsLoaded = true }
+        guard let data = UserDefaults.standard.data(forKey: Self.prefsKey),
+              let p = try? JSONDecoder().decode(DisplayPrefs.self, from: data) else { return }
+        playheadStyle = p.playhead == "dotted" ? .dotted : (p.playhead == "none" ? .none : .block)
+        colormap = p.colormap; intensity = p.intensity
+        showSpectrogram = p.spectrogram; showMelograph = p.melograph; showSargamLines = p.sargamLines
+        showLabels = p.labels; showPhonemes = p.phonemes; showMeter = p.meter; followPlayhead = p.follow
+    }
+
+    private func savePrefs() {
+        guard prefsLoaded else { return }
+        let style: String
+        switch playheadStyle { case .block: style = "block"; case .dotted: style = "dotted"; case .none: style = "none" }
+        let p = DisplayPrefs(playhead: style, colormap: colormap, intensity: intensity,
+                             spectrogram: showSpectrogram, melograph: showMelograph, sargamLines: showSargamLines,
+                             labels: showLabels, phonemes: showPhonemes, meter: showMeter, follow: followPlayhead)
+        if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: Self.prefsKey) }
+    }
+
+    // MARK: Editing
+
+    /// Runs one model operation with snapshot undo, then rebuilds score and display and hands
+    /// the engine the new score at the same musical position.
+    func applyEdit(_ label: String, _ op: (inout Piece) throws -> Void) {
+        guard var model = piece?.model else { return }
+        let before = model
+        do {
+            try op(&model)
+        } catch {
+            lastEditMessage = "\(label): \(error)"
+            return
+        }
+        undoStack.append(before)
+        redoStack.removeAll()
+        replaceModel(model)
+        isDirty = true
+        lastEditMessage = nil
+    }
+
+    private func replaceModel(_ model: Piece) {
+        let t = playheadTime
+        var rebuilt = LoadedPiece.make(from: model)
+        if let d = engine?.recordingDuration, d > rebuilt.duration { rebuilt.duration = d }
+        piece = rebuilt
+        engine?.load(score: rebuilt.score)
+        let ids = Set(rebuilt.display.trajectories.map(\.id))
+        selection = selection.intersection(ids)
+        if playheadTime != t { playheadTime = t }
+    }
+
+    func undo() {
+        guard let current = piece?.model, let prev = undoStack.popLast() else { return }
+        redoStack.append(current)
+        replaceModel(prev)
+        isDirty = true
+    }
+
+    func redo() {
+        guard let current = piece?.model, let next = redoStack.popLast() else { return }
+        undoStack.append(current)
+        replaceModel(next)
+        isDirty = true
+    }
+
+    private var selectedLocations: [TrajectoryLocation] {
+        guard let model = piece?.model else { return [] }
+        return selection.compactMap { model.location(ofTrajectory: $0) }
+    }
+
+    func deleteSelection() {
+        let locs = selectedLocations
+        guard !locs.isEmpty else { return }
+        applyEdit("Delete") { try $0.deleteTrajectories(at: locs) }
+        selection = []
+    }
+
+    func insertSilent(left: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit(left ? "Insert silence left" : "Insert silence right") {
+            if left { try $0.insertSilentTrajectoryLeft(at: loc) } else { try $0.insertSilentTrajectoryRight(at: loc) }
+        }
+    }
+
+    func insertFixed(left: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit(left ? "Insert fixed left" : "Insert fixed right") {
+            if left { try $0.insertFixedTrajectoryLeft(at: loc) } else { try $0.insertFixedTrajectoryRight(at: loc) }
+        }
+    }
+
+    func nudgeSelectedSlope(up: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Slope") { try $0.nudgeSlope(at: loc, up ? .up : .down) }
+    }
+
+    /// Control points of the single selected trajectory, for the canvas to draw.
+    var dragHandles: [DragHandle] {
+        guard selection.count == 1, let id = selection.first, let model = piece?.model,
+              let loc = model.location(ofTrajectory: id), let traj = model.trajectory(at: loc),
+              traj.id != 12 else { return [] }
+        let times = model.dragDotTimes(at: loc)
+        var xs = [0.0]
+        var acc = 0.0
+        for d in traj.durArray ?? [1] { acc += d; xs.append(acc) }
+        return zip(times, xs).enumerated().map { i, pair in
+            DragHandle(trajectoryID: id, index: i, time: pair.0, logFreq: traj.compute(min(1, max(0, pair.1)), logScale: true))
+        }
+    }
+
+    func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        guard let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { return }
+        var applied: (time: Double, logFreq: Double)? = nil
+        applyEdit("Move point") { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq) }
+        selectedDot = handle.index
+        if let a = applied { auditionPitch(track: loc.track, logFreq: a.logFreq) }
+    }
+
+    func clickHandle(_ handle: DragHandle) {
+        selectedDot = selectedDot == handle.index ? nil : handle.index
+        if let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID), selectedDot != nil {
+            auditionPitch(track: loc.track, logFreq: handle.logFreq)
+        }
+    }
+
+    /// Arrow keys: nudge the selected dot when there is one, otherwise step the view.
+    /// `alted` multiplies the step ×5; `sargam` (⌘) snaps up/down to raga degrees.
+    func arrowKey(_ dir: NudgeDirection, alted: Bool = false, sargam: Bool = false) {
+        guard let dot = selectedDot, let id = selection.first, selection.count == 1,
+              let model = piece?.model, let loc = model.location(ofTrajectory: id) else {
+            switch dir {
+            case .left: stepScroll(-1)
+            case .right: stepScroll(1)
+            case .up, .down: break
+            }
+            return
+        }
+        var applied: (time: Double, logFreq: Double)? = nil
+        applyEdit("Nudge") { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam) }
+        if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
+    }
+
+    private func auditionPitch(track: Int, logFreq: Double) {
+        let hz = pow(2, logFreq) * pow(2, transpositionCents / 1200)
+        audition(track: track, frequency: hz)
+    }
+
+    /// Index of the phrase containing `time` on `track`.
+    func phraseIndex(at time: Double, track: Int) -> Int? {
+        guard let model = piece?.model, model.phraseGrid.indices.contains(track) else { return nil }
+        let phrases = model.phraseGrid[track]
+        return phrases.lastIndex { ($0.startTime ?? 0) <= time + 1e-9 }
+    }
+
+    func insertPhraseDivision(at time: Double) {
+        guard let pIdx = phraseIndex(at: time, track: editingTrack) else { return }
+        let track = editingTrack
+        applyEdit("Phrase division") { _ = try $0.insertPhraseDivision(track: track, phraseIdx: pIdx, at: time) }
+    }
+
+    /// Deletes the division that starts the phrase at `time` (merging it into the previous one).
+    func deletePhraseDivision(near time: Double) {
+        guard let model = piece?.model, model.phraseGrid.indices.contains(editingTrack) else { return }
+        let phrases = model.phraseGrid[editingTrack]
+        guard let pIdx = phrases.indices.min(by: { abs((phrases[$0].startTime ?? 0) - time) < abs((phrases[$1].startTime ?? 0) - time) }),
+              pIdx > 0, abs((phrases[pIdx].startTime ?? 0) - time) < 0.05 else { return }
+        let track = editingTrack
+        applyEdit("Delete phrase division") { try $0.deletePhraseDivision(track: track, phraseIdx: pIdx) }
+    }
+
+    func backgroundClick(time: Double, logFreq: Double) {
+        switch editMode {
+        case .select:
+            selection = []
+            seek(to: time)
+        case .phraseDivisions:
+            insertPhraseDivision(at: time)
+        case .chikaris:
+            insertChikari(at: time)
+        }
+    }
+
+    func insertChikari(at time: Double) {
+        guard let pIdx = phraseIndex(at: time, track: editingTrack) else { return }
+        let track = editingTrack
+        applyEdit("Chikari") { _ = try $0.insertChikari(track: track, phraseIdx: pIdx, at: time) }
+    }
+
+    func removeChikari(near time: Double) {
+        guard let model = piece?.model else { return }
+        let all = model.allDisplayChikaris(track: editingTrack)
+        guard let c = all.min(by: { abs($0.time - time) < abs($1.time - time) }), abs(c.time - time) < 0.05 else { return }
+        applyEdit("Remove chikari") { try $0.removeChikari(uniqueId: c.uniqueId) }
+    }
+
+    func retypeSelected(to id: Int) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Change type") { try $0.retypeTrajectory(at: loc, to: id) }
+    }
+
+    /// The single selected trajectory's model value, if any.
+    var selectedTrajectory: Trajectory? {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return nil }
+        return piece?.model?.trajectory(at: loc)
+    }
+
+    func setVibratoSelected(_ v: VibratoObject) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Vibrato") { try $0.setVibrato(at: loc, v) }
+    }
+
+    func setDampenSelected(_ on: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Dampen") { try $0.setDampen(at: loc, on) }
+    }
+
+    func setVowelSelected(_ v: String) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Vowel") { try $0.setVowel(at: loc, v) }
+    }
+
+    func setConsonantSelected(_ c: String?, start: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit(start ? "Start consonant" : "End consonant") {
+            if start { try $0.setStartConsonant(at: loc, c) } else { try $0.setEndConsonant(at: loc, c) }
+        }
+    }
+
+    func toggleSectionStart(near time: Double) {
+        guard let model = piece?.model, model.phraseGrid.indices.contains(editingTrack) else { return }
+        let phrases = model.phraseGrid[editingTrack]
+        guard let pIdx = phrases.indices.min(by: { abs((phrases[$0].startTime ?? 0) - time) < abs((phrases[$1].startTime ?? 0) - time) }),
+              abs((phrases[pIdx].startTime ?? 0) - time) < 0.05 else { return }
+        let track = editingTrack
+        let now = phrases[pIdx].isSectionStart ?? (pIdx == 0)
+        applyEdit("Section start") { try $0.setSectionStart(track: track, phraseIdx: pIdx, !now) }
+    }
+
+    func nudgePhraseDivision(near time: Double, by amount: Int) {
+        guard let model = piece?.model, model.phraseGrid.indices.contains(editingTrack) else { return }
+        let phrases = model.phraseGrid[editingTrack]
+        guard let pIdx = phrases.indices.min(by: { abs((phrases[$0].startTime ?? 0) - time) < abs((phrases[$1].startTime ?? 0) - time) }),
+              pIdx > 0, abs((phrases[pIdx].startTime ?? 0) - time) < 0.05 else { return }
+        let track = editingTrack
+        applyEdit("Nudge phrase division") { try $0.nudgePhraseDivision(track: track, phraseIdx: pIdx, by: amount) }
+    }
+
+    private var selectedTrajectoryIsVocal: Bool {
+        guard let model = piece?.model, let loc = selectedLocations.first,
+              model.instrumentation.indices.contains(loc.track) else { return false }
+        return model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF
+    }
+
+    func markerClick(_ marker: DisplayMarker) {
+        if marker.kind == .phraseDivision, editMode == .phraseDivisions {
+            deletePhraseDivision(near: marker.time)
+        } else if marker.kind == .chikari, editMode == .chikaris {
+            removeChikari(near: marker.time)
+        } else {
+            seek(to: marker.time)
+        }
+    }
+
+    func contextMenu(trajectory: DisplayTrajectory?, marker: DisplayMarker?, time: Double, logFreq: Double) -> [ContextMenuItem] {
+        guard isEditable, let model = piece?.model else { return [] }
+        var items: [ContextMenuItem] = []
+        if let traj = trajectory, !traj.isSilent, let loc = model.location(ofTrajectory: traj.id), let t = model.trajectory(at: loc) {
+            let id = traj.id
+            let sel: () -> Void = { [weak self] in self?.selectTrajectory(id, extend: false) }
+            items.append(ContextMenuItem("Select") { sel() })
+            items.append(.separator)
+            items.append(.submenu("Change Type", Trajectory.names.enumerated().filter { $0.offset != 11 }.map { idx, name in
+                ContextMenuItem(name, isChecked: idx == t.id) { [weak self] in sel(); self?.retypeSelected(to: idx) }
+            }))
+            let isVocal = model.instrumentation.indices.contains(loc.track) &&
+                (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)
+            if isVocal {
+                items.append(.submenu("Vowel", Trajectory.vIsos.map { v in
+                    ContextMenuItem(v, isChecked: t.vowel == v) { [weak self] in sel(); self?.setVowelSelected(v) }
+                }))
+                let cons = [ContextMenuItem("None", isChecked: t.startConsonant == nil) { [weak self] in sel(); self?.setConsonantSelected(nil, start: true) }]
+                    + Trajectory.cIsos.map { c in ContextMenuItem(c, isChecked: t.startConsonant == c) { [weak self] in sel(); self?.setConsonantSelected(c, start: true) } }
+                items.append(.submenu("Start Consonant", cons))
+                let ends = [ContextMenuItem("None", isChecked: t.endConsonant == nil) { [weak self] in sel(); self?.setConsonantSelected(nil, start: false) }]
+                    + Trajectory.cIsos.map { c in ContextMenuItem(c, isChecked: t.endConsonant == c) { [weak self] in sel(); self?.setConsonantSelected(c, start: false) } }
+                items.append(.submenu("End Consonant", ends))
+            } else {
+                let damp = t.articulations.values.contains { $0.name == "dampen" }
+                items.append(ContextMenuItem("Dampen", isChecked: damp) { [weak self] in sel(); self?.setDampenSelected(!damp) })
+            }
+            items.append(.separator)
+            items.append(ContextMenuItem("Insert Silence Left") { [weak self] in sel(); self?.insertSilent(left: true) })
+            items.append(ContextMenuItem("Insert Silence Right") { [weak self] in sel(); self?.insertSilent(left: false) })
+            items.append(ContextMenuItem("Insert Fixed Left") { [weak self] in sel(); self?.insertFixed(left: true) })
+            items.append(ContextMenuItem("Insert Fixed Right") { [weak self] in sel(); self?.insertFixed(left: false) })
+            items.append(.separator)
+            items.append(ContextMenuItem("Delete Trajectory") { [weak self] in sel(); self?.deleteSelection() })
+        } else if let m = marker, m.kind == .phraseDivision || m.kind == .sectionStart {
+            let mt = m.time
+            items.append(ContextMenuItem("Toggle Section Start") { [weak self] in self?.toggleSectionStart(near: mt) })
+            items.append(ContextMenuItem("Nudge Division Left (one trajectory)") { [weak self] in self?.nudgePhraseDivision(near: mt, by: -1) })
+            items.append(ContextMenuItem("Nudge Division Right (one trajectory)") { [weak self] in self?.nudgePhraseDivision(near: mt, by: 1) })
+            items.append(.separator)
+            items.append(ContextMenuItem("Delete Phrase Division") { [weak self] in self?.deletePhraseDivision(near: mt) })
+        } else if let m = marker, m.kind == .chikari {
+            let mt = m.time
+            items.append(ContextMenuItem("Remove Chikari") { [weak self] in self?.removeChikari(near: mt) })
+        } else {
+            items.append(ContextMenuItem(String(format: "Add Phrase Division at %.2f s", time)) { [weak self] in self?.insertPhraseDivision(at: time) })
+            items.append(ContextMenuItem(String(format: "Add Chikari at %.2f s", time)) { [weak self] in self?.insertChikari(at: time) })
+        }
+        return items
+    }
+
+    func selectTrajectory(_ id: String, extend: Bool) {
+        if extend {
+            if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+        } else {
+            selection = [id]
+        }
+    }
+
+    /// POST the current model back as the web's `updateTranscription` does.
+    func save() async {
+        guard canSave, let model = piece?.model else { return }
+        let json = model.toJSON().serializedData()
+        do {
+            guard let real = (client as? DemoAwareClient)?.inner as? IDTAPClient else { throw IDTAPAPIError.notSignedIn }
+            _ = try await real.updateTranscription(pieceJSON: json)
+            isDirty = false
+            lastEditMessage = "Saved"
+        } catch {
+            lastEditMessage = "Save failed: \(error)"
+        }
+    }
+
+    // MARK: Phrase navigation
+
+    /// Phrase start times from the display markers (the first phrase starts at 0).
+    var phraseStarts: [Double] {
+        guard let p = piece else { return [] }
+        var starts = p.display.markers.filter { $0.kind == .phraseDivision }.map(\.time)
+        starts.append(0)
+        return Array(Set(starts)).sorted()
+    }
+
+    func goToNextPhrase() {
+        let t = playheadTime
+        if let next = phraseStarts.first(where: { $0 > t + 0.01 }) { seek(to: next) }
+    }
+
+    func goToPreviousPhrase() {
+        let t = playheadTime
+        let prev = phraseStarts.filter { $0 < t - 0.5 }.last ?? 0
+        seek(to: prev)
     }
 
     // MARK: Loading
@@ -99,13 +489,26 @@ final class DocumentSession {
                     Task { @MainActor in self?.mediaProgress = p }
                 }
                 status = "Loading spectrogram…"
-                async let spec = MediaLoaders.spectrogram(from: media, duration: loaded.duration)
+                let fileDuration = MediaLoaders.recordingDuration(of: media.audioURL) ?? loaded.duration
+                let excerpt = loaded.excerpt
+                let specDuration = excerpt.map { $0.end - $0.start } ?? fileDuration
+                async let spec = MediaLoaders.spectrogram(from: media, duration: fileDuration)
                 async let melo = MediaLoaders.melograph(from: media)
-                spectrogram = try? await spec
-                melograph = try? await melo
+                if var sp = try? await spec {
+                    if let ex = excerpt { sp = MediaLoaders.crop(sp, start: ex.start, end: ex.end, total: fileDuration) }
+                    spectrogram = sp
+                }
+                if var me = try? await melo {
+                    if let ex = excerpt { me = MediaLoaders.crop(me, start: ex.start, end: ex.end) }
+                    melograph = me
+                }
                 status = "Opening recording…"
                 do {
-                    try await engine.loadRecording(url: media.audioURL)
+                    try await engine.loadRecording(url: media.audioURL,
+                                                   offsetSeconds: excerpt?.start ?? 0,
+                                                   lengthSeconds: excerpt.map { $0.end - $0.start })
+                    if specDuration > loaded.duration { piece?.duration = specDuration }
+                    if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
                 } catch {
                     status = "Recording unavailable (\(error)); synths only."
                 }
@@ -117,6 +520,16 @@ final class DocumentSession {
         } catch {
             loadError = "Could not open “\(summary.title)”: \(error.localizedDescription)"
         }
+    }
+
+    /// Attach a local audio file as the recording (demo/testing path; the normal path goes
+    /// through the media cache in `load()`).
+    var recordingDuration: Double? { engine?.recordingDuration }
+    /// Engine musical time read directly (not the block-quantised `playheadTime`).
+    var engineTime: Double { engine?.musicalTime ?? 0 }
+    func attachRecording(url: URL) async throws {
+        guard let engine else { throw AudioEngineError.notImplemented("engine not started") }
+        try await engine.loadRecording(url: url)
     }
 
     func close() {
@@ -150,9 +563,15 @@ final class DocumentSession {
         engine?.setLoop(enabled: loopEnabled && loopEnd > loopStart, start: loopStart, end: loopEnd)
     }
 
-    func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; engine?.setTrackGain(track: track, string: 0, gain: g) }
-    func setSecondStringGain(_ track: Int, _ g: Float) { secondStringGains[track] = g; engine?.setTrackGain(track: track, string: 1, gain: g) }
-    func setChikariGain(_ track: Int, _ g: Float) { chikariGains[track] = g; engine?.setChikariGain(track: track, gain: g) }
+    func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; pushTrackGains(track) }
+    func setSecondStringGain(_ track: Int, _ g: Float) { secondStringGains[track] = g; pushTrackGains(track) }
+    func setChikariGain(_ track: Int, _ g: Float) { chikariGains[track] = g; pushTrackGains(track) }
+    private func pushTrackGains(_ track: Int) {
+        let mute: Float = mutedTracks.contains(track) ? 0 : 1
+        engine?.setTrackGain(track: track, string: 0, gain: (trackGains[track] ?? 1) * mute)
+        engine?.setTrackGain(track: track, string: 1, gain: (secondStringGains[track] ?? 1) * mute)
+        engine?.setChikariGain(track: track, gain: (chikariGains[track] ?? 1) * mute)
+    }
     func setTuningGain(_ degree: Int, _ g: Float) {
         guard degree < tuningGains.count else { return }
         tuningGains[degree] = g

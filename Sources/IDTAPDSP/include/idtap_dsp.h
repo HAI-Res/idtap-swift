@@ -168,6 +168,18 @@ float idtap_engine_peak_level(const idtap_engine* e);
 // the transcription's vowel string (a, ā, i, ī, u, ū, ē, ai, ō, au, _) to an index via this.
 int32_t idtap_vowel_index(const char* vowel_utf8);   // -1 if unknown
 
+// ---- Debug --------------------------------------------------------------------------------
+// Counts allocation activity on the calling thread between the two calls, so a test can assert
+// that idtap_engine_render never allocates. Returns -1 where the platform has no hook. Not for
+// production use: while a watch is open every malloc in the process takes an extra branch.
+void idtap_debug_alloc_watch_begin(void);
+int64_t idtap_debug_alloc_watch_end(void);
+// Renders `blocks` blocks in a C loop and returns the engine's allocation count, with the hook's
+// own constant overhead already subtracted. The loop is here because a Swift for-loop in a debug
+// build allocates twice an iteration on its own.
+int64_t idtap_debug_render_blocks(idtap_engine* e, float* left, float* right,
+                                  int32_t frames, int32_t blocks);
+
 // Version, for the Swift side to assert against.
 int32_t idtap_dsp_abi_version(void);
 #define IDTAP_DSP_ABI_VERSION 1

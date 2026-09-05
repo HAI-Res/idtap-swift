@@ -64,6 +64,26 @@ public final class TimelineView: TimelinePlatformView {
     }
     public var melograph: MelographData? { didSet { redraw() } }
     public var selection: Set<String> = [] { didSet { redraw() } }
+    /// Control points to draw for the selected trajectory; dragging one and releasing calls
+    /// `onHandleDragEnd`. Nothing moves until release except a hollow ghost under the pointer.
+    public var dragHandles: [DragHandle] = [] { didSet { redraw() } }
+    public var handleRadius: CGFloat = 5
+    public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
+    /// A press-and-release on a handle without movement.
+    public var onHandleClick: ((DragHandle) -> Void)?
+    /// Right-click: the app returns the items for what is under the pointer (trajectory, marker,
+    /// or nothing) at (time, logFreq). Empty means no menu.
+    public var onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])?
+    /// Index of the handle drawn emphasised (the app's selected dot).
+    public var selectedHandleIndex: Int? { didSet { redraw() } }
+    private var draggingHandle: DragHandle?
+    private var dragStart: CGPoint?
+    private var dragGhost: CGPoint?
+    /// Rubber-band selection: shift-drag on the background. Reports the ids of trajectories
+    /// with any point inside the rectangle.
+    public var onSelectionRect: (([String], Bool) -> Void)?
+    private var selectionRectStart: CGPoint?
+    private var selectionRect: CGRect?
 
     // MARK: - Viewport
 
@@ -315,6 +335,65 @@ public final class TimelineView: TimelinePlatformView {
         }
         r.draw(in: ctx, rect: bounds, viewport: viewport, cache: cache,
                melograph: options.melograph ? melograph : nil, selection: selection)
+        drawHandles(in: ctx)
+        drawSelectionRect(in: ctx)
+    }
+
+    private func drawHandles(in ctx: CGContext) {
+        guard !dragHandles.isEmpty else { return }
+        ctx.saveGState()
+        for h in dragHandles {
+            guard viewport.containsTime(h.time) else { continue }
+            let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds), y: viewport.y(forLogFreq: h.logFreq, in: bounds))
+            let rect = CGRect(x: p.x - handleRadius, y: p.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
+            let selected = h.index == selectedHandleIndex
+            let rr = selected ? rect.insetBy(dx: -2, dy: -2) : rect
+            ctx.setFillColor(selected ? style.sectionStartColor : style.playheadColor)
+            ctx.fillEllipse(in: rr)
+            ctx.setStrokeColor(style.background)
+            ctx.setLineWidth(1.5)
+            ctx.strokeEllipse(in: rr)
+        }
+        if let g = dragGhost {
+            let rect = CGRect(x: g.x - handleRadius, y: g.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
+            ctx.setStrokeColor(style.playheadColor)
+            ctx.setLineWidth(2)
+            ctx.strokeEllipse(in: rect)
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawSelectionRect(in ctx: CGContext) {
+        guard let r = selectionRect else { return }
+        ctx.saveGState()
+        ctx.setFillColor(style.playheadColor.idtapWithAlpha(0.12))
+        ctx.fill(r)
+        ctx.setStrokeColor(style.playheadColor)
+        ctx.setLineWidth(1)
+        ctx.stroke(r)
+        ctx.restoreGState()
+    }
+
+    /// Trajectory ids with at least one point inside the rectangle (view coordinates).
+    public func trajectoryIDs(in rect: CGRect) -> [String] {
+        guard let piece = displayPiece else { return [] }
+        let t0 = viewport.time(forX: rect.minX, in: bounds), t1 = viewport.time(forX: rect.maxX, in: bounds)
+        let lfTop = viewport.logFreq(forY: rect.minY, in: bounds), lfBottom = viewport.logFreq(forY: rect.maxY, in: bounds)
+        let lfLo = min(lfTop, lfBottom), lfHi = max(lfTop, lfBottom)
+        return piece.trajectories.filter { traj in
+            !traj.isSilent && !options.hiddenTracks.contains(traj.track) &&
+            traj.points.contains { $0.t >= t0 && $0.t <= t1 && $0.lf >= lfLo && $0.lf <= lfHi }
+        }.map(\.id)
+    }
+
+    /// The handle under a view point, if any (within `handleRadius + 3`).
+    public func handle(at point: CGPoint) -> DragHandle? {
+        let r = handleRadius + 3
+        for h in dragHandles {
+            let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds), y: viewport.y(forLogFreq: h.logFreq, in: bounds))
+            if abs(p.x - point.x) <= r, abs(p.y - point.y) <= r { return h }
+        }
+        return nil
     }
 
     // MARK: - Playhead
@@ -515,7 +594,90 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        handleClick(at: convert(event.locationInWindow, from: nil))
+        let p = convert(event.locationInWindow, from: nil)
+        if let h = handle(at: p) {
+            draggingHandle = h
+            dragStart = p
+            dragGhost = p
+            return
+        }
+        if event.modifierFlags.contains(.shift), trajectory(at: p) == nil, onSelectionRect != nil {
+            selectionRectStart = p
+            selectionRect = CGRect(origin: p, size: .zero)
+            return
+        }
+        handleClick(at: p)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if let s0 = selectionRectStart {
+            selectionRect = CGRect(x: min(s0.x, p.x), y: min(s0.y, p.y), width: abs(p.x - s0.x), height: abs(p.y - s0.y))
+            withoutImplicitAnimations { setNeedsDisplay(bounds); displayIfNeeded() }
+            return
+        }
+        guard draggingHandle != nil else { return }
+        dragGhost = p
+        withoutImplicitAnimations {
+            setNeedsDisplay(bounds)
+            displayIfNeeded()
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        if selectionRectStart != nil {
+            let r = selectionRect ?? .zero
+            selectionRectStart = nil
+            selectionRect = nil
+            let ids = trajectoryIDs(in: r)
+            onSelectionRect?(ids, event.modifierFlags.contains(.command))
+            redraw()
+            return
+        }
+        guard let h = draggingHandle else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let start = dragStart
+        draggingHandle = nil
+        dragStart = nil
+        dragGhost = nil
+        if let s0 = start, abs(s0.x - p.x) < 3, abs(s0.y - p.y) < 3 {
+            onHandleClick?(h)
+        } else {
+            let c = coordinates(at: p)
+            onHandleDragEnd?(h, c.time, c.logFreq)
+        }
+        redraw()
+    }
+
+    public override func rightMouseDown(with event: NSEvent) {
+        guard let onContextMenu else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let c = coordinates(at: p)
+        let items = onContextMenu(trajectory(at: p), marker(at: p), c.time, c.logFreq)
+        guard !items.isEmpty else { return }
+        let menu = buildMenu(items)
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    private let contextMenuTarget = ContextMenuTarget()
+
+    private func buildMenu(_ items: [ContextMenuItem]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in items {
+            if item.isSeparator { menu.addItem(.separator()); continue }
+            let mi = NSMenuItem(title: item.title, action: #selector(ContextMenuTarget.fire(_:)), keyEquivalent: "")
+            mi.target = contextMenuTarget
+            mi.isEnabled = item.isEnabled
+            mi.state = item.isChecked ? .on : .off
+            mi.representedObject = ContextMenuTarget.Box(item.action)
+            if let children = item.children {
+                mi.submenu = buildMenu(children)
+                mi.action = nil
+            }
+            menu.addItem(mi)
+        }
+        return menu
     }
 
     public override func mouseMoved(with event: NSEvent) {
@@ -575,3 +737,11 @@ public final class TimelineView: TimelinePlatformView {
     }
     #endif
 }
+
+
+#if canImport(AppKit)
+final class ContextMenuTarget: NSObject {
+    final class Box { let action: () -> Void; init(_ a: @escaping () -> Void) { action = a } }
+    @objc func fire(_ sender: NSMenuItem) { (sender.representedObject as? Box)?.action() }
+}
+#endif

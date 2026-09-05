@@ -1,26 +1,93 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 07:25 (integrator session `idtap-platform-56`)
 
-## State
+## State of main
 
-- M0: skeleton builds and `swift test` passes (4 smoke tests). Interfaces fixed in
-  `Sources/IDTAPScore/Score.swift`, `Sources/IDTAPDSP/include/idtap_dsp.h`, and the stub
-  public surfaces of `IDTAPCanvas`, `IDTAPAPI`, `IDTAPAudio`.
-- Four worker sessions are being opened on branches `pkg/core`, `pkg/audio`, `pkg/canvas`,
-  `pkg/api` in worktrees under `~/Documents/2026/idtap_project/idtap-swift-wt/`.
-- The integrator builds `Apps/IDTAP` (macOS SwiftUI shell) against the stub surfaces on main.
+- 143 tests green (`swift test`). macOS app builds (`Apps/`, xcodegen) and runs.
+- **Merged**: `pkg/api` (complete, 70 tests), `pkg/audio` (engine complete: KS with fractional
+  delay, chikari, sarangi, Klatt, woodblock, tuning sines, loop determinism, zero-allocation
+  render; RecordingStreamer; device output + loadRecording added by the integrator),
+  `pkg/canvas` (viewport, Metal spectrogram, CoreGraphics transcription layer, hit testing,
+  TimelineView + representables + axes, motion audit green).
+- **Merged `pkg/core`** (107 tests): full model, Piece.fromJSON healing, all 72 contract
+  fixtures, ScoreBuilder, DisplayDescription with the web's marker semantics. The app's
+  `DefaultPieceProvider` runs the real pipeline; every contract piece fixture loads and plays
+  (`IDTAP_PIECE=<fixture.json> IDTAP_PLAY=1 IDTAP_EXIT_AFTER=2 IDTAP-macOS`).
+- **Verified from a shell** (controls are ENVIRONMENT variables because AppKit swallows some
+  argv combinations): `IDTAP_DEMO=1 IDTAP_PLAY=1 IDTAP_EXIT_AFTER=6 IDTAP-macOS` plays the
+  synthetic piece; `IDTAP_RECORDING=<wav> IDTAP_SPEED=0.5` streams a real file at half speed;
+  `IDTAP_RENDER=out.wav` writes an offline render of the demo score
+  (`~/Documents/2026/idtap_project/idtap-swift-demo.wav`). Run the binary directly with output
+  redirected to a file, not through a pipe.
+- **Time-stretch**: Signalsmith Stretch (MIT) vendored under `Sources/IDTAPDSP/src/stretch`
+  (licenses in `Sources/IDTAPDSP/licenses`); engaged only when speed ≠ 1 or transposition ≠ 0,
+  primed with `outputSeek` on every seek/loop wrap so output aligns to musical time. Five
+  StretchTests pin pitch at 0.5×/2× and a 700-cent shift. Verified on the device: 4 s at 0.5×
+  advances musical time 2.03 s with the 205 s WAV streaming.
+- **Spike results**: AVAudioFile opens Ogg Opus natively (no libopus); RT render allocates
+  zero times (audio test); Metal R8 tiling verified against a CPU reference (canvas test).
+
+## M4 (editing) — started
+
+- Core has the editing operations as pure model ops with tests (`Sources/IDTAPCore/Edit/`):
+  insert silent/fixed left/right, delete, phrase division insert/delete, drag-dot move/nudge,
+  slope, groups. Chikari, phrase-div nudge, re-typing, vowels/consonants and sections are in
+  progress on `pkg/core`.
+- App: click selects a trajectory (shift extends), Delete removes, Edit Transcription menu
+  inserts silence/fixed and nudges slope (`[`/`]`), Undo/Redo are value snapshots of the
+  Core piece, Save (⌘S) posts `piece.toJSON()` to `/updateTranscription` when the summary
+  says the user may edit. Verified from the shell with `IDTAP_EDIT_TEST=1`.
+- Drag dots: the canvas draws the selected trajectory's control points (`DragHandle`), shows a
+  hollow ghost under the pointer while dragging, and applies `moveDragDot` on release only, so
+  nothing on screen moves autonomously. Verified from the shell.
+- Right-click menus on trajectories (change type, vowel/consonants on vocal tracks, dampen,
+  inserts, delete), on phrase divisions (section toggle, nudge, delete), on chikaris (remove)
+  and on the background (add division / chikari). Edit modes: Select, Phrase divisions,
+  Chikaris. Arrow keys nudge the selected dot (⌥ ×5, ⇧ raga snap); edits audition the pitch.
+- Not done: meter editing, the selection box, new trajectories from clicked points and
+  copy/paste (core is porting these), vibrato parameter editing UI.
+
+## Numbers worth knowing
+
+- Decode path (core PerformanceTests, 37-minute synthetic piece, 3,334 trajectories, 6.7 MB
+  JSON), release: parse 31 ms, Piece.fromJSON 19 ms, ScoreBuilder 25 ms, DisplayDescription
+  17 ms, encode 120 ms. Debug is 4–8× slower and still under a second end to end.
+- Possible web bug found on the way: SpectrogramLayer.vue applies no excerpt offset, so for
+  excerpt pieces the web shows the whole recording's spectrogram against excerpt-relative
+  transcription times. The native app slices the columns. Worth a platform issue; not filed.
+
+## 07:20 resume
+
+All four workers are running again (work-account trio resumed on their own at 07:20; core on
+the personal account). Each was told to merge main first. In flight: core = insertTrajectory
+from clicked points + clipboard (uncommitted files in its worktree); audio = CPU numbers,
+Klatt vowel check, articulation parity, HANDOFF; canvas = marker glyph rendering incl.
+`position`, snapshot PNG, timings, touch equivalents, HANDOFF; api = offline list cache,
+display settings routes, recordings list, HANDOFF.
+
+Since 06:10 on main: shift-drag rubber-band selection (⌘ to add), vibrato editor popover.
+
+## Session limits tonight
+
+Personal account limit hit 00:35 (reset 02:20); work account limit hit ~01:45 (reset 07:20).
+Workers `swift-audio`, `swift-canvas`, `swift-api` are idle on the work account until 07:20;
+their remaining brief items are small (package HANDOFF.md files, CPU measurements, canvas
+snapshot PNG, API offline list cache).
 
 ## Blocked on Jon
 
-- `bash scripts/pull-fixtures.sh` from an interactive shell (1Password ssh agent). Until then
-  workers use synthetic data and the contract fixtures.
-- Browser sign-in when the app first runs.
+- `bash scripts/pull-fixtures.sh` (ssh agent). A 205 s WAV of the Begum Akhtar recording
+  already exists locally at `idtap-platform/direct_download_645fee31deeaf2d1e33b3c41.wav`.
+- Browser sign-in for the first run against swara.studio (`Sign in with Google` in the app,
+  or `swift run IDTAPAPISmoke --signin`).
+- iOS 26.5 platform install if the iPad target should build.
+- Listen to `idtap-swift-demo.wav` and say whether the sitar/chikari/metronome sound right.
 
-## Next steps (in order)
+## Integration steps remaining (integrator)
 
-1. Workers reach M1 (see briefs); each writes `Sources/<pkg>/HANDOFF.md` and messages the
-   integrator.
-2. Integrator merges green branches into main, adapts `DisplayDescription → DisplayPiece`,
-   wires `AudioEngine` + `TimelineView` + `IDTAPClient` into `Apps/IDTAP`.
-3. First real run with Jon at the browser.
+1. When `pkg/core` lands: merge; implement `DefaultPieceProvider` in
+   `Apps/IDTAP/Document/PieceProvider.swift` (graft rules → `Piece.fromJSON` → `ScoreBuilder`
+   → display description → `DisplayPiece`), and `LoadedTrack` mapping.
+2. Run against a real transcription with Jon signed in; fix what breaks.
+3. Tag `m2`.
