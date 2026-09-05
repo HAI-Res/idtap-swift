@@ -55,6 +55,15 @@ public struct CanvasStyle: @unchecked Sendable {
     public var sectionStartColor: CGColor
     public var meterPulseColor: CGColor
     public var playheadColor: CGColor
+    /// The loop region: a translucent wash with solid edges (the web app's region borders).
+    public var regionColor: CGColor
+    public var regionAlpha: CGFloat = 0.18
+    public var regionEdgeWidth: CGFloat = 2
+    /// The hover tooltip's plate.
+    public var tooltipBackground: CGColor
+    public var tooltipTextColor: CGColor
+    public var tooltipFontSize: CGFloat = 11
+    public var tooltipPadding: CGFloat = 6
     /// The block playhead is drawn at 50 % opacity (the web app's playhead rect).
     public var playheadAlpha: CGFloat = 0.5
     public var labelColor: CGColor
@@ -83,6 +92,9 @@ public struct CanvasStyle: @unchecked Sendable {
                 sectionStartColor: CGColor = .idtapHex("#303030"),
                 meterPulseColor: CGColor = .idtapHex("#b06020"),
                 playheadColor: CGColor = .idtapHex("#303030"),
+                regionColor: CGColor = .idtapHex("#2060c0"),
+                tooltipBackground: CGColor = .idtapHex("#ffffff", alpha: 0.92),
+                tooltipTextColor: CGColor = .idtapHex("#101010"),
                 labelColor: CGColor = .idtapHex("#101010"),
                 axisColor: CGColor = .idtapHex("#404040"),
                 articulationColor: CGColor = .idtapHex("#000000")) {
@@ -95,6 +107,9 @@ public struct CanvasStyle: @unchecked Sendable {
         self.sectionStartColor = sectionStartColor
         self.meterPulseColor = meterPulseColor
         self.playheadColor = playheadColor
+        self.regionColor = regionColor
+        self.tooltipBackground = tooltipBackground
+        self.tooltipTextColor = tooltipTextColor
         self.labelColor = labelColor
         self.axisColor = axisColor
         self.articulationColor = articulationColor
@@ -123,6 +138,9 @@ public struct CanvasStyle: @unchecked Sendable {
                             sectionStartColor: .idtapHex("#ffffff", alpha: 0.8),
                             meterPulseColor: .idtapHex("#ffc080", alpha: 0.7),
                             playheadColor: .idtapHex("#ffffff"),
+                            regionColor: .idtapHex("#60a0ff"),
+                            tooltipBackground: .idtapHex("#181820", alpha: 0.92),
+                            tooltipTextColor: .idtapHex("#f0f0f0"),
                             labelColor: .idtapHex("#f0f0f0"),
                             axisColor: .idtapHex("#c0c0c0"),
                             articulationColor: .idtapHex("#ffffff"))
@@ -149,4 +167,22 @@ public struct DisplayOptions: Equatable, Sendable {
     /// Tracks that are hidden entirely (the web app's `track.displaying`).
     public var hiddenTracks: Set<Int> = []
     public init() {}
+}
+
+public extension DisplayMarker {
+    /// A glyph follows its trajectory's selection when Core gave it one (`trajectoryID` is nil
+    /// for markers that belong to no trajectory, such as meter pulses).
+    func isSelected(in selection: Set<String>) -> Bool {
+        guard let id = trajectoryID else { return false }
+        return selection.contains(id)
+    }
+}
+
+/// `(Double, Double)?` has no `==`; regions are compared with this.
+public func idtapRegionsEqual(_ a: (Double, Double)?, _ b: (Double, Double)?) -> Bool {
+    switch (a, b) {
+    case (nil, nil): return true
+    case let (x?, y?): return x.0 == y.0 && x.1 == y.1
+    default: return false
+    }
 }

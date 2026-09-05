@@ -38,6 +38,12 @@ public struct TimelineConfiguration {
     public var followsPlayhead: Bool
     public var dragHandles: [DragHandle] = []
     public var selectedHandleIndex: Int? = nil
+    /// The loop / speed region in musical time, drawn as a translucent band.
+    public var region: (Double, Double)? = nil
+    /// When true a plain drag on the background draws a region (shift-drag still selects).
+    public var regionMode: Bool = false
+    /// A short plate in a fixed corner; the app usually fills it from `onHover`.
+    public var tooltipText: String? = nil
 
     public init(displayPiece: DisplayPiece? = nil,
                 spectrogram: SpectrogramData? = nil,
@@ -52,7 +58,10 @@ public struct TimelineConfiguration {
                 limits: ViewportLimits? = nil,
                 followsPlayhead: Bool = false,
                 dragHandles: [DragHandle] = [],
-                selectedHandleIndex: Int? = nil) {
+                selectedHandleIndex: Int? = nil,
+                region: (Double, Double)? = nil,
+                regionMode: Bool = false,
+                tooltipText: String? = nil) {
         self.displayPiece = displayPiece
         self.spectrogram = spectrogram
         self.melograph = melograph
@@ -67,6 +76,9 @@ public struct TimelineConfiguration {
         self.followsPlayhead = followsPlayhead
         self.dragHandles = dragHandles
         self.selectedHandleIndex = selectedHandleIndex
+        self.region = region
+        self.regionMode = regionMode
+        self.tooltipText = tooltipText
     }
 }
 
@@ -81,6 +93,8 @@ public struct TimelineRepresentable {
     public var onHandleClick: ((DragHandle) -> Void)?
     public var onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])?
     public var onSelectionRect: (([String], Bool) -> Void)?
+    /// Reported when a region drag ends; nil means the region was cleared.
+    public var onRegionChange: (((Double, Double)?) -> Void)?
 
     public init(viewport: Binding<Viewport>,
                 configuration: TimelineConfiguration,
@@ -91,7 +105,8 @@ public struct TimelineRepresentable {
                 onHandleDragEnd: ((DragHandle, Double, Double) -> Void)? = nil,
                 onHandleClick: ((DragHandle) -> Void)? = nil,
                 onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])? = nil,
-                onSelectionRect: (([String], Bool) -> Void)? = nil) {
+                onSelectionRect: (([String], Bool) -> Void)? = nil,
+                onRegionChange: (((Double, Double)?) -> Void)? = nil) {
         self._viewport = viewport
         self.configuration = configuration
         self.onTrajectoryClick = onTrajectoryClick
@@ -102,6 +117,7 @@ public struct TimelineRepresentable {
         self.onHandleClick = onHandleClick
         self.onContextMenu = onContextMenu
         self.onSelectionRect = onSelectionRect
+        self.onRegionChange = onRegionChange
     }
 
     fileprivate func makeView() -> TimelineView {
@@ -120,8 +136,10 @@ public struct TimelineRepresentable {
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
+        view.onRegionChange = onRegionChange
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
+        view.onRegionChange = onRegionChange
         apply(to: view)
         return view
     }
@@ -145,10 +163,14 @@ public struct TimelineRepresentable {
         if view.selection != c.selection { view.selection = c.selection }
         if view.dragHandles != c.dragHandles { view.dragHandles = c.dragHandles }
         if view.selectedHandleIndex != c.selectedHandleIndex { view.selectedHandleIndex = c.selectedHandleIndex }
+        if !idtapRegionsEqual(view.region, c.region) { view.region = c.region }
+        if view.regionMode != c.regionMode { view.regionMode = c.regionMode }
+        if view.tooltipText != c.tooltipText { view.tooltipText = c.tooltipText }
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
+        view.onRegionChange = onRegionChange
         if view.options != c.options { view.options = c.options }
         if view.colormap != c.colormap { view.colormap = c.colormap }
         if view.intensityPower != c.intensityPower { view.intensityPower = c.intensityPower }
@@ -173,8 +195,10 @@ extension TimelineRepresentable: NSViewRepresentable {
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
+        view.onRegionChange = onRegionChange
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
+        view.onRegionChange = onRegionChange
         apply(to: view)
     }
 }
@@ -191,8 +215,10 @@ extension TimelineRepresentable: UIViewRepresentable {
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
+        view.onRegionChange = onRegionChange
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
+        view.onRegionChange = onRegionChange
         apply(to: view)
     }
 }
@@ -204,20 +230,33 @@ public struct TimeAxisRepresentable {
     public var viewport: Viewport
     public var style: CanvasStyle
     public var labels: [DisplayMarker]
+    /// Added to the labels only (an excerpt's start in the recording): "real time" on the axis.
+    public var timeOffset: Double
+    public var region: (Double, Double)?
     public var onScrub: ((Double) -> Void)?
+    public var onRegionChange: (((Double, Double)?) -> Void)?
 
     public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(),
-                labels: [DisplayMarker] = [], onScrub: ((Double) -> Void)? = nil) {
+                labels: [DisplayMarker] = [], timeOffset: Double = 0,
+                region: (Double, Double)? = nil,
+                onScrub: ((Double) -> Void)? = nil,
+                onRegionChange: (((Double, Double)?) -> Void)? = nil) {
         self.viewport = viewport
         self.style = style
         self.labels = labels
+        self.timeOffset = timeOffset
+        self.region = region
         self.onScrub = onScrub
+        self.onRegionChange = onRegionChange
     }
 
     fileprivate func configure(_ v: TimeAxisView) {
         v.style = style
         v.labels = labels
+        v.timeOffset = timeOffset
         v.onScrub = onScrub
+        v.onRegionChange = onRegionChange
+        if !idtapRegionsEqual(v.region, region) { v.region = region }
         v.viewport = viewport
     }
 }

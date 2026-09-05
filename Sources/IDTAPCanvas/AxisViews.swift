@@ -31,6 +31,27 @@ public func idtapTimeTickStep(span: Double, target: Int = 8) -> Double {
     return candidates.first { $0 >= ideal } ?? candidates.last!
 }
 
+/// The ticks the time axis draws: (musical time, label). `timeOffset` is added to the label
+/// only — an excerpt starts at musical time 0 but at, say, 8:32 of the recording, and the
+/// listener wants to read the recording's clock while everything else keeps working in
+/// excerpt time.
+public func idtapTimeAxisTicks(viewport: Viewport, timeOffset: Double = 0,
+                               target: Int = 8) -> [(time: Double, label: String)] {
+    guard viewport.timeSpan > 0 else { return [] }
+    let step = idtapTimeTickStep(span: viewport.timeSpan, target: target)
+    var out: [(Double, String)] = []
+    var t = (viewport.timeStart / step).rounded(.down) * step
+    while t <= viewport.timeEnd + step * 1e-9 {
+        if t >= viewport.timeStart - step * 1e-9 {
+            // Snap away the accumulated floating-point crumbs so 0:40 does not print as 0:39.
+            let snapped = (t / step).rounded() * step
+            out.append((snapped, idtapFormatTime(snapped + timeOffset)))
+        }
+        t += step
+    }
+    return out
+}
+
 public final class TimeAxisView: TimelinePlatformView {
 
     public var viewport = Viewport(timeStart: 0, timeEnd: 60, logFreqMin: 6, logFreqMax: 11) {
@@ -39,7 +60,20 @@ public final class TimeAxisView: TimelinePlatformView {
     public var style = CanvasStyle() { didSet { redraw() } }
     /// Section and phrase labels to place along the axis (the web app's XAxis phrase labels).
     public var labels: [DisplayMarker] = [] { didSet { redraw() } }
+    /// Added to the tick labels only: the excerpt's start in the original recording, so the
+    /// axis can show "real time" while the viewport stays in excerpt time. Ticks, the playhead
+    /// and every callback keep using musical time.
+    public var timeOffset: Double = 0 { didSet { if timeOffset != oldValue { redraw() } } }
+    /// A click without a drag scrubs; a drag selects a region.
     public var onScrub: ((Double) -> Void)?
+    /// The loop / speed region, drawn as a band across the axis.
+    public var region: (Double, Double)? {
+        didSet { if !idtapRegionsEqual(region, oldValue) { redraw() } }
+    }
+    /// Reported on release: the dragged region, or nil when the press did not move (cleared).
+    public var onRegionChange: (((Double, Double)?) -> Void)?
+    private var regionDragStart: CGPoint?
+    private var pendingRegion: (Double, Double)?
 
     #if canImport(AppKit)
     public override var isFlipped: Bool { true }
@@ -50,6 +84,12 @@ public final class TimeAxisView: TimelinePlatformView {
         #if canImport(AppKit)
         wantsLayer = true
         layer?.actions = noImplicitActions
+        #else
+        // Touch: a drag along the axis selects a region, a tap scrubs.
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleAxisPan(_:)))
+        pan.maximumNumberOfTouches = 1
+        addGestureRecognizer(pan)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleAxisTap(_:))))
         #endif
     }
 
@@ -65,6 +105,34 @@ public final class TimeAxisView: TimelinePlatformView {
         }
     }
 
+    #if canImport(UIKit)
+    @objc private func handleAxisPan(_ g: UIPanGestureRecognizer) {
+        let p = g.location(in: self)
+        switch g.state {
+        case .began:
+            regionDragStart = p
+            let t = viewport.time(forX: p.x, in: bounds)
+            pendingRegion = (t, t)
+            redraw()
+        case .changed:
+            guard let start = regionDragStart else { return }
+            pendingRegion = (viewport.time(forX: start.x, in: bounds), viewport.time(forX: p.x, in: bounds))
+            redraw()
+        case .ended, .cancelled, .failed:
+            guard let start = regionDragStart else { return }
+            regionDragStart = nil
+            pendingRegion = nil
+            finishRegionDrag(fromX: start.x, toX: p.x, cancelled: g.state != .ended)
+        default:
+            break
+        }
+    }
+
+    @objc private func handleAxisTap(_ g: UITapGestureRecognizer) {
+        onScrub?(viewport.time(forX: g.location(in: self).x, in: bounds))
+    }
+    #endif
+
     #if canImport(AppKit)
     public override func draw(_ dirtyRect: CGRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -73,7 +141,29 @@ public final class TimeAxisView: TimelinePlatformView {
 
     public override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        onScrub?(viewport.time(forX: p.x, in: bounds))
+        guard onRegionChange != nil else {
+            onScrub?(viewport.time(forX: p.x, in: bounds))
+            return
+        }
+        regionDragStart = p
+        let t = viewport.time(forX: p.x, in: bounds)
+        pendingRegion = (t, t)
+        redraw()
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard let start = regionDragStart else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        pendingRegion = (viewport.time(forX: start.x, in: bounds), viewport.time(forX: p.x, in: bounds))
+        redraw()
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard let start = regionDragStart else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        regionDragStart = nil
+        pendingRegion = nil
+        finishRegionDrag(fromX: start.x, toX: p.x)
     }
     #else
     public override func draw(_ rect: CGRect) {
@@ -83,6 +173,24 @@ public final class TimeAxisView: TimelinePlatformView {
     #endif
 
     /// Public so the snapshot test can draw an axis into its own bitmap.
+    /// A press that did not travel is a scrub; a real drag is a region. Internal so both the
+    /// mouse and the touch paths end the same way.
+    func finishRegionDrag(fromX: CGFloat, toX: CGFloat, cancelled: Bool = false) {
+        defer { redraw() }
+        guard !cancelled else { return }
+        if abs(toX - fromX) < 3 {
+            onScrub?(viewport.time(forX: fromX, in: bounds))
+            region = nil
+            onRegionChange?(nil)
+            return
+        }
+        let a = viewport.time(forX: fromX, in: bounds)
+        let b = viewport.time(forX: toX, in: bounds)
+        let r = (min(a, b), max(a, b))
+        region = r
+        onRegionChange?(r)
+    }
+
     public func drawAxis(in ctx: CGContext, flipped: Bool, rect: CGRect? = nil) {
         let r = rect ?? bounds
         var renderer = TimelineRenderer(style: style, flipped: flipped)
@@ -102,20 +210,22 @@ public final class TimeAxisView: TimelinePlatformView {
         ctx.addLine(to: CGPoint(x: r.maxX, y: r.minY + 0.5))
         ctx.strokePath()
 
-        let step = idtapTimeTickStep(span: viewport.timeSpan)
-        var t = (viewport.timeStart / step).rounded(.down) * step
-        while t <= viewport.timeEnd {
-            if t >= viewport.timeStart {
-                let x = (viewport.x(forTime: t, in: r)).rounded() + 0.5
-                ctx.beginPath()
-                ctx.move(to: CGPoint(x: x, y: r.minY))
-                ctx.addLine(to: CGPoint(x: x, y: r.minY + 5))
-                ctx.strokePath()
-                renderer.drawText(idtapFormatTime(t), in: ctx,
-                                  at: CGPoint(x: x, y: r.minY + 6 + style.axisFontSize),
-                                  size: style.axisFontSize, color: style.axisColor, anchor: .centerBaseline)
-            }
-            t += step
+        if let shown = pendingRegion ?? region {
+            renderer.drawRegion(in: ctx, rect: r, viewport: viewport,
+                                region: min(shown.0, shown.1)...max(shown.0, shown.1),
+                                alreadyFlipped: true)
+        }
+        for tick in idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset) {
+            let x = (viewport.x(forTime: tick.time, in: r)).rounded() + 0.5
+            ctx.setStrokeColor(style.axisColor)
+            ctx.setLineWidth(1)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x, y: r.minY))
+            ctx.addLine(to: CGPoint(x: x, y: r.minY + 5))
+            ctx.strokePath()
+            renderer.drawText(tick.label, in: ctx,
+                              at: CGPoint(x: x, y: r.minY + 6 + style.axisFontSize),
+                              size: style.axisFontSize, color: style.axisColor, anchor: .centerBaseline)
         }
         for label in labels where viewport.containsTime(label.time) {
             guard let text = label.text, !text.isEmpty else { continue }

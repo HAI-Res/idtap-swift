@@ -84,6 +84,27 @@ public final class TimelineView: TimelinePlatformView {
     public var onSelectionRect: (([String], Bool) -> Void)?
     private var selectionRectStart: CGPoint?
     private var selectionRect: CGRect?
+    /// The loop / speed region, in musical time. Set by the app, or by a drag when
+    /// `regionMode` is on (or a drag on the TimeAxisView, which reports through its own
+    /// `onRegionChange`).
+    public var region: (Double, Double)? {
+        didSet { if !idtapRegionsEqual(region, oldValue) { redraw() } }
+    }
+    /// When true a plain drag on the background draws a region instead of doing nothing;
+    /// shift-drag still rubber-bands the selection.
+    public var regionMode = false
+    /// A drag reports the new region on release; a click without a drag reports nil (cleared).
+    public var onRegionChange: (((Double, Double)?) -> Void)?
+    private var regionDragStart: CGPoint?
+    private var pendingRegion: (Double, Double)?
+    /// A short, motion-free plate the app fills from `onHover`. It sits in a fixed corner and
+    /// never follows the pointer.
+    public var tooltipText: String? {
+        didSet { if tooltipText != oldValue { redrawContentsPublic() } }
+    }
+    public enum TooltipCorner: Sendable { case topLeading, topTrailing, bottomLeading, bottomTrailing }
+    public var tooltipCorner: TooltipCorner = .topTrailing
+    public var tooltipMargin: CGFloat = 8
     #if canImport(UIKit)
     private var editMenuInteraction: UIEditMenuInteraction?
     fileprivate var pendingContextMenuItems: [ContextMenuItem] = []
@@ -345,20 +366,33 @@ public final class TimelineView: TimelinePlatformView {
     }
     #endif
 
-    private func drawContents(in ctx: CGContext) {
+    /// Paints everything the CoreGraphics pass owns into `ctx`. `flipped` is false for a plain
+    /// bitmap context (the snapshot and the tests), true for a view's context.
+    public func drawContents(in ctx: CGContext, flipped: Bool = true) {
         var r = renderer
         r.style = style
         r.options = options
-        r.flipped = true
+        r.flipped = flipped
         // The spectrogram is its own layer underneath; only fill when it is not showing, so the
         // transcription is drawn over the matrix rather than over an opaque rectangle.
         if !options.spectrogram || spectrogram == nil {
             r.fillBackground(in: ctx, rect: bounds)
         }
+        let shownRegion = pendingRegion ?? region
         r.draw(in: ctx, rect: bounds, viewport: viewport, cache: cache,
-               melograph: options.melograph ? melograph : nil, selection: selection)
+               melograph: options.melograph ? melograph : nil, selection: selection,
+               region: shownRegion.map { min($0.0, $0.1)...max($0.0, $0.1) })
+        // The handles, the rubber band and the tooltip are drawn in view coordinates, so in an
+        // unflipped context they need the same flip the renderer applies to itself.
+        ctx.saveGState()
+        if !flipped {
+            ctx.translateBy(x: 0, y: bounds.maxY + bounds.minY)
+            ctx.scaleBy(x: 1, y: -1)
+        }
         drawHandles(in: ctx)
         drawSelectionRect(in: ctx)
+        ctx.restoreGState()
+        drawTooltip(in: ctx, renderer: r)
     }
 
     private func drawHandles(in ctx: CGContext) {
@@ -383,6 +417,33 @@ public final class TimelineView: TimelinePlatformView {
             ctx.strokeEllipse(in: rect)
         }
         ctx.restoreGState()
+    }
+
+    private func drawTooltip(in ctx: CGContext, renderer r: TimelineRenderer) {
+        guard let text = tooltipText, !text.isEmpty else { return }
+        let size = r.tooltipSize(text)
+        let m = tooltipMargin
+        let origin: CGPoint
+        switch tooltipCorner {
+        case .topLeading: origin = CGPoint(x: bounds.minX + m, y: bounds.minY + m)
+        case .topTrailing: origin = CGPoint(x: bounds.maxX - m - size.width, y: bounds.minY + m)
+        case .bottomLeading: origin = CGPoint(x: bounds.minX + m, y: bounds.maxY - m - size.height)
+        case .bottomTrailing: origin = CGPoint(x: bounds.maxX - m - size.width, y: bounds.maxY - m - size.height)
+        }
+        r.drawTooltip(text, in: ctx, rect: CGRect(origin: origin, size: size))
+    }
+
+    /// Repaints the CoreGraphics content without touching the spectrogram or the playhead —
+    /// what a hover or a drag needs.
+    public func redrawContentsPublic() {
+        guard bounds.width > 1 else { return }
+        withoutImplicitAnimations {
+            #if canImport(AppKit)
+            setNeedsDisplay(bounds); displayIfNeeded()
+            #else
+            setNeedsDisplay()
+            #endif
+        }
     }
 
     private func drawSelectionRect(in ctx: CGContext) {
@@ -558,6 +619,57 @@ public final class TimelineView: TimelinePlatformView {
         (viewport.time(forX: point.x, in: bounds), viewport.logFreq(forY: point.y, in: bounds))
     }
 
+    // MARK: - Region dragging
+
+    /// Whether a plain press here would start a region drag (the tests drive the drag directly
+    /// and ask this first, exactly as the event handlers do).
+    func shouldStartRegionDragForTesting(at point: CGPoint) -> Bool {
+        shouldStartRegionDrag(at: point, shiftHeld: false) && trajectory(at: point) == nil
+    }
+
+    /// True when a press at `point` should start a region drag rather than a click.
+    private func shouldStartRegionDrag(at point: CGPoint, shiftHeld: Bool) -> Bool {
+        regionMode && !shiftHeld && onRegionChange != nil && handle(at: point) == nil
+    }
+
+    /// Region dragging is public so the app (and the tests) can drive it without synthesising
+    /// platform events — an iPad toolbar button that starts a region, say.
+    public func beginRegionDrag(at point: CGPoint) {
+        regionDragStart = point
+        let t = viewport.time(forX: point.x, in: bounds)
+        pendingRegion = (t, t)
+        redrawContentsPublic()
+    }
+
+    public func updateRegionDrag(to point: CGPoint) {
+        guard let start = regionDragStart else { return }
+        pendingRegion = (viewport.time(forX: start.x, in: bounds), viewport.time(forX: point.x, in: bounds))
+        redrawContentsPublic()
+    }
+
+    /// Ends a region drag. A press that never really moved clears the region instead of making
+    /// a zero-length one.
+    public func endRegionDrag(at point: CGPoint, cancelled: Bool = false) {
+        guard let start = regionDragStart else { return }
+        regionDragStart = nil
+        pendingRegion = nil
+        guard !cancelled else { redrawContentsPublic(); return }
+        if abs(point.x - start.x) < 3 {
+            region = nil
+            onRegionChange?(nil)
+        } else {
+            let a = viewport.time(forX: start.x, in: bounds)
+            let b = viewport.time(forX: point.x, in: bounds)
+            let r = (min(a, b), max(a, b))
+            region = r
+            onRegionChange?(r)
+        }
+        redraw()
+    }
+
+    /// Hit-test a point and fire the matching callback, as a click would.
+    public func performClick(at point: CGPoint) { handleClick(at: point) }
+
     private func handleClick(at point: CGPoint) {
         if let traj = trajectory(at: point) { onTrajectoryClick?(traj); return }
         if let marker = marker(at: point) { onMarkerClick?(marker); return }
@@ -628,11 +740,20 @@ public final class TimelineView: TimelinePlatformView {
             selectionRect = CGRect(origin: p, size: .zero)
             return
         }
+        if shouldStartRegionDrag(at: p, shiftHeld: event.modifierFlags.contains(.shift)),
+           trajectory(at: p) == nil {
+            beginRegionDrag(at: p)
+            return
+        }
         handleClick(at: p)
     }
 
     public override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if regionDragStart != nil {
+            updateRegionDrag(to: p)
+            return
+        }
         if let s0 = selectionRectStart {
             selectionRect = CGRect(x: min(s0.x, p.x), y: min(s0.y, p.y), width: abs(p.x - s0.x), height: abs(p.y - s0.y))
             withoutImplicitAnimations { setNeedsDisplay(bounds); displayIfNeeded() }
@@ -647,6 +768,10 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        if regionDragStart != nil {
+            endRegionDrag(at: convert(event.locationInWindow, from: nil))
+            return
+        }
         if selectionRectStart != nil {
             let r = selectionRect ?? .zero
             selectionRectStart = nil
@@ -735,6 +860,8 @@ public final class TimelineView: TimelinePlatformView {
                 dragStart = p
                 dragGhost = p
                 redrawContents()
+            } else if shouldStartRegionDrag(at: p, shiftHeld: false) {
+                beginRegionDrag(at: p)
             }
         case .changed:
             if draggingHandle != nil {
@@ -742,10 +869,20 @@ public final class TimelineView: TimelinePlatformView {
                 redrawContents()
                 return
             }
+            if regionDragStart != nil {
+                updateRegionDrag(to: p)
+                return
+            }
             let t = g.translation(in: self)
             accumulateScroll(dx: -(t.x - lastPanTranslation.x), dy: -(t.y - lastPanTranslation.y))
             lastPanTranslation = t
         case .ended, .cancelled, .failed:
+            if regionDragStart != nil {
+                endRegionDrag(at: p, cancelled: g.state != .ended)
+                resetGestureAccumulators()
+                lastPanTranslation = .zero
+                return
+            }
             if let h = draggingHandle {
                 let start = dragStart
                 draggingHandle = nil
