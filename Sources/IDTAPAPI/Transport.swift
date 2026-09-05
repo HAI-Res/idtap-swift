@@ -57,9 +57,13 @@ public final class Transport: @unchecked Sendable {
     }
 
     public func makeRequest(_ method: String, path: String, query: [URLQueryItem] = [],
-                            body: Data? = nil, extraHeaders: [String: String] = [:]) -> URLRequest {
+                            body: Data? = nil, extraHeaders: [String: String] = [:],
+                            timeout: TimeInterval? = nil) -> URLRequest {
         var req = URLRequest(url: url(path: path, query: query))
         req.httpMethod = method
+        // Some routes block on a Python job (spectrograms, melographs, audio ingest) and
+        // answer only when it finishes, so they need far more than the default minute.
+        if let timeout { req.timeoutInterval = timeout }
         req.httpShouldHandleCookies = false
         req.setValue("web", forHTTPHeaderField: "X-IDTAP-Client")
         if let token, !token.isEmpty { req.setValue("sid=\(token)", forHTTPHeaderField: "Cookie") }
@@ -122,8 +126,8 @@ public final class Transport: @unchecked Sendable {
         try await sendExpectingOK(makeRequest("GET", path: path, query: query))
     }
 
-    public func postJSON(_ path: String, body: Data) async throws -> Data {
-        try await sendExpectingOK(makeRequest("POST", path: path, body: body))
+    public func postJSON(_ path: String, body: Data, timeout: TimeInterval? = nil) async throws -> Data {
+        try await sendExpectingOK(makeRequest("POST", path: path, body: body, timeout: timeout))
     }
 
     /// DELETE with a JSON body. Unusual, but the server reads `req.body._id` on

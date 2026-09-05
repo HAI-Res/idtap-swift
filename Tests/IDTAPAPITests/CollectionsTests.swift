@@ -151,4 +151,132 @@ final class CollectionsTests: XCTestCase {
         XCTAssertEqual(array.count, 4)
         XCTAssertNotNil(array[0]["permissions"])
     }
+
+    // MARK: - create / update / delete
+
+    func testCreateStampsTheOwnerAndReturnsTheNewID() async throws {
+        let client = makeClient()
+        let id = try await client.createCollection(CollectionDraft(
+            title: "New set", purpose: "Research", description: "notes", color: "#112233"))
+        XCTAssertFalse(id.isEmpty)
+
+        let created = try XCTUnwrap(server.collectionDocs.first { $0["_id"] as? String == id })
+        XCTAssertEqual(created["title"] as? String, "New set")
+        XCTAssertEqual(created["userID"] as? String, me, "owner comes from the session")
+        XCTAssertEqual(created["userName"] as? String, "Jon Myers")
+        XCTAssertNotNil(created["dateCreated"])
+        // the member arrays exist and are empty, rather than being absent
+        XCTAssertEqual(created["transcriptions"] as? [String], [])
+        XCTAssertEqual(created["audioRecordings"] as? [String], [])
+        XCTAssertEqual(created["audioEvents"] as? [String], [])
+        // and a new collection is private unless asked otherwise
+        let perms = try XCTUnwrap(created["permissions"] as? [String: Any])
+        XCTAssertEqual(perms["publicView"] as? Bool, false)
+
+        let listed = try await client.collections()
+        XCTAssertTrue(listed.contains { $0.id == id && $0.canEdit })
+    }
+
+    func testCreateCanShareImmediately() async throws {
+        var perms = PermissionsUpdate.private
+        perms.grantEdit(to: other)
+        let id = try await makeClient().createCollection(
+            CollectionDraft(title: "Shared from the start", permissions: perms))
+        let created = try XCTUnwrap(server.collectionDocs.first { $0["_id"] as? String == id })
+        XCTAssertEqual((created["permissions"] as? [String: Any])?["edit"] as? [String], [other])
+    }
+
+    func testUpdateOnlySendsTheFieldsThatWereSet() async throws {
+        let client = makeClient()
+        _ = try await client.updateCollection(id: "c-mine", changes: CollectionDraft(title: "Renamed"))
+
+        XCTAssertEqual(server.collectionDocs[0]["title"] as? String, "Renamed")
+        // the server $sets the whole body, so an unset field must not appear or it would
+        // blank the stored value
+        XCTAssertEqual(server.collectionDocs[0]["purpose"] as? String, "Pedagogical")
+        XCTAssertEqual(server.collectionDocs[0]["description"] as? String, "For the seminar")
+        XCTAssertEqual(server.collectionDocs[0]["transcriptions"] as? [String], ["t-mine", "t-shared"])
+
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: server.requests(path: "/updateCollection")[0].body) as? [String: Any])
+        XCTAssertEqual(Set(body.keys), ["_id", "title"])
+        XCTAssertNil(body["userID"], "owner reassignment is not expressible here")
+    }
+
+    func testUpdateNeedsEditAndDeleteNeedsOwnership() async throws {
+        let client = makeClient()
+        // on the edit list: may update
+        _ = try await client.updateCollection(id: "c-shared", changes: CollectionDraft(title: "Renamed"))
+        XCTAssertEqual(server.collectionDocs[1]["title"] as? String, "Renamed")
+
+        // ...but not delete
+        do {
+            _ = try await client.deleteCollection(id: "c-shared")
+            XCTFail("expected 403 — delete is owner-only")
+        } catch let IDTAPAPIError.http(status, _) {
+            XCTAssertEqual(status, 403)
+        }
+        XCTAssertEqual(server.collectionDocs.count, 4)
+
+        // not even edit rights on someone else's private one
+        do {
+            _ = try await client.updateCollection(id: "c-private", changes: CollectionDraft(title: "nope"))
+            XCTFail("expected 403")
+        } catch let IDTAPAPIError.http(status, _) {
+            XCTAssertEqual(status, 403)
+        }
+    }
+
+    func testDeleteOurOwn() async throws {
+        let client = makeClient()
+        let result = try await client.deleteCollection(id: "c-mine")
+        XCTAssertEqual(result.deletedCount, 1)
+        XCTAssertFalse(server.collectionDocs.contains { $0["_id"] as? String == "c-mine" })
+        XCTAssertEqual(server.requests(path: "/deleteCollection").last?.method, "DELETE")
+    }
+
+    func testDeletingSomethingThatIsNotThereIs404() async throws {
+        do {
+            _ = try await makeClient().deleteCollection(id: "no-such-collection")
+            XCTFail("expected 404")
+        } catch let IDTAPAPIError.http(status, _) {
+            XCTAssertEqual(status, 404)
+        }
+    }
+
+    // MARK: - recording and audio-event membership
+
+    func testRecordingMembership() async throws {
+        let client = makeClient()
+        try await client.addRecording("r-2", toCollection: "c-mine")
+        XCTAssertEqual(server.collectionDocs[0]["audioRecordings"] as? [String], ["r-1", "r-2"])
+        try await client.removeRecording("r-1", fromCollection: "c-mine")
+        XCTAssertEqual(server.collectionDocs[0]["audioRecordings"] as? [String], ["r-2"])
+
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: server.requests(path: "/addRecordingToCollection")[0].body) as? [String: Any])
+        XCTAssertEqual(body["recordingID"] as? String, "r-2")
+        XCTAssertEqual(body["colID"] as? String, "c-mine")
+    }
+
+    func testAudioEventMembership() async throws {
+        let client = makeClient()
+        try await client.addAudioEvent("ae-1", toCollection: "c-mine")
+        XCTAssertEqual(server.collectionDocs[0]["audioEvents"] as? [String], ["ae-1"])
+        try await client.removeAudioEvent("ae-1", fromCollection: "c-mine")
+        XCTAssertEqual(server.collectionDocs[0]["audioEvents"] as? [String], [])
+    }
+
+    func testMembershipNeedsEditOnTheCollection() async throws {
+        let client = makeClient()
+        do {
+            try await client.addRecording("r-2", toCollection: "c-private")
+            XCTFail("expected 403")
+        } catch let IDTAPAPIError.http(status, _) {
+            XCTAssertEqual(status, 403)
+        }
+        // being on the collection's edit list is enough
+        try await client.addAudioEvent("ae-9", toCollection: "c-shared")
+        XCTAssertEqual(server.collectionDocs[1]["audioEvents"] as? [String], ["ae-9"])
+    }
 }
