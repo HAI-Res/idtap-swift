@@ -29,6 +29,21 @@ struct PlayerView: View {
                 Text(raga).foregroundStyle(.secondary)
             }
             Spacer()
+            if document.isEditable {
+                Picker("Mode", selection: $document.editMode) {
+                    ForEach(DocumentSession.EditMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 220)
+                if (document.piece?.tracks.count ?? 0) > 1 {
+                    Picker("Track", selection: $document.editingTrack) {
+                        ForEach(document.piece?.tracks ?? []) { Text($0.name).tag($0.id) }
+                    }
+                    .frame(width: 160)
+                }
+                if document.isDirty { Text("edited").foregroundStyle(.secondary) }
+                if let msg = document.lastEditMessage { Text(msg).foregroundStyle(.secondary).lineLimit(1) }
+            }
             Button("Mix") { showMix.toggle() }
                 .popover(isPresented: $showMix) { MixPanel(document: document).padding().frame(width: 360) }
             Button("Display") { showDisplay.toggle() }

@@ -111,3 +111,18 @@ public struct DragHandle: Equatable, Sendable {
         self.trajectoryID = trajectoryID; self.index = index; self.time = time; self.logFreq = logFreq
     }
 }
+
+
+/// One entry of a context menu the app supplies for a right-click on the timeline.
+public struct ContextMenuItem {
+    public var title: String
+    public var isEnabled: Bool
+    public var isSeparator: Bool
+    public var action: () -> Void
+    public init(_ title: String, isEnabled: Bool = true, action: @escaping () -> Void) {
+        self.title = title; self.isEnabled = isEnabled; self.isSeparator = false; self.action = action
+    }
+    public static var separator: ContextMenuItem {
+        var i = ContextMenuItem("-", action: {}); i.isSeparator = true; return i
+    }
+}

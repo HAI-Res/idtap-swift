@@ -79,6 +79,7 @@ public struct TimelineRepresentable {
     public var onHover: ((Double, Double, DisplayTrajectory?) -> Void)?
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
     public var onHandleClick: ((DragHandle) -> Void)?
+    public var onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])?
 
     public init(viewport: Binding<Viewport>,
                 configuration: TimelineConfiguration,
@@ -87,7 +88,8 @@ public struct TimelineRepresentable {
                 onBackgroundClick: ((Double, Double) -> Void)? = nil,
                 onHover: ((Double, Double, DisplayTrajectory?) -> Void)? = nil,
                 onHandleDragEnd: ((DragHandle, Double, Double) -> Void)? = nil,
-                onHandleClick: ((DragHandle) -> Void)? = nil) {
+                onHandleClick: ((DragHandle) -> Void)? = nil,
+                onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])? = nil) {
         self._viewport = viewport
         self.configuration = configuration
         self.onTrajectoryClick = onTrajectoryClick
@@ -96,6 +98,7 @@ public struct TimelineRepresentable {
         self.onHover = onHover
         self.onHandleDragEnd = onHandleDragEnd
         self.onHandleClick = onHandleClick
+        self.onContextMenu = onContextMenu
     }
 
     fileprivate func makeView() -> TimelineView {
@@ -112,6 +115,8 @@ public struct TimelineRepresentable {
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
+        view.onContextMenu = onContextMenu
+        view.onContextMenu = onContextMenu
         apply(to: view)
         return view
     }
@@ -137,6 +142,7 @@ public struct TimelineRepresentable {
         if view.selectedHandleIndex != c.selectedHandleIndex { view.selectedHandleIndex = c.selectedHandleIndex }
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
+        view.onContextMenu = onContextMenu
         if view.options != c.options { view.options = c.options }
         if view.colormap != c.colormap { view.colormap = c.colormap }
         if view.intensityPower != c.intensityPower { view.intensityPower = c.intensityPower }
@@ -159,6 +165,8 @@ extension TimelineRepresentable: NSViewRepresentable {
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
+        view.onContextMenu = onContextMenu
+        view.onContextMenu = onContextMenu
         apply(to: view)
     }
 }
@@ -173,6 +181,8 @@ extension TimelineRepresentable: UIViewRepresentable {
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
+        view.onContextMenu = onContextMenu
+        view.onContextMenu = onContextMenu
         apply(to: view)
     }
 }

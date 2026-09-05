@@ -65,9 +65,11 @@ struct TimelineHost: View {
                         #endif
                         document.selectTrajectory(traj.id, extend: shift)
                     },
-                    onBackgroundClick: { time, _ in document.seek(to: time) },
+                    onMarkerClick: { m in document.markerClick(m) },
+                    onBackgroundClick: { time, lf in document.backgroundClick(time: time, logFreq: lf) },
                     onHandleDragEnd: { h, t, lf in document.endHandleDrag(h, time: t, logFreq: lf) },
-                    onHandleClick: { h in document.clickHandle(h) })
+                    onHandleClick: { h in document.clickHandle(h) },
+                    onContextMenu: { t, m, time, lf in document.contextMenu(trajectory: t, marker: m, time: time, logFreq: lf) })
             }
             HStack(spacing: 0) {
                 Color.clear.frame(width: axisWidth, height: axisHeight)

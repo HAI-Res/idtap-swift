@@ -173,6 +173,17 @@ struct RootView: View {
                     doc.insertSilent(left: false)
                 }
                 let n4 = sounding()
+                let p0 = doc.piece?.model?.phraseGrid.first?.count ?? 0
+                let mid = (doc.piece?.duration ?? 2) / 2
+                doc.editMode = .phraseDivisions
+                doc.backgroundClick(time: mid, logFreq: 8)
+                let p1 = doc.piece?.model?.phraseGrid.first?.count ?? 0
+                if let m = doc.piece?.display.markers.filter({ $0.kind == .phraseDivision }).min(by: { abs($0.time - mid) < abs($1.time - mid) }) {
+                    doc.markerClick(m)
+                }
+                let p2 = doc.piece?.model?.phraseGrid.first?.count ?? 0
+                doc.editMode = .select
+                log("demo: phrases before=\(p0) afterInsert=\(p1) afterDelete=\(p2) msg=\(doc.lastEditMessage ?? "-")")
                 if let third = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
                     doc.selectTrajectory(third.id, extend: false)
                     if let h = doc.dragHandles.last {

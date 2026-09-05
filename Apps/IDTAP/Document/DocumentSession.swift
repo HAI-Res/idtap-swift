@@ -45,6 +45,11 @@ final class DocumentSession {
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
+    enum EditMode: String, CaseIterable { case select = "Select", phraseDivisions = "Phrase divisions" }
+    var editMode: EditMode = .select
+    /// Track that background clicks and insertions apply to.
+    var editingTrack = 0
+
     // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
     var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil } } }
     /// Index of the selected control point of the single selected trajectory (arrow keys nudge it).
@@ -237,6 +242,68 @@ final class DocumentSession {
     private func auditionPitch(track: Int, logFreq: Double) {
         let hz = pow(2, logFreq) * pow(2, transpositionCents / 1200)
         audition(track: track, frequency: hz)
+    }
+
+    /// Index of the phrase containing `time` on `track`.
+    func phraseIndex(at time: Double, track: Int) -> Int? {
+        guard let model = piece?.model, model.phraseGrid.indices.contains(track) else { return nil }
+        let phrases = model.phraseGrid[track]
+        return phrases.lastIndex { ($0.startTime ?? 0) <= time + 1e-9 }
+    }
+
+    func insertPhraseDivision(at time: Double) {
+        guard let pIdx = phraseIndex(at: time, track: editingTrack) else { return }
+        let track = editingTrack
+        applyEdit("Phrase division") { _ = try $0.insertPhraseDivision(track: track, phraseIdx: pIdx, at: time) }
+    }
+
+    /// Deletes the division that starts the phrase at `time` (merging it into the previous one).
+    func deletePhraseDivision(near time: Double) {
+        guard let model = piece?.model, model.phraseGrid.indices.contains(editingTrack) else { return }
+        let phrases = model.phraseGrid[editingTrack]
+        guard let pIdx = phrases.indices.min(by: { abs((phrases[$0].startTime ?? 0) - time) < abs((phrases[$1].startTime ?? 0) - time) }),
+              pIdx > 0, abs((phrases[pIdx].startTime ?? 0) - time) < 0.05 else { return }
+        let track = editingTrack
+        applyEdit("Delete phrase division") { try $0.deletePhraseDivision(track: track, phraseIdx: pIdx) }
+    }
+
+    func backgroundClick(time: Double, logFreq: Double) {
+        switch editMode {
+        case .select:
+            selection = []
+            seek(to: time)
+        case .phraseDivisions:
+            insertPhraseDivision(at: time)
+        }
+    }
+
+    func markerClick(_ marker: DisplayMarker) {
+        if marker.kind == .phraseDivision, editMode == .phraseDivisions {
+            deletePhraseDivision(near: marker.time)
+        } else {
+            seek(to: marker.time)
+        }
+    }
+
+    func contextMenu(trajectory: DisplayTrajectory?, marker: DisplayMarker?, time: Double, logFreq: Double) -> [ContextMenuItem] {
+        guard isEditable else { return [] }
+        var items: [ContextMenuItem] = []
+        if let traj = trajectory, !traj.isSilent {
+            let id = traj.id
+            items.append(ContextMenuItem("Select") { [weak self] in self?.selectTrajectory(id, extend: false) })
+            items.append(.separator)
+            items.append(ContextMenuItem("Insert Silence Left") { [weak self] in self?.selectTrajectory(id, extend: false); self?.insertSilent(left: true) })
+            items.append(ContextMenuItem("Insert Silence Right") { [weak self] in self?.selectTrajectory(id, extend: false); self?.insertSilent(left: false) })
+            items.append(ContextMenuItem("Insert Fixed Left") { [weak self] in self?.selectTrajectory(id, extend: false); self?.insertFixed(left: true) })
+            items.append(ContextMenuItem("Insert Fixed Right") { [weak self] in self?.selectTrajectory(id, extend: false); self?.insertFixed(left: false) })
+            items.append(.separator)
+            items.append(ContextMenuItem("Delete Trajectory") { [weak self] in self?.selectTrajectory(id, extend: false); self?.deleteSelection() })
+        } else if let m = marker, m.kind == .phraseDivision {
+            items.append(ContextMenuItem("Delete Phrase Division") { [weak self] in self?.deletePhraseDivision(near: m.time) })
+        } else {
+            items.append(ContextMenuItem(String(format: "Add Phrase Division at %.2f s", time)) { [weak self] in self?.insertPhraseDivision(at: time) })
+        }
+        return items
     }
 
     func selectTrajectory(_ id: String, extend: Bool) {

@@ -71,6 +71,9 @@ public final class TimelineView: TimelinePlatformView {
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
     /// A press-and-release on a handle without movement.
     public var onHandleClick: ((DragHandle) -> Void)?
+    /// Right-click: the app returns the items for what is under the pointer (trajectory, marker,
+    /// or nothing) at (time, logFreq). Empty means no menu.
+    public var onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])?
     /// Index of the handle drawn emphasised (the app's selected dot).
     public var selectedHandleIndex: Int? { didSet { redraw() } }
     private var draggingHandle: DragHandle?
@@ -585,6 +588,27 @@ public final class TimelineView: TimelinePlatformView {
         redraw()
     }
 
+    public override func rightMouseDown(with event: NSEvent) {
+        guard let onContextMenu else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let c = coordinates(at: p)
+        let items = onContextMenu(trajectory(at: p), marker(at: p), c.time, c.logFreq)
+        guard !items.isEmpty else { return }
+        let menu = NSMenu()
+        for item in items {
+            if item.isSeparator { menu.addItem(.separator()); continue }
+            let mi = NSMenuItem(title: item.title, action: #selector(ContextMenuTarget.fire(_:)), keyEquivalent: "")
+            mi.target = contextMenuTarget
+            mi.isEnabled = item.isEnabled
+            mi.representedObject = ContextMenuTarget.Box(item.action)
+            menu.addItem(mi)
+        }
+        menu.autoenablesItems = false
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    private let contextMenuTarget = ContextMenuTarget()
+
     public override func mouseMoved(with event: NSEvent) {
         guard let onHover else { return }
         let p = convert(event.locationInWindow, from: nil)
@@ -642,3 +666,11 @@ public final class TimelineView: TimelinePlatformView {
     }
     #endif
 }
+
+
+#if canImport(AppKit)
+final class ContextMenuTarget: NSObject {
+    final class Box { let action: () -> Void; init(_ a: @escaping () -> Void) { action = a } }
+    @objc func fire(_ sender: NSMenuItem) { (sender.representedObject as? Box)?.action() }
+}
+#endif
