@@ -126,6 +126,13 @@ public final class Transport: @unchecked Sendable {
         try await sendExpectingOK(makeRequest("POST", path: path, body: body))
     }
 
+    /// DELETE with a JSON body. Unusual, but the server reads `req.body._id` on
+    /// `/oneTranscription` and `req.body.uniqueId` on `/deleteDisplaySettings`, so the body
+    /// is not optional there.
+    public func deleteJSON(_ path: String, body: Data) async throws -> Data {
+        try await sendExpectingOK(makeRequest("DELETE", path: path, body: body))
+    }
+
     /// Content-Length via HEAD, for deciding whether a cached file is complete.
     public func contentLength(path: String) async throws -> Int64? {
         let (_, http) = try await send(makeRequest("HEAD", path: path))

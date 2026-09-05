@@ -49,12 +49,19 @@ public struct SessionUser: Codable, Sendable, Equatable {
     public var name: String?
     /// Google subject id. Present on the exchange response and on the user document.
     public var sub: String?
+    /// Only on the `/session/me` document. The library routes that stamp a display name onto
+    /// a transcription (`cloneTranscription`, `updateTranscriptionOwner`) want all three
+    /// name fields, because that is what the list projection reads back.
+    public var givenName: String?
+    public var familyName: String?
 
-    public init(uid: String, email: String?, name: String?, sub: String? = nil) {
+    public init(uid: String, email: String?, name: String?, sub: String? = nil,
+                givenName: String? = nil, familyName: String? = nil) {
         self.uid = uid; self.email = email; self.name = name; self.sub = sub
+        self.givenName = givenName; self.familyName = familyName
     }
 
-    enum CodingKeys: String, CodingKey { case uid, _id, email, name, sub }
+    enum CodingKeys: String, CodingKey { case uid, _id, email, name, sub, given_name, family_name }
 
     /// Two shapes carry the same user: `/session/desktop/exchange` returns
     /// `{ sub, uid, email, name }`, `/session/me` returns the Mongo document with `_id`.
@@ -70,6 +77,8 @@ public struct SessionUser: Codable, Sendable, Equatable {
         email = try? c.decodeIfPresent(String.self, forKey: .email)
         name = try? c.decodeIfPresent(String.self, forKey: .name)
         sub = try? c.decodeIfPresent(String.self, forKey: .sub)
+        givenName = try? c.decodeIfPresent(String.self, forKey: .given_name)
+        familyName = try? c.decodeIfPresent(String.self, forKey: .family_name)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -78,6 +87,8 @@ public struct SessionUser: Codable, Sendable, Equatable {
         try c.encodeIfPresent(email, forKey: .email)
         try c.encodeIfPresent(name, forKey: .name)
         try c.encodeIfPresent(sub, forKey: .sub)
+        try c.encodeIfPresent(givenName, forKey: .given_name)
+        try c.encodeIfPresent(familyName, forKey: .family_name)
     }
 }
 
