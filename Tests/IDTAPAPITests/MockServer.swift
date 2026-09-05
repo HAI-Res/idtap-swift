@@ -51,6 +51,9 @@ final class MockServer: @unchecked Sendable {
     var oneTranscriptionJSON = #"{"_id":"abc","title":"one"}"#
     var raagRuleJSON = #"{"rules":{},"updatedDate":"2024-01-01T00:00:00.000Z"}"#
     var audioRecordingJSON = #"{"_id":"rec","duration":1234.5,"title":"a recording"}"#
+    var recordingMetadataJSON = "[]"
+    /// Keyed by the audioID the route is asked for.
+    var transcriptionsOfAudioFile: [String: String] = [:]
     /// server path → bytes, for the static media routes.
     var staticFiles: [String: Data] = [:]
     /// Paths that should drop the connection mid-body exactly once, to exercise resume.
@@ -178,6 +181,15 @@ final class MockServer: @unchecked Sendable {
             guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
                   obj["_id"] != nil else { respond(json(400, "{}")); return }
             respond(json(200, oneTranscriptionJSON))
+
+        case ("GET", "/getAllAudioRecordingMetadata"):
+            // Unfiltered on the real server: it projects the whole collection.
+            respond(json(200, recordingMetadataJSON))
+
+        case ("GET", "/getAllTranscriptionsOfAudioFile"):
+            // Plain string, not a JSON literal — this route reads req.query directly.
+            guard let audioID = head.query["audioID"] else { respond(json(400, "{}")); return }
+            respond(json(200, transcriptionsOfAudioFile[audioID] ?? "[]"))
 
         case ("GET", "/getRaagRule"):
             respond(json(200, raagRuleJSON))
