@@ -62,11 +62,19 @@ final class AppModel {
         document = nil
     }
 
+    var libraryFromCache = false
+
     func refreshLibrary() async {
         isLoadingLibrary = true
         defer { isLoadingLibrary = false }
         do {
-            library = try await client.transcriptions()
+            if let real = (client as? DemoAwareClient)?.inner as? IDTAPClient {
+                // Falls back to the on-device copy only on transport failure (offline iPad).
+                library = try await real.transcriptionsAllowingCache()
+                libraryFromCache = real.cachedTranscriptions().map { $0 == library } ?? false
+            } else {
+                library = try await client.transcriptions()
+            }
         } catch {
             lastError = "Could not load transcriptions: \(error)"
         }

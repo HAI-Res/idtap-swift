@@ -38,6 +38,7 @@ struct LibraryView: View {
                         .textFieldStyle(.roundedBorder)
                     Button("Refresh") { Task { await model.refreshLibrary() } }
                         .disabled(model.isLoadingLibrary)
+                    if model.libraryFromCache { Text("offline copy").foregroundStyle(.secondary) }
                 }
                 .padding(12)
                 libraryTable
