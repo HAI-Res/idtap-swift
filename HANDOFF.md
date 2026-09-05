@@ -18,6 +18,11 @@ Updated: 2026-09-05 03:10 (integrator session `idtap-platform-56`)
   piece, starts the device, and musical time advances 6.005 s in 6 s. `--render path.wav`
   writes an offline render of the demo score (24 s, peak 0.91) to
   `~/Documents/2026/idtap_project/idtap-swift-demo.wav`.
+- **Time-stretch**: Signalsmith Stretch (MIT) vendored under `Sources/IDTAPDSP/src/stretch`
+  (licenses in `Sources/IDTAPDSP/licenses`); engaged only when speed ≠ 1 or transposition ≠ 0,
+  primed with `outputSeek` on every seek/loop wrap so output aligns to musical time. Five
+  StretchTests pin pitch at 0.5×/2× and a 700-cent shift. Verified on the device: 4 s at 0.5×
+  advances musical time 2.03 s with the 205 s WAV streaming.
 - **Spike results**: AVAudioFile opens Ogg Opus natively (no libopus); RT render allocates
   zero times (audio test); Metal R8 tiling verified against a CPU reference (canvas test).
 

@@ -97,7 +97,7 @@ struct RootView: View {
             if args.contains("--play") { doc.togglePlay() }
             if let i = args.firstIndex(of: "--exit-after"), i + 1 < args.count, let secs = Double(args[i + 1]) {
                 try? await Task.sleep(for: .seconds(secs))
-                FileHandle.standardError.write(Data("demo: t=\(doc.playheadTime) playing=\(doc.isPlaying) viewport=\(doc.viewport.timeStart)-\(doc.viewport.timeEnd)\n".utf8))
+                FileHandle.standardError.write(Data("demo: t=\(doc.engineTime) playhead=\(doc.playheadTime) playing=\(doc.isPlaying) viewport=\(doc.viewport.timeStart)-\(doc.viewport.timeEnd)\n".utf8))
                 exit(doc.isReady ? 0 : 3)
             }
         }

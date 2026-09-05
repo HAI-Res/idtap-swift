@@ -32,6 +32,7 @@
 #include "dsp_util.h"
 #include "ring.h"
 #include "score.h"
+#include "stretch/signalsmith-stretch.h"
 #include "vowels.h"
 #include "voices/chikari.h"
 #include "voices/klatt.h"
@@ -155,6 +156,17 @@ struct idtap_engine {
     std::atomic<int64_t> recordingLength{0};
     std::vector<float> recScratchL, recScratchR;
 
+    // Time-stretch / pitch-shift for the recording (Signalsmith Stretch, MIT). Engaged only when
+    // speed != 1 or transposition != 0; otherwise the recording is copied straight through so the
+    // common case costs nothing and stays sample-exact. Seeded so renders are deterministic.
+    signalsmith::stretch::SignalsmithStretch<float> stretch{12345L};
+    bool stretchActive = false;
+    double stretchInputPos = 0;      // musical frame of the next input sample to feed
+    double stretchInputAcc = 0;      // fractional input frames carried between sub-blocks
+    double stretchRatioApplied = 1.0;
+    std::vector<float> stretchInL, stretchInR, stretchOutL, stretchOutR;
+    void readRecordingInto(int64_t first, float* l, float* r, int32_t n);
+
     // Sub-block scratch.
     std::vector<float> subL, subR;
 
@@ -209,6 +221,7 @@ float edgeEnvelope(const Segment& seg, double t) {
 // Transport helpers
 
 void idtap_engine::resetVoices() {
+    stretchActive = false;
     if (program) for (auto& tv : program->tracks) resetTrackVoices(tv, sampleRate);
     metronome.reset();
     auditionKs.reset();
@@ -332,30 +345,81 @@ void idtap_engine::reclaim() {
 // ---------------------------------------------------------------------------------------------
 // Recording
 
+void idtap_engine::readRecordingInto(int64_t first, float* l, float* r, int32_t n) {
+    std::memset(l, 0, sizeof(float) * static_cast<size_t>(n));
+    std::memset(r, 0, sizeof(float) * static_cast<size_t>(n));
+    if (first < 0) {
+        const int64_t skip = -first;
+        if (skip >= n) return;
+        recording.read(0, l + skip, r + skip, static_cast<int32_t>(n - skip));
+        return;
+    }
+    recording.read(first, l, r, n);
+}
+
 void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
                                    double startFrames, double sp) {
     if (!recording.allocated() || frames <= 0) return;
     const int64_t total = recordingLength.load(std::memory_order_relaxed);
-    const int64_t first = static_cast<int64_t>(std::floor(startFrames));
-    const double lastPos = startFrames + static_cast<double>(frames - 1) * sp;
-    int64_t need = static_cast<int64_t>(std::floor(lastPos)) + 2 - first;
-    if (need < 1) need = 1;
-    if (need > static_cast<int64_t>(recScratchL.size())) need = static_cast<int64_t>(recScratchL.size());
-    if (total > 0 && first >= total) return;
-
-    std::memset(recScratchL.data(), 0, sizeof(float) * static_cast<size_t>(need));
-    std::memset(recScratchR.data(), 0, sizeof(float) * static_cast<size_t>(need));
-    recording.read(first, recScratchL.data(), recScratchR.data(), static_cast<int32_t>(need));
-
+    if (total <= 0) { stretchActive = false; return; }
     const float g = recordingGain.load(std::memory_order_relaxed);
+    const double ratio = transposeRatio.load(std::memory_order_relaxed);
+    const bool useStretch = std::fabs(sp - 1.0) > 1e-9 || std::fabs(ratio - 1.0) > 1e-9;
+
+    if (!useStretch) {
+        stretchActive = false;
+        const int64_t first = static_cast<int64_t>(std::floor(startFrames));
+        if (first >= total) return;
+        int64_t need = frames + 2;
+        if (need > static_cast<int64_t>(recScratchL.size())) need = static_cast<int64_t>(recScratchL.size());
+        readRecordingInto(first, recScratchL.data(), recScratchR.data(), static_cast<int32_t>(need));
+        for (int32_t i = 0; i < frames; ++i) {
+            const double pos = startFrames + static_cast<double>(i) - static_cast<double>(first);
+            const int64_t idx = static_cast<int64_t>(pos);
+            if (idx < 0 || idx + 1 >= need) continue;
+            const float f = static_cast<float>(pos - static_cast<double>(idx));
+            const size_t j = static_cast<size_t>(idx);
+            outL[i] += (recScratchL[j] * (1.0f - f) + recScratchL[j + 1] * f) * g;
+            outR[i] += (recScratchR[j] * (1.0f - f) + recScratchR[j + 1] * f) * g;
+        }
+        return;
+    }
+
+    // ---- stretched path ----
+    if (frames > kMaxSubBlockFrames) frames = kMaxSubBlockFrames;
+    if (std::fabs(ratio - stretchRatioApplied) > 1e-12) {
+        stretch.setTransposeFactor(static_cast<float>(ratio));
+        stretchRatioApplied = ratio;
+    }
+    float* ins[2] = { stretchInL.data(), stretchInR.data() };
+    float* outs[2] = { stretchOutL.data(), stretchOutR.data() };
+
+    if (!stretchActive) {
+        // Prime so that the first sample process() returns lines up with startFrames: feed the
+        // stretcher inputLatency + speed × outputLatency frames starting at the current position.
+        int primeLen = stretch.outputSeekLength(static_cast<float>(sp));
+        if (primeLen < 1) primeLen = 1;
+        if (primeLen > static_cast<int>(stretchInL.size())) primeLen = static_cast<int>(stretchInL.size());
+        const int64_t first = static_cast<int64_t>(std::floor(startFrames));
+        readRecordingInto(first, ins[0], ins[1], primeLen);
+        stretch.outputSeek(ins, primeLen);
+        stretchInputPos = static_cast<double>(first) + primeLen;
+        stretchInputAcc = 0;
+        stretchActive = true;
+    }
+
+    stretchInputAcc += static_cast<double>(frames) * sp;
+    int nIn = static_cast<int>(std::floor(stretchInputAcc));
+    stretchInputAcc -= nIn;
+    if (nIn > static_cast<int>(stretchInL.size())) nIn = static_cast<int>(stretchInL.size());
+    if (nIn > 0) {
+        readRecordingInto(static_cast<int64_t>(std::llround(stretchInputPos)), ins[0], ins[1], nIn);
+        stretchInputPos += nIn;
+    }
+    stretch.process(ins, nIn, outs, frames);
     for (int32_t i = 0; i < frames; ++i) {
-        const double pos = startFrames + static_cast<double>(i) * sp - static_cast<double>(first);
-        const int64_t idx = static_cast<int64_t>(pos);
-        if (idx < 0 || idx + 1 >= need) continue;
-        const float f = static_cast<float>(pos - static_cast<double>(idx));
-        const size_t j = static_cast<size_t>(idx);
-        outL[i] += (recScratchL[j] * (1.0f - f) + recScratchL[j + 1] * f) * g;
-        outR[i] += (recScratchR[j] * (1.0f - f) + recScratchR[j + 1] * f) * g;
+        outL[i] += outs[0][i] * g;
+        outR[i] += outs[1][i] * g;
     }
 }
 
@@ -675,6 +739,14 @@ idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames) 
     e->recScratchR.assign(scratch, 0.0f);
     e->subL.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
     e->subR.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
+    // Stretcher: the "cheaper" preset (100 ms block, 40 ms interval) with split computation so
+    // the FFT work is spread across sub-blocks instead of landing in one. Priming a seek needs
+    // inputLatency + 2 × outputLatency frames of input at the fastest speed; 32768 covers it.
+    e->stretch.presetCheaper(2, static_cast<float>(sample_rate), true);
+    e->stretchInL.assign(32768, 0.0f);
+    e->stretchInR.assign(32768, 0.0f);
+    e->stretchOutL.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
+    e->stretchOutR.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
     return e;
 }
 
