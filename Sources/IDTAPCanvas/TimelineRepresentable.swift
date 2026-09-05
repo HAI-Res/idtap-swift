@@ -1,0 +1,229 @@
+// SwiftUI wrappers. SwiftUI is chrome only (PLAN.md non-negotiable 2): it hands the view its
+// data and gets viewport changes and clicks back, and never animates anything inside it.
+//
+// The viewport is a two-way binding: the view changes it on scroll/zoom/follow, the app changes
+// it from a transport or a search result. `updateNSView` only pushes values that differ, so a
+// SwiftUI re-render costs nothing when nothing changed.
+
+#if canImport(SwiftUI)
+import SwiftUI
+
+/// A cheap stand-in for identity on the big value types: duration, counts and the endpoints.
+/// Two different pieces colliding here would have to agree on all of them.
+func idtapFingerprint(_ piece: DisplayPiece?) -> String? {
+    guard let piece else { return nil }
+    return "\(piece.duration)|\(piece.trajectories.count)|\(piece.markers.count)|" +
+           "\(piece.sargamLines.count)|\(piece.trajectories.first?.id ?? "")|\(piece.trajectories.last?.id ?? "")"
+}
+
+func idtapFingerprint(_ melograph: MelographData?) -> String? {
+    guard let melograph else { return nil }
+    let first = melograph.chunks.first?.first
+    let last = melograph.chunks.last?.last
+    return "\(melograph.chunks.count)|\(first?.t ?? -1)|\(first?.lf ?? -1)|\(last?.t ?? -1)|\(last?.lf ?? -1)"
+}
+
+public struct TimelineConfiguration {
+    public var displayPiece: DisplayPiece?
+    public var spectrogram: SpectrogramData?
+    public var melograph: MelographData?
+    public var playheadTime: Double
+    public var playheadStyle: PlayheadStyle
+    public var colormap: Colormap
+    public var intensityPower: Double
+    public var style: CanvasStyle
+    public var options: DisplayOptions
+    public var selection: Set<String>
+    public var limits: ViewportLimits?
+    public var followsPlayhead: Bool
+
+    public init(displayPiece: DisplayPiece? = nil,
+                spectrogram: SpectrogramData? = nil,
+                melograph: MelographData? = nil,
+                playheadTime: Double = 0,
+                playheadStyle: PlayheadStyle = .block,
+                colormap: Colormap = .viridis,
+                intensityPower: Double = 1,
+                style: CanvasStyle = CanvasStyle(),
+                options: DisplayOptions = DisplayOptions(),
+                selection: Set<String> = [],
+                limits: ViewportLimits? = nil,
+                followsPlayhead: Bool = false) {
+        self.displayPiece = displayPiece
+        self.spectrogram = spectrogram
+        self.melograph = melograph
+        self.playheadTime = playheadTime
+        self.playheadStyle = playheadStyle
+        self.colormap = colormap
+        self.intensityPower = intensityPower
+        self.style = style
+        self.options = options
+        self.selection = selection
+        self.limits = limits
+        self.followsPlayhead = followsPlayhead
+    }
+}
+
+public struct TimelineRepresentable {
+    @Binding public var viewport: Viewport
+    public var configuration: TimelineConfiguration
+    public var onTrajectoryClick: ((DisplayTrajectory) -> Void)?
+    public var onMarkerClick: ((DisplayMarker) -> Void)?
+    public var onBackgroundClick: ((Double, Double) -> Void)?
+    public var onHover: ((Double, Double, DisplayTrajectory?) -> Void)?
+
+    public init(viewport: Binding<Viewport>,
+                configuration: TimelineConfiguration,
+                onTrajectoryClick: ((DisplayTrajectory) -> Void)? = nil,
+                onMarkerClick: ((DisplayMarker) -> Void)? = nil,
+                onBackgroundClick: ((Double, Double) -> Void)? = nil,
+                onHover: ((Double, Double, DisplayTrajectory?) -> Void)? = nil) {
+        self._viewport = viewport
+        self.configuration = configuration
+        self.onTrajectoryClick = onTrajectoryClick
+        self.onMarkerClick = onMarkerClick
+        self.onBackgroundClick = onBackgroundClick
+        self.onHover = onHover
+    }
+
+    fileprivate func makeView() -> TimelineView {
+        let view = TimelineView(frame: CGRect(x: 0, y: 0, width: 800, height: 400))
+        view.viewport = viewport
+        view.onViewportChange = { v in
+            // The view is the source of truth while the user is driving it; write back without
+            // animating the change through SwiftUI.
+            if v != viewport { viewport = v }
+        }
+        view.onTrajectoryClick = onTrajectoryClick
+        view.onMarkerClick = onMarkerClick
+        view.onBackgroundClick = onBackgroundClick
+        view.onHover = onHover
+        apply(to: view)
+        return view
+    }
+
+    fileprivate func apply(to view: TimelineView) {
+        let c = configuration
+        if let limits = c.limits, limits != view.limits { view.limits = limits }
+        // Cheap identity, not Equatable: comparing two 3000-trajectory pieces point by point
+        // on every SwiftUI update would cost more than a frame.
+        if idtapFingerprint(view.displayPiece) != idtapFingerprint(c.displayPiece) {
+            view.displayPiece = c.displayPiece
+        }
+        if view.spectrogram?.cols != c.spectrogram?.cols
+            || view.spectrogram?.rows != c.spectrogram?.rows
+            || (view.spectrogram == nil) != (c.spectrogram == nil) {
+            view.spectrogram = c.spectrogram
+        }
+        if idtapFingerprint(view.melograph) != idtapFingerprint(c.melograph) {
+            view.melograph = c.melograph
+        }
+        if view.selection != c.selection { view.selection = c.selection }
+        if view.options != c.options { view.options = c.options }
+        if view.colormap != c.colormap { view.colormap = c.colormap }
+        if view.intensityPower != c.intensityPower { view.intensityPower = c.intensityPower }
+        if view.followsPlayhead != c.followsPlayhead { view.followsPlayhead = c.followsPlayhead }
+        view.style = c.style
+        if view.viewport != viewport { view.viewport = viewport }
+        if view.playheadStyle != c.playheadStyle { view.playheadStyle = c.playheadStyle }
+        if view.playheadTime != c.playheadTime { view.playheadTime = c.playheadTime }
+    }
+}
+
+#if canImport(AppKit)
+extension TimelineRepresentable: NSViewRepresentable {
+    public func makeNSView(context: Context) -> TimelineView { makeView() }
+    public func updateNSView(_ view: TimelineView, context: Context) {
+        view.onViewportChange = { v in if v != viewport { viewport = v } }
+        view.onTrajectoryClick = onTrajectoryClick
+        view.onMarkerClick = onMarkerClick
+        view.onBackgroundClick = onBackgroundClick
+        view.onHover = onHover
+        apply(to: view)
+    }
+}
+#elseif canImport(UIKit)
+extension TimelineRepresentable: UIViewRepresentable {
+    public func makeUIView(context: Context) -> TimelineView { makeView() }
+    public func updateUIView(_ view: TimelineView, context: Context) {
+        view.onViewportChange = { v in if v != viewport { viewport = v } }
+        view.onTrajectoryClick = onTrajectoryClick
+        view.onMarkerClick = onMarkerClick
+        view.onBackgroundClick = onBackgroundClick
+        view.onHover = onHover
+        apply(to: view)
+    }
+}
+#endif
+
+/// The time axis as a SwiftUI view; place it directly under a `TimelineRepresentable` with the
+/// same viewport binding.
+public struct TimeAxisRepresentable {
+    public var viewport: Viewport
+    public var style: CanvasStyle
+    public var labels: [DisplayMarker]
+    public var onScrub: ((Double) -> Void)?
+
+    public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(),
+                labels: [DisplayMarker] = [], onScrub: ((Double) -> Void)? = nil) {
+        self.viewport = viewport
+        self.style = style
+        self.labels = labels
+        self.onScrub = onScrub
+    }
+
+    fileprivate func configure(_ v: TimeAxisView) {
+        v.style = style
+        v.labels = labels
+        v.onScrub = onScrub
+        v.viewport = viewport
+    }
+}
+
+/// The pitch axis as a SwiftUI view; place it to the left of the timeline.
+public struct PitchAxisRepresentable {
+    public var viewport: Viewport
+    public var style: CanvasStyle
+    public var sargamLines: [SargamLine]
+
+    public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(), sargamLines: [SargamLine] = []) {
+        self.viewport = viewport
+        self.style = style
+        self.sargamLines = sargamLines
+    }
+
+    fileprivate func configure(_ v: PitchAxisView) {
+        v.style = style
+        v.sargamLines = sargamLines
+        v.viewport = viewport
+    }
+}
+
+#if canImport(AppKit)
+extension TimeAxisRepresentable: NSViewRepresentable {
+    public func makeNSView(context: Context) -> TimeAxisView {
+        let v = TimeAxisView(frame: CGRect(x: 0, y: 0, width: 800, height: 24)); configure(v); return v
+    }
+    public func updateNSView(_ v: TimeAxisView, context: Context) { configure(v) }
+}
+extension PitchAxisRepresentable: NSViewRepresentable {
+    public func makeNSView(context: Context) -> PitchAxisView {
+        let v = PitchAxisView(frame: CGRect(x: 0, y: 0, width: 48, height: 400)); configure(v); return v
+    }
+    public func updateNSView(_ v: PitchAxisView, context: Context) { configure(v) }
+}
+#elseif canImport(UIKit)
+extension TimeAxisRepresentable: UIViewRepresentable {
+    public func makeUIView(context: Context) -> TimeAxisView {
+        let v = TimeAxisView(frame: CGRect(x: 0, y: 0, width: 800, height: 24)); configure(v); return v
+    }
+    public func updateUIView(_ v: TimeAxisView, context: Context) { configure(v) }
+}
+extension PitchAxisRepresentable: UIViewRepresentable {
+    public func makeUIView(context: Context) -> PitchAxisView {
+        let v = PitchAxisView(frame: CGRect(x: 0, y: 0, width: 48, height: 400)); configure(v); return v
+    }
+    public func updateUIView(_ v: PitchAxisView, context: Context) { configure(v) }
+}
+#endif
+#endif
