@@ -64,9 +64,49 @@ final class SnapshotTests: XCTestCase {
                        shouldInterpolate: false, intent: .defaultIntent)
     }
 
+    /// One of every marker kind laid along the visible window, so the PNG shows the glyphs and
+    /// the label placements next to real curves — including Devanagari and IPA, which are the
+    /// ones most likely to come out as empty boxes if the font fallback ever breaks.
+    private func markerShowcase(piece: DisplayPiece, from: Double, to: Double) -> [DisplayMarker] {
+        let sargam = ["S", "R", "G", "m", "P", "D", "N"]
+        let phonemes = ["आ", "ऋ", "ɑː", "eː", "a", "i"]
+        let bols = ["dha", "ge", "na", "tin"]
+        var out: [DisplayMarker] = []
+        let visible = piece.trajectories.filter { ($0.points.first?.t ?? 0) >= from && ($0.points.first?.t ?? 0) <= to }
+        for (i, traj) in visible.enumerated() {
+            guard let first = traj.points.first, let last = traj.points.last else { continue }
+            let mid = traj.points[traj.points.count / 2]
+            switch i % 6 {
+            case 0:
+                out.append(DisplayMarker(kind: .sargamLabel, time: mid.t, logFreq: mid.lf,
+                                         text: sargam[i % sargam.count], layer: traj.track,
+                                         position: i % 6))
+                out.append(DisplayMarker(kind: .pluck, time: first.t, logFreq: first.lf, layer: traj.track))
+            case 1:
+                out.append(DisplayMarker(kind: .vowel, time: mid.t, logFreq: mid.lf,
+                                         text: phonemes[i % phonemes.count], layer: traj.track))
+            case 2:
+                out.append(DisplayMarker(kind: .bol, time: mid.t, logFreq: mid.lf,
+                                         text: bols[i % bols.count], layer: traj.track))
+                out.append(DisplayMarker(kind: .dampen, time: last.t, logFreq: last.lf, layer: traj.track))
+            case 3:
+                out.append(DisplayMarker(kind: .hammerOn, time: mid.t, logFreq: mid.lf, layer: traj.track))
+            case 4:
+                out.append(DisplayMarker(kind: .hammerOff, time: mid.t, logFreq: mid.lf, layer: traj.track))
+            default:
+                out.append(DisplayMarker(kind: .chikari, time: first.t, logFreq: first.lf - 0.6,
+                                         layer: traj.track))
+                out.append(DisplayMarker(kind: .consonant, time: last.t, logFreq: last.lf,
+                                         text: "k", layer: traj.track))
+            }
+        }
+        return out
+    }
+
     func testWritesASyntheticScenePNG() throws {
         let duration = 240.0
-        let piece = makeSyntheticPiece(count: 260, pointsPer: 120, duration: duration, tracks: 2)
+        var piece = makeSyntheticPiece(count: 260, pointsPer: 120, duration: duration, tracks: 2)
+        piece.markers.append(contentsOf: markerShowcase(piece: piece, from: 31, to: 74))
         let cache = DisplayCache(piece: piece)
         let spectrogram = makeSpectrogramScene(duration: duration)
         let viewport = Viewport(timeStart: 30, timeEnd: 75,

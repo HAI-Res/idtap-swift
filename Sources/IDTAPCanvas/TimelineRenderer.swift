@@ -230,66 +230,110 @@ public struct TimelineRenderer {
             case .meterPulse:
                 guard options.meter else { continue }
                 drawMeterPulse(in: ctx, rect: rect, viewport: viewport, marker: m)
-            case .sargamLabel, .vowel, .consonant, .bol:
-                let isPhoneme = (m.kind == .vowel || m.kind == .consonant || m.kind == .bol)
-                if isPhoneme && !options.phonemes { continue }
-                if m.kind == .sargamLabel && !options.sargamLabels { continue }
-                guard let text = m.text, !text.isEmpty else { continue }
-                let y = m.logFreq.map { viewport.y(forLogFreq: $0, in: rect) } ?? (rect.maxY - 6)
-                drawText(text, in: ctx, at: CGPoint(x: viewport.x(forTime: m.time, in: rect), y: y - 6),
-                         size: style.labelFontSize, color: style.labelColor, anchor: .centerBaseline)
+            case .sargamLabel:
+                guard options.sargamLabels, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
+                // renderSargam's six placements around the note, in SVG offsets (y downward):
+                // 0 below, 1 above, 2 above-left, 3 below-left, 4 above-right, 5 below-right.
+                let offsets: [CGPoint] = [CGPoint(x: 0, y: 15), CGPoint(x: 0, y: -15),
+                                          CGPoint(x: -5, y: -15), CGPoint(x: -5, y: 15),
+                                          CGPoint(x: 5, y: -15), CGPoint(x: 5, y: 15)]
+                let offset = offsets[min(max(m.position ?? 0, 0), offsets.count - 1)]
+                let p = viewport.point(time: m.time, logFreq: lf, in: rect)
+                drawText(text, in: ctx, at: CGPoint(x: p.x + offset.x, y: p.y + offset.y),
+                         size: style.sargamLabelFontSize, color: style.labelColor, anchor: .centerMiddle)
+            case .bol:
+                // renderBol: 14 pt, centred, 15 pt above the curve.
+                guard options.phonemes, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
+                let p = viewport.point(time: m.time, logFreq: lf, in: rect)
+                drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y - 15),
+                         size: style.sargamLabelFontSize, color: style.labelColor, anchor: .centerMiddle)
+            case .vowel, .consonant:
+                // renderVowel / renderEndingConsonant: 15 pt, centred, 14 pt above the curve.
+                // Devanagari and IPA arrive as plain text; CoreText substitutes the fonts.
+                guard options.phonemes, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
+                let p = viewport.point(time: m.time, logFreq: lf, in: rect)
+                drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y - 14),
+                         size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
+                         strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
             default:
                 drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m)
             }
         }
     }
 
-    /// Pluck / dampen / hammer / slide / krintin / chikari, drawn at the trajectory's pitch.
+    /// Pluck / dampen / hammer / krintin / chikari, drawn at the trajectory's pitch, following
+    /// TranscriptionLayer.vue's glyphs so the two implementations read the same.
     private func drawGlyphMarker(in ctx: CGContext, rect: CGRect, viewport: Viewport, marker m: DisplayMarker) {
         guard let lf = m.logFreq else { return }
         let p = viewport.point(time: m.time, logFreq: lf, in: rect)
-        let s = style.markerSize
         let color = style.color(track: m.layer, string: 0, selected: false)
+        ctx.saveGState()
         ctx.setStrokeColor(color)
         ctx.setFillColor(color)
         ctx.setLineWidth(1.5)
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
         switch m.kind {
         case .pluck:
-            // The web app's d3.symbolCross at size 40; a filled dot reads the same at this scale.
-            ctx.fillEllipse(in: CGRect(x: p.x - s / 2, y: p.y - s / 2, width: s, height: s))
+            // renderPlucks: d3.symbolTriangle at area 40, rotated 90° so it points along the
+            // string, offset by sqrt(40)/2 in x.
+            let area = style.pluckSymbolArea
+            let side = sqrt(4 * area / sqrt(3))
+            let circumradius = side / sqrt(3)
+            let cx = p.x + sqrt(area) / 2
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: cx + circumradius, y: p.y))                 // apex, rotated 90°
+            ctx.addLine(to: CGPoint(x: cx - circumradius / 2, y: p.y - side / 2))
+            ctx.addLine(to: CGPoint(x: cx - circumradius / 2, y: p.y + side / 2))
+            ctx.closePath()
+            ctx.drawPath(using: .fillStroke)
         case .dampen:
+            // renderDampener: the "[" bracket at the end of the trajectory, 3 pt stroke.
+            ctx.setLineWidth(3)
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: p.x - s, y: p.y - s)); ctx.addLine(to: CGPoint(x: p.x + s, y: p.y + s))
-            ctx.move(to: CGPoint(x: p.x - s, y: p.y + s)); ctx.addLine(to: CGPoint(x: p.x + s, y: p.y - s))
+            ctx.move(to: CGPoint(x: p.x - 2, y: p.y - 8))
+            ctx.addLine(to: CGPoint(x: p.x, y: p.y - 8))
+            ctx.addLine(to: CGPoint(x: p.x, y: p.y + 8))
+            ctx.addLine(to: CGPoint(x: p.x - 2, y: p.y + 8))
             ctx.strokePath()
-        case .hammerOn, .hammerOff:
-            // A small caret, up for a hammer-on and down for a hammer-off.
-            let dir: CGFloat = m.kind == .hammerOn ? -1 : 1
+        case .hammerOn, .hammerOff, .krintin:
+            // renderKrintin: an L from 10 pt to the left into the note, turning up for a
+            // hammer-on and down for a hammer-off (krintin markers without a direction take the
+            // hammer-off form, as the web app's arrow does), with an arrowhead on the end.
+            let up = (m.kind == .hammerOn)
+            let dy: CGFloat = up ? -10 : 10
+            ctx.setStrokeColor(style.articulationColor)
+            ctx.setFillColor(style.articulationColor)
+            ctx.setLineWidth(1.5)
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: p.x - s, y: p.y))
-            ctx.addLine(to: CGPoint(x: p.x, y: p.y + dir * s))
-            ctx.addLine(to: CGPoint(x: p.x + s, y: p.y))
+            ctx.move(to: CGPoint(x: p.x - 10, y: p.y))
+            ctx.addLine(to: CGPoint(x: p.x, y: p.y))
+            ctx.addLine(to: CGPoint(x: p.x, y: p.y + dy))
             ctx.strokePath()
+            let tip = CGPoint(x: p.x, y: p.y + dy)
+            ctx.beginPath()
+            ctx.move(to: tip)
+            ctx.addLine(to: CGPoint(x: tip.x - 3, y: tip.y - dy / 4))
+            ctx.addLine(to: CGPoint(x: tip.x + 3, y: tip.y - dy / 4))
+            ctx.closePath()
+            ctx.fillPath()
         case .slide:
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: p.x - s, y: p.y + s / 2))
-            ctx.addLine(to: CGPoint(x: p.x + s, y: p.y - s / 2))
-            ctx.strokePath()
-        case .krintin:
-            // A short tick above the curve.
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: p.x, y: p.y - s))
-            ctx.addLine(to: CGPoint(x: p.x, y: p.y - s * 2))
+            ctx.move(to: CGPoint(x: p.x - style.markerSize, y: p.y + style.markerSize / 2))
+            ctx.addLine(to: CGPoint(x: p.x + style.markerSize, y: p.y - style.markerSize / 2))
             ctx.strokePath()
         case .chikari:
-            // Two stacked ticks, the drone strum.
+            // renderChikari: d3.symbolX at area 80, 3 pt stroke, round caps.
+            let r = sqrt(style.chikariSymbolArea) / 2
+            ctx.setLineWidth(3)
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: p.x - s / 2, y: p.y - 2)); ctx.addLine(to: CGPoint(x: p.x + s / 2, y: p.y - 2))
-            ctx.move(to: CGPoint(x: p.x - s / 2, y: p.y + 2)); ctx.addLine(to: CGPoint(x: p.x + s / 2, y: p.y + 2))
+            ctx.move(to: CGPoint(x: p.x - r, y: p.y - r)); ctx.addLine(to: CGPoint(x: p.x + r, y: p.y + r))
+            ctx.move(to: CGPoint(x: p.x - r, y: p.y + r)); ctx.addLine(to: CGPoint(x: p.x + r, y: p.y - r))
             ctx.strokePath()
         default:
             break
         }
+        ctx.restoreGState()
     }
 
     private func drawMeterPulse(in ctx: CGContext, rect: CGRect, viewport: Viewport, marker m: DisplayMarker) {
@@ -343,11 +387,15 @@ public struct TimelineRenderer {
 
     // MARK: - Text
 
-    public enum TextAnchor { case leftBaseline, centerBaseline, rightBaseline }
+    /// `…Middle` anchors centre the glyphs vertically on the point, the way SVG's
+    /// `dominant-baseline: middle` does — that is what every label in TranscriptionLayer.vue uses.
+    public enum TextAnchor { case leftBaseline, centerBaseline, rightBaseline
+                             case leftMiddle, centerMiddle, rightMiddle }
 
     /// CoreText, so Devanagari and IPA get font fallback instead of tofu.
     public func drawText(_ string: String, in ctx: CGContext, at point: CGPoint,
-                         size: CGFloat, color: CGColor, anchor: TextAnchor) {
+                         size: CGFloat, color: CGColor, anchor: TextAnchor,
+                         strokeColor: CGColor? = nil, strokeWidth: CGFloat = 0) {
         let font = CTFontCreateUIFontForLanguage(.system, size, nil) ??
                    CTFontCreateWithName("Helvetica" as CFString, size, nil)
         let attributed = NSAttributedString(string: string, attributes: [
@@ -355,14 +403,33 @@ public struct TimelineRenderer {
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
         ])
         let line = CTLineCreateWithAttributedString(attributed)
-        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
         var x = point.x
         switch anchor {
-        case .leftBaseline: break
-        case .centerBaseline: x -= width / 2
-        case .rightBaseline: x -= width
+        case .leftBaseline, .leftMiddle: break
+        case .centerBaseline, .centerMiddle: x -= width / 2
+        case .rightBaseline, .rightMiddle: x -= width
         }
-        ctx.textPosition = CGPoint(x: x, y: point.y)
+        var y = point.y
+        switch anchor {
+        // The text matrix is flipped, so the glyph box hangs the other way: subtracting here
+        // is what puts the box's centre on the point (verified in MarkerRenderingTests).
+        case .leftMiddle, .centerMiddle, .rightMiddle: y -= (ascent - descent) / 2
+        default: break
+        }
+        ctx.textPosition = CGPoint(x: x, y: y)
+        if let strokeColor, strokeWidth > 0 {
+            // The web app strokes phoneme labels in the track colour over black fill; do the
+            // same by drawing the outline first and the fill on top.
+            ctx.saveGState()
+            ctx.setStrokeColor(strokeColor)
+            ctx.setLineWidth(strokeWidth)
+            ctx.setTextDrawingMode(.stroke)
+            CTLineDraw(line, ctx)
+            ctx.restoreGState()
+            ctx.textPosition = CGPoint(x: x, y: y)
+        }
         CTLineDraw(line, ctx)
     }
 
