@@ -1,0 +1,11 @@
+.build/
+.swiftpm/
+*.xcodeproj
+xcuserdata/
+DerivedData/
+Apps/IDTAP.xcodeproj
+Fixtures/media/
+*.opus
+*.wav
+*.gz
+.DS_Store

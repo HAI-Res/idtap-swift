@@ -1,0 +1,179 @@
+// idtap_dsp.h — C ABI for the IDTAP real-time engine.
+//
+// The engine is C++ inside; this header is plain C so Swift, WebAssembly and Python bindings
+// all see the same surface without C++ interop. Everything the engine needs is passed in as
+// plain structs and arrays. The engine COPIES the score on set; callers may free their arrays
+// afterwards.
+//
+// Threading: idtap_engine_render is called on the audio thread. Every other function is called
+// from one control thread. Control calls must not block the audio thread: implementations use
+// lock-free queues and atomic swaps (see src/engine.cpp). idtap_engine_set_score allocates on
+// the control thread and hands the audio thread a pointer; the previous score is released on
+// the control thread on the next control call.
+//
+// Owner: the IDTAPAudio worker. Keep the Swift facade (Sources/IDTAPAudio/AudioEngine.swift) in
+// step with this header.
+
+#ifndef IDTAP_DSP_H
+#define IDTAP_DSP_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct idtap_engine idtap_engine;
+
+// ---- Score (mirrors IDTAPScore/Score.swift) ------------------------------------------------
+
+typedef enum idtap_instrument {
+    IDTAP_INSTRUMENT_SITAR = 0,
+    IDTAP_INSTRUMENT_SARANGI = 1,
+    IDTAP_INSTRUMENT_VOCAL_MALE = 2,
+    IDTAP_INSTRUMENT_VOCAL_FEMALE = 3
+} idtap_instrument;
+
+typedef enum idtap_articulation_kind {
+    IDTAP_ART_PLUCK = 0,
+    IDTAP_ART_HAMMER_ON = 1,
+    IDTAP_ART_HAMMER_OFF = 2,
+    IDTAP_ART_SLIDE = 3,
+    IDTAP_ART_DAMPEN = 4,
+    IDTAP_ART_CONSONANT = 5
+} idtap_articulation_kind;
+
+typedef struct idtap_articulation {
+    double time;          // absolute musical seconds
+    int32_t kind;         // idtap_articulation_kind
+    float amplitude;      // 0..1
+} idtap_articulation;
+
+typedef struct idtap_segment {
+    double start;
+    double duration;
+    int32_t silent;
+    const float* log_freq;      // uniformly spaced log2(Hz) control points; NULL when silent
+    int32_t log_freq_count;
+    const float* gain;          // optional uniform gain points, NULL = unity
+    int32_t gain_count;
+    const idtap_articulation* articulations;
+    int32_t articulation_count;
+    int32_t vowel;              // -1 = neutral
+    int32_t from_silence;
+    int32_t to_silence;
+    int32_t trajectory_id;
+} idtap_segment;
+
+typedef struct idtap_string {
+    const idtap_segment* segments;   // sorted by start
+    int32_t segment_count;
+} idtap_string;
+
+typedef struct idtap_chikari_strum {
+    double time;
+    uint8_t string_mask;
+    double strum_delay;
+    float amplitude;
+} idtap_chikari_strum;
+
+typedef struct idtap_chikari {
+    double frequencies[4];
+    int32_t frequency_count;
+    const idtap_chikari_strum* strums;
+    int32_t strum_count;
+} idtap_chikari;
+
+typedef struct idtap_track {
+    int32_t instrument;              // idtap_instrument
+    const idtap_string* strings;     // [0] main, [1] second/jor
+    int32_t string_count;
+    const idtap_chikari* chikari;    // NULL if none
+} idtap_track;
+
+typedef struct idtap_meter_pulse {
+    double time;
+    int32_t is_vibhag;
+} idtap_meter_pulse;
+
+typedef struct idtap_score {
+    double duration;
+    const idtap_track* tracks;
+    int32_t track_count;
+    const idtap_meter_pulse* meter_pulses;   // sorted
+    int32_t meter_pulse_count;
+    const double* tuning_hz;                 // one per sargam degree
+    int32_t tuning_count;
+} idtap_score;
+
+// ---- Lifecycle -------------------------------------------------------------------------------
+
+idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames);
+void idtap_engine_destroy(idtap_engine* e);
+
+// Replace the score. Copies. Safe to call while playing; takes effect at the next block.
+void idtap_engine_set_score(idtap_engine* e, const idtap_score* score);
+
+// ---- Recording (the audio file being transcribed) -------------------------------------------
+// The Swift side does file decoding (AVAudioFile) and feeds PCM through a ring buffer so the
+// engine never touches the filesystem. Frames are interleaved stereo float at the engine's
+// sample rate. `position_frames` is the musical-time position of the first frame pushed, so
+// the engine can validate continuity after seeks.
+int32_t idtap_engine_recording_push(idtap_engine* e, const float* interleaved_stereo,
+                                    int32_t frame_count, int64_t position_frames);
+// How many frames the engine can accept right now (ring free space).
+int32_t idtap_engine_recording_writable(const idtap_engine* e);
+// The engine wants data from here (musical-time frames), e.g. after a seek. -1 = none needed.
+int64_t idtap_engine_recording_wanted_position(const idtap_engine* e);
+void idtap_engine_recording_set_length(idtap_engine* e, int64_t total_frames);
+void idtap_engine_recording_clear(idtap_engine* e);
+
+// ---- Transport -------------------------------------------------------------------------------
+
+void idtap_engine_play(idtap_engine* e);
+void idtap_engine_pause(idtap_engine* e);
+void idtap_engine_seek(idtap_engine* e, double musical_seconds);
+void idtap_engine_set_speed(idtap_engine* e, double ratio);           // 0.25 .. 2.0
+void idtap_engine_set_transposition(idtap_engine* e, double cents);   // synths AND recording
+void idtap_engine_set_loop(idtap_engine* e, int32_t enabled, double start, double end);
+
+int32_t idtap_engine_is_playing(const idtap_engine* e);
+double idtap_engine_musical_time(const idtap_engine* e);              // atomic read, any thread
+
+// ---- Mix -------------------------------------------------------------------------------------
+// string_index -1 addresses the whole track. Gains are linear 0..1 (may exceed 1).
+void idtap_engine_set_track_gain(idtap_engine* e, int32_t track, int32_t string_index, float gain);
+void idtap_engine_set_chikari_gain(idtap_engine* e, int32_t track, float gain);
+void idtap_engine_set_recording_gain(idtap_engine* e, float gain);
+void idtap_engine_set_metronome_enabled(idtap_engine* e, int32_t enabled);
+void idtap_engine_set_metronome_gain(idtap_engine* e, float gain);
+void idtap_engine_set_tuning_gain(idtap_engine* e, int32_t degree, float gain);
+void idtap_engine_set_master_gain(idtap_engine* e, float gain);
+
+// Audition: play one pitch on one instrument's spare voice for `duration` seconds, independent
+// of the transport. Used for hover / selection sonification and the tuning panel.
+void idtap_engine_audition(idtap_engine* e, int32_t instrument, double frequency_hz, double duration);
+
+// ---- Render ----------------------------------------------------------------------------------
+// Audio thread. Writes `frame_count` frames of non-interleaved stereo (out_left/out_right).
+// Never allocates, never blocks.
+void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int32_t frame_count);
+
+// Peak level of the last rendered block, linear, for meters.
+float idtap_engine_peak_level(const idtap_engine* e);
+
+// ---- Vowel table -----------------------------------------------------------------------------
+// The engine owns the Klatt vowel formant table (ported from Synths.vue vowelParams). Core maps
+// the transcription's vowel string (a, ā, i, ī, u, ū, ē, ai, ō, au, _) to an index via this.
+int32_t idtap_vowel_index(const char* vowel_utf8);   // -1 if unknown
+
+// Version, for the Swift side to assert against.
+int32_t idtap_dsp_abi_version(void);
+#define IDTAP_DSP_ABI_VERSION 1
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // IDTAP_DSP_H

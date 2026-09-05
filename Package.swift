@@ -1,0 +1,49 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+// idtap-swift — native macOS/iPadOS port of IDTAP.
+//
+// Package layout (see PLAN.md):
+//   IDTAPScore   shared playback-score types (no deps). The contract between Core and Audio.
+//   IDTAPCore    domain model port (Pitch, Trajectory, Phrase, Piece, Raga, Meter…) + Piece→Score.
+//   IDTAPDSP     C++ real-time engine behind a C ABI (synth voices, transport, streaming, stretch).
+//   IDTAPAudio   Swift facade over IDTAPDSP: AVAudioEngine host, command queue, offline render.
+//   IDTAPCanvas  Timeline drawing (CoreGraphics + Metal spectrogram) in a view that owns its viewport.
+//   IDTAPAPI     swara.studio client: sign-in, transcriptions, recordings, media cache.
+//
+// Swift 5 language mode on purpose: strict concurrency checking is a later cleanup, not a
+// day-one tax on four parallel workers.
+
+let package = Package(
+    name: "idtap-swift",
+    platforms: [.macOS(.v15), .iOS(.v18)],
+    products: [
+        .library(name: "IDTAPScore", targets: ["IDTAPScore"]),
+        .library(name: "IDTAPCore", targets: ["IDTAPCore"]),
+        .library(name: "IDTAPDSP", targets: ["IDTAPDSP"]),
+        .library(name: "IDTAPAudio", targets: ["IDTAPAudio"]),
+        .library(name: "IDTAPCanvas", targets: ["IDTAPCanvas"]),
+        .library(name: "IDTAPAPI", targets: ["IDTAPAPI"]),
+    ],
+    targets: [
+        .target(name: "IDTAPScore"),
+        .target(name: "IDTAPCore", dependencies: ["IDTAPScore"]),
+        .target(
+            name: "IDTAPDSP",
+            path: "Sources/IDTAPDSP",
+            sources: ["src"],
+            publicHeadersPath: "include",
+            cxxSettings: [.headerSearchPath("src")]
+        ),
+        .target(name: "IDTAPAudio", dependencies: ["IDTAPDSP", "IDTAPScore"]),
+        .target(name: "IDTAPCanvas", dependencies: ["IDTAPScore"]),
+        .target(name: "IDTAPAPI"),
+
+        .testTarget(name: "IDTAPCoreTests", dependencies: ["IDTAPCore"]),
+        .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore"]),
+        .testTarget(name: "IDTAPCanvasTests", dependencies: ["IDTAPCanvas"]),
+        .testTarget(name: "IDTAPAPITests", dependencies: ["IDTAPAPI"]),
+    ],
+    swiftLanguageModes: [.v5],
+    cxxLanguageStandard: .cxx17
+)
