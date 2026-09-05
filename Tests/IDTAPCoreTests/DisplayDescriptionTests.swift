@@ -213,6 +213,27 @@ final class DisplayDescriptionTests: XCTestCase {
         XCTAssertEqual(phrase.firstTrajIdxs(), [0, 3, 4, 6])
     }
 
+    func testGlyphMarkersCarryTheirTrajectoryID() {
+        let p = piece()
+        let d = DisplayDescription.build(p)
+        let glyphKinds: Set<DisplayDescription.Marker.Kind> = [.pluck, .dampen, .hammerOn, .hammerOff, .slide, .krintin, .sargamLabel, .bol, .vowel, .consonant]
+        let ids = Set(p.phraseGrid[0].flatMap { $0.trajectoryGrid.flatMap { $0.map(\.uniqueId) } })
+        for m in d.markers {
+            if glyphKinds.contains(m.kind) {
+                XCTAssertNotNil(m.trajectoryID, "\(m.kind) at \(m.time)")
+                XCTAssertTrue(ids.contains(m.trajectoryID ?? ""), "\(m.kind) at \(m.time) points at a real trajectory")
+            } else {
+                XCTAssertNil(m.trajectoryID, "\(m.kind) is structural")
+            }
+        }
+        let slide = d.markers.first { $0.kind == .slide }!
+        XCTAssertEqual(slide.trajectoryID, p.phraseGrid[0][0].trajectories[2].uniqueId)
+        let v = EditFixtures.vocalPiece()
+        let dv = DisplayDescription.build(v)
+        XCTAssertEqual(dv.markers.first { $0.kind == .vowel }?.trajectoryID, v.phraseGrid[0][0].trajectories[0].uniqueId)
+        XCTAssertEqual(dv.markers.first { $0.kind == .consonant }?.trajectoryID, v.phraseGrid[0][0].trajectories[0].uniqueId)
+    }
+
     func testSargamLinesSpanTheSpectrogramRange() {
         let lines = DisplayDescription.sargamLines(Raga(fundamental: 240))
         XCTAssertFalse(lines.isEmpty)

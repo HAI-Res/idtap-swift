@@ -70,7 +70,7 @@ Same shape, same field names, so the integrator adapts field by field:
 | `DisplayDescription.Polyline` {id, track, string, points, trajectoryID, isSilent} | `DisplayTrajectory` |
 | `DisplayDescription.Point` {t, lf} | `SIMDPoint` |
 | `DisplayDescription.SargamLine` {logFreq, label, rank} | `SargamLine` |
-| `DisplayDescription.Marker` {kind, time, logFreq?, text?, layer, position?} | `DisplayMarker` (same `Kind` case names; `position` is NEW and Core-only until Canvas adds it) |
+| `DisplayDescription.Marker` {kind, time, logFreq?, text?, layer, position?, trajectoryID?} | `DisplayMarker` (same `Kind` case names; `position` is NEW and Core-only until Canvas adds it) |
 
 - Polylines: `makeTrajData` (TranscriptionLayer.vue:3318) — `max(2, round(durTot / 0.01))`
   points `linSpace`d over `[start, end]`, `lf = compute(x, logScale: true)`. Start times follow
@@ -78,7 +78,9 @@ Same shape, same field names, so the integrator adapts field by field:
   `phrase.startTime + traj.startTime` (`DisplayDescription.trajectoryStarts`). Silent
   trajectories are listed with `isSilent: true` and no points. Two strings for sitar/sarangi,
   one otherwise.
-- Markers (sorted by time; `layer` = track except meter pulses):
+- Markers (sorted by time; `layer` = track except meter pulses; `trajectoryID` is set on every
+  glyph that belongs to a trajectory — pluck, dampen, hammer/slide, krintin, sargam label, bol,
+  vowel, consonant — and nil on structural markers):
   - `phraseDivision` at every `phrase.startTime`; `sectionStart` when `isSectionStart`.
   - **Sitar instrumentation only** (renderTraj draws glyphs only when `inst === Sitar`), both
     strings: `pluck` at the key's time and pitch (`text` = stroke); `dampen` at the trajectory's
