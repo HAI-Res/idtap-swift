@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 09:20 — main at 413 tests (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 12:10 — main at 515 tests (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -52,8 +52,28 @@ Updated: 2026-09-05 09:20 — main at 413 tests (integrator session `idtap-platf
   loop points (drawn as a translucent band); hover fills a fixed-corner tooltip (time, Hz,
   cents from Sa, trajectory name/duration/phonemes/sargam); Display panel can label the axis
   in recording time for excerpts.
-- Not done: drawing on the second string, live audition while dragging, region edge handles
-  (canvas is adding them).
+- Meter mode: the pulses of the meter under the playhead are drag handles on the Sa line
+  (release calls offsetPulse); Analyze… runs Core's Query (category / designator /
+  segmentation) and lists matches with Go and Loop buttons. Region edges are draggable.
+- Labels…: phrase category checkboxes (five groups) and ad-hoc labels for the phrase under
+  the playhead; section top level and the four choice groups for its section.
+- Mix panel tuning: Sa frequency field and per-degree cents steppers (Core's setSaFrequency /
+  setRagaCentsDeviation realign every pitch; drones, sargam lines and tuning tones follow).
+  Assemblages… and Labels… panels cover assemblage and phrase/section editing.
+- Second string: a Main/Second picker targets draw and paste at the jor/second string. Save
+  runs Piece.validate() first and, if the server's dateModified moved since the document was
+  opened, refuses once with a difference summary (Save again overwrites).
+- Not done: live audition while dragging, the Analyzer's pitch-sequence categories (need a pitch picker), multi-piece
+  queries, raga rule toggles UI (Core has setRagaRule).
+
+## Contract
+
+- PROP-5 (edit round-trip fixtures + RAGA-2 mismatch fixtures) proposed from this repo:
+  https://github.com/HAI-Res/idtap-contract/pull/2 (branch `prop5/edit-and-ruleset-fixtures`,
+  worktree `../idtap-swift-wt/contract-prop5`). The Swift suite replays them
+  (`ContractProposalTests`); the contract's validator does not know the new entities yet.
+- Drafts: every edit writes the piece JSON to Application Support; the header offers
+  Restore/Discard when a draft exists for the opened transcription; Save discards it.
 
 ## M3 (library management) — started
 
@@ -86,6 +106,13 @@ Updated: 2026-09-05 09:20 — main at 413 tests (integrator session `idtap-platf
 - Possible web bug found on the way: SpectrogramLayer.vue applies no excerpt offset, so for
   excerpt pieces the web shows the whole recording's spectrogram against excerpt-relative
   transcription times. The native app slices the columns. Worth a platform issue; not filed.
+
+## 10:45 — work-account limit again (resets 12:20)
+
+audio (synth conformance harness: voices/engine edits uncommitted), canvas (region move +
+OverviewStrip.swift uncommitted), api (AudioEvents.swift, Catalogues.swift uncommitted) are
+idle until 12:20; their committed work is pushed. Core continues on raga/tuning editing.
+App gained Assemblages… (create, strands, add/move/remove phrases) and Labels… panels.
 
 ## 07:20 resume
 

@@ -1,6 +1,6 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, eighth pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, twelfth pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
@@ -240,6 +240,105 @@ for every category (the reference's push sits inside the `trajSequenceLoose` bra
 Kept as in the reference: `patternCounter` never counts the first window; consonant queries
 have no `endsWith`; a strict trajectory-sequence `startsWith`/`endsWith` tests the first found
 occurrence. `NoteViewPhrase` is not needed by any query and stays unported.
+
+### Phrase categorisation, assemblages, sections (ninth pass)
+
+| API | Source | Notes |
+|---|---|---|
+| `PhraseCategoryGroup` (Phrase, Elaboration, Vocal Articulation, Instrumental Articulation, Incidental; `.keys` in the reference's order), `Phrase.phraseCategory(_:_:)`, `activePhraseCategories(_:)`, `setPhraseCategory(_:_:_:)`, `clearPhraseCategories(_:)`, `setAdHocCategory(index:_:)`, `addAdHocCategory`, `removeLastAdHocCategory`; `Piece.setPhraseCategory(track:phraseIdx:_:_:_:)`, `clearPhraseCategories`, `setAdHocPhraseCategory`, `removeLastAdHocPhraseCategory` | PhraseLabelEditor.vue, shared/types.ts PhraseCatType | checkboxes are independent (multi-select) on `categorizationGrid[0]`; unknown keys throw; a legacy categorisation lacking a group is healed on write |
+| `Assemblage` {instrument, name, id, phraseIDs, strands: [Strand{label, phraseIDs, id}]} with `addStrand`, `removeStrand`, `renameStrand`, `addPhrase(_:strandId:)`, `removePhrase`, `movePhraseToStrand`, `loosePhraseIDs`, `loosePhrases(in:)`, `phrases(ofStrand:in:)`, `descriptor` / `descriptor(in:)`, `Assemblage.fromDescriptor(_:phrases:)`; `Piece.assemblages()`, `assemblage(id:)`, `createAssemblage(track:name:)` → id, `deleteAssemblage(id:)`, `renameAssemblage`, `addStrand(toAssemblage:label:)` → id, `removeStrand(fromAssemblage:strandId:)`, `renameStrand`, `addPhrase(toAssemblage:phraseId:strandId:)`, `removePhrase(fromAssemblage:phraseId:)`, `movePhrase(inAssemblage:phraseId:toStrand:)`, `updateAssemblage(_:)` | assemblage.ts, AssemblageEditor.vue | the Piece stores only `assemblageDescriptors` (JSON, as the wire); every Piece-level op loads → mutates → writes the descriptor back with loose ids in start-time order, so they round-trip. Errors carry the reference's messages. `assemblages()` throws on a descriptor naming a phrase that no longer exists (as the reference's getter does) |
+| `Section` {phrases, categorization, adHocCategorization} with `allPitches(repetition:)`, `trajectories`; `Piece.sectionsGrid`, `sections`; `NoteViewPhrase`, `Phrase.toNoteViewPhrase()` | section.ts, piece.ts:734, noteViewPhrase.ts, phrase.ts toNoteViewPhrase | |
+
+Divergence 14: the reference's Backspace removal of a phrase from an assemblage does not
+write the descriptor back (the change is lost on save); `removePhrase(fromAssemblage:)` does.
+
+### Raga and tuning editing (tenth pass; EditorAudioPlayer.vue tuning panel, EditorComponent updateSaFreq)
+
+| API | Notes |
+|---|---|
+| `Raga.hasRule(swara:lowered:)`, `setRule(swara:lowered:present:)` | toggles a variant (sa/pa are single-valued: omit `lowered`); the flat `ratios` are regenerated from `tuning` so the count always matches the rule set and every other degree keeps its tuning |
+| `Raga.equalTemperedRatios`, `setRatio(at:_:)`, `setCentsDeviation(at:cents:)`, `centsDeviation(at:)`, `resetTunings()`, `regenerateRatiosFromTuning()` | the panel's slider is a deviation in cents from the equal-tempered degree; `setRatio` writes both `ratios[i]` and the matching `tuning` entry (`updateTuning`) |
+| `Phrase.realignPitches()`, `Piece.realignPitches()` | every pitch takes the raga's current `stratifiedRatios` (`instantiateTuning`) |
+| `Piece.setSaFrequency(_:)` (= `updateFundamental`), `setRagaRule(swara:lowered:present:)`, `setRagaCentsDeviation(at:cents:)`, `setRagaRatio(at:_:)`, `resetRagaTunings()` | the Piece forms realign every pitch afterwards; `chikariPitches`, sargam lines and tuning tones follow the raga automatically |
+
+The `updateFundamental` chain is the web's: `pitch.fundamental` changes, ratio/oct/offset stay,
+so every frequency scales by the ratio of fundamentals; a reload reproduces the frequencies
+exactly because `ratios` and `tuning` are on the wire (PROP-1). Divergence 15: the reference
+regenerates ratios from equal temperament only at construction and otherwise leaves them
+misaligned after a rule change (the count-mismatch guard then serves `tuning`); regenerating
+from `tuning` yields the same frequencies with aligned ratios.
+
+### Incremental display (tenth pass)
+
+`DisplayDescription.update(_ previous:for:track:changedPhrases:)` rebuilds only the named
+phrases (plus any phrase of that track whose start time moved, and the whole track when its
+phrase count changed), the track's label pass (sargam labels, bols, chikaris: no sampling) and
+the meter pulses; `update(_:for:changedTracks:)` is the coarse form. To support it, `Polyline`
+gained `phraseIdx`, `Marker` gained `phraseIdx?` (nil for track-level labels and meter pulses)
+and the description records `phraseStarts` per track — all additive with defaults. Every test
+checks the update equals a full rebuild. On the 37-minute synthetic piece (400 phrases,
+one phrase edited):
+
+| | full build | incremental update |
+|---|---|---|
+| debug | 142 ms | 25 ms |
+| release | 16 ms | 3 ms |
+
+### Second string, differences, validation (eleventh pass)
+
+- **Second string.** Every editing operation takes its string from the `TrajectoryLocation`
+  (or `NewTrajectoryOptions.stringIdx` / `pasteTrajectories(stringIdx:)`) and already follows
+  the web's second-string mode: its own silence, its own neighbours (`previousLocation` /
+  `nextLocation(onSameString:)`), division locks per string, phrase divisions cutting it
+  (`nudgeSecondString`), and `settleAfterEdit`'s string sync keeping it spanning the phrase.
+  `SecondStringEditTests` pins insert, delete, drag, nudge, draw, phrase division, copy/paste
+  and retype on `stringIdx: 1`. Groups stay main-string only, as in the web.
+- `Piece.summaryOfDifferences(from other:) -> [String]`: human-readable lines, coarse to fine —
+  document fields, raga (name, fundamental, rule set with the letters, tuning), duration,
+  meters matched by id (added / removed / start, tempo, cycles, hierarchy, pulses moved,
+  visible range), per track phrase counts and phrases matched by uniqueId (added / removed /
+  moved / duration / trajectories per string / chikaris / groups / categorisation / section
+  start), section categorisations, assemblages. Empty for a reload of the same piece. For the
+  save-conflict warning: `server.summaryOfDifferences(from: baseline)` says what moved under
+  you, `mine.summaryOfDifferences(from: baseline)` what you changed.
+- `Piece.validate() -> [String]`, `isValid`: the invariants the loader and builders rely on —
+  grids sized to the instrumentation; phrase start/durTot/pieceIdx against the main string;
+  phrase and track durArrays summing to 1; polyphonic second string spanning the phrase;
+  trajectory durTot > 0, num/phraseIdx/startTime, pitches present, durArray summing to 1 with
+  the shape's segment count (multi-bend, slide and vibrato excepted), finite frequencies,
+  numeric articulation keys, groupId naming a group; unique phrase / trajectory / chikari ids;
+  groups with ≥ 2 adjacent members on the main string whose nums match; first phrase a section
+  start and section categorisations counted against the section starts; meters sound and
+  non-overlapping (the `addMeter` rule); assemblages naming existing phrases. `settleAfterEdit`
+  repairs the timing class; identity problems (duplicate ids) it cannot. Note the contract
+  fixtures reuse ids on purpose and report exactly that class.
+
+### Contract proposals and the extractor (twelfth pass)
+
+- **`Fixtures/contract-proposals/`** (see its README and `PROPOSALS-entry.md`, the PROP-5
+  text to carry to idtap-contract): eight `edit/` fixtures (piece before, operation in the
+  web's vocabulary, observables after — durations, phrase starts, per-string shapes,
+  durArrays, pitch frequencies, articulations, surviving ids) for delete, silent/fixed insert,
+  phrase division inside a silence and snapped to a trajectory end, division deletion, inner
+  and end drag dots; two `raga/` fixtures for the RAGA-2 rule-set/ratios count mismatch (more
+  rules than ratios, fewer). `ContractProposalTests` regenerates them with
+  `IDTAP_WRITE_PROPOSALS=1` and otherwise checks they are current and that every edit fixture
+  replays from its JSON to its expected block. `JSONValue.serialized(pretty:)` was added for
+  the files.
+- **Extractor** (server/extract.ts `DN_Extractor`, row construction only, no workbook):
+  `Extractor(piece:options:)` with `ExtractOptions{segmentation: .userDefined/.silence/
+  .chikari/.melodicDiscontinuity, pitchRepresentation, endSequenceLength = 3, track}`;
+  `segments`, `segmentOutputs` (pitch sequences: silences dropped, repeats only when
+  re-articulated), `allEnds`, `uniqueEnds` (most frequent first), `uniqueEndsDict`,
+  `backPropagatedFromEndsPitchSubSegments`, `evenlyInserted…`; the five sheets of
+  `createWorkbook` as `ExcelSheet{title, rows: [[ExcelCell]]}` (rows 1–6 boilerplate, row 7
+  header, data from row 8, columns A–B blank, C–E segment/start/end as `displayTime`);
+  `Piece.excelRows(options:)` and `Piece.jsonExport(options:)` (`{segmentation,
+  pitchRepresentation, endSequenceLength, segments, sheets}`). The scale-degree
+  representations refuse a raga with two variants of one swara, as the reference does; chikari
+  segmentation is sitar-only and, as in the reference, raises when segments are computed.
+  Note for the integrator: the request called this a "per-trajectory row" export; extract.ts is
+  the ending-sequences spreadsheet, and that is what was ported.
 
 **Not ported (M4 later):** the selection model (app-side by decision).
 

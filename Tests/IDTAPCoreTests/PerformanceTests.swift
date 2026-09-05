@@ -42,7 +42,8 @@ final class PerformanceTests: XCTestCase {
             phrase.isSectionStart = p % 40 == 0
             phrases.append(phrase)
         }
-        let meters = (0..<4).compactMap { Meter.fromTala("Tintal", startTime: Double($0) * 400, tempo: 80, repetitions: 40) }
+        // 33 cycles of 12 s = 396 s, so four meters 400 s apart do not overlap (validate() checks).
+        let meters = (0..<4).compactMap { Meter.fromTala("Tintal", startTime: Double($0) * 400, tempo: 80, repetitions: 33) }
         return Piece(phrases: phrases, raga: raga, title: "perf", instrumentation: [.sitar], meters: meters)
     }
 

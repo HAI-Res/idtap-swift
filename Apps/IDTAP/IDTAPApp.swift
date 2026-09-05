@@ -235,6 +235,43 @@ struct RootView: View {
                 }
                 let pulses1 = doc.piece?.score.meterPulses.count ?? -1
                 let tempo1 = doc.meters.first?.tempo ?? -1
+                if let m = doc.meters.first, m.allPulses.count > 2 {
+                    doc.editMode = .meter
+                    doc.playheadTime = m.startTime + 0.01
+                    let h = doc.dragHandles[1]
+                    doc.endHandleDrag(h, time: h.time + 0.05, logFreq: h.logFreq)
+                    let moved = doc.meters.first?.allPulses[1].realTime ?? -1
+                    log("demo: pulse drag from \(h.time) to \(moved) msg=\(doc.lastEditMessage ?? "-")")
+                    doc.editMode = .select
+                }
+                doc.playheadTime = 0.1
+                doc.setPhraseCategory(.phrase, "Mukra", true)
+                doc.setSectionTopLevel("Alap")
+                doc.setSectionChoice(group: "Alap", choice: "Jor")
+                let mukra = doc.currentPhrase?.phraseCategory(.phrase, "Mukra") ?? false
+                let top = doc.currentSectionCategorization?["Top Level"]?.stringValue ?? "?"
+                let jor = doc.currentSectionCategorization?["Alap"]?.objectValue?["Jor"]?.boolValue ?? false
+                log("demo: labels mukra=\(mukra) top=\(top) jor=\(jor) msg=\(doc.lastEditMessage ?? "-")")
+                let f0 = doc.piece?.fundamental ?? 0
+                let t0 = doc.piece?.score.tuningTones[safe: 1]?.frequency ?? 0
+                doc.setSaFrequency(250)
+                doc.setCentsDeviation(at: 1, 20)
+                let f1 = doc.piece?.fundamental ?? 0
+                let t1 = doc.piece?.score.tuningTones[safe: 1]?.frequency ?? 0
+                let firstLF = doc.piece?.display.trajectories.first(where: { !$0.isSilent })?.points.first?.lf ?? 0
+                log("demo: tuning Sa \(f0)→\(f1) degree1 \(t0)→\(t1) Hz (expect ×\(250/f0)×2^(20/1200)) firstTrajLF=\(firstLF) msg=\(doc.lastEditMessage ?? "-")")
+                doc.createAssemblage(name: "Test")
+                if let aid = doc.selectedAssemblageID {
+                    doc.addStrand(to: aid, label: "S1")
+                    doc.addCurrentPhrase(to: aid, strandId: nil)
+                    let sid = doc.selectedAssemblage?.strands.first?.id
+                    if let pid = doc.currentPhrase?.uniqueId { doc.movePhrase(in: aid, phraseId: pid, toStrand: sid) }
+                    let a = doc.selectedAssemblage
+                    log("demo: assemblage strands=\(a?.strands.count ?? -1) inStrand=\(a?.strands.first?.phraseIDs.count ?? -1) loose=\(a?.loosePhraseIDs.count ?? -1) msg=\(doc.lastEditMessage ?? "-")")
+                }
+                var qo = QueryOptions(); qo.category = .trajectoryID; qo.trajectoryID = 1; qo.segmentation = .phrase
+                doc.runQuery(qo)
+                log("demo: query bends by phrase → \(doc.queryAnswers.map { $0.title })  \(doc.queryMessage ?? "")")
                 if let id = doc.meters.first?.uniqueId { doc.removeMeter(id: id) }
                 log("demo: meters before=\(m0) afterAdd pulses=\(pulses0) afterTempo+Grow tempo=\(tempo1) pulses=\(pulses1) afterRemove=\(doc.meters.count) msg=\(doc.lastEditMessage ?? "-")")
                 doc.editMode = .chikaris
