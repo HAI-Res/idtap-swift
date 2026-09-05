@@ -1,6 +1,6 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, seventh pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, eighth pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
@@ -220,7 +220,28 @@ Tests port meter.test.ts (segment helpers, segment offsets, offset serialization
 and add one per operation; every test reloads the meter and checks pulse times, layers,
 byte-stability and that all copies of a shared pulse agree.
 
-**Not ported (M4 later):** the selection model.
+## Analysis (`Sources/IDTAPCore/Analysis/`, port of src/js/query.ts and src/js/analysis.ts)
+
+Pure functions over a Piece; nothing fetches (the reference's `instantiatePiece` / `Query.single`
+that load from the server are not ported — build the Piece first, then query it).
+
+| API | Source | Notes |
+|---|---|---|
+| `Trajectory.durationsOfFixedPitches(outputType:)`, `fixedPitchDurations(of:outputType:countType:)`, `Piece.durationsOfFixedPitches(track:stringIdx:outputType:)`, `Piece.proportionsOfFixedPitches(track:outputType:)`, `Piece.allPitchNumbers(track:repetition:)`, `Pitch.octavedScaleDegree` | trajectory.ts:699, piece.ts:76/1298/842 | results are `[String: Double]` keyed by the spelling of `PitchOutputType` (pitchNumber, chroma, scaleDegree, sargamLetter, octavedSargamLetter, octavedScaleDegree), as JavaScript keys them |
+| `Analysis.pitchTimes`, `condensedDurations`, `durationsOfPitchOnsets`, `segmentByDuration`, `patternCounter`, `argSort`, `chromaSeqToCondensedPitchNums` | analysis.ts | pitches are `PitchValue` (.silence / .number / .string) |
+| `Query(piece:options:)` with `QueryOptions`, `QueryCategory` (20 cases), `QueryDesignator`, `QuerySegmentation`, `QueryIdentifier`, `QueryAnswer`; `query.trajectories / identifiers / stringifiedIdentifiers / startTimes / queryAnswers / sectionIndex(ofPhrase:)`; `Query.multiple(piece:queries:segmentation:sequenceLength:minDur:maxDur:every:instrumentIdx:) → MultipleResult`; `findSequenceIndexes`, `testLooseSequenceIndexes` | query.ts | validation throws `QueryError` with the reference's messages; groups are read from `groupsGrid[instrumentIdx]` as the reference does; the query always runs with repetition off (the reference never turns it on) |
+
+Divergences (13): `PitchTimes` advances to a trajectory's end after its last pitch (the
+reference does not, which only works for the web's two-pitch fixed trajectories);
+`durationsOfPitchOnsets` returns for both count types (the reference returns only for
+`proportional`); re-keying fixed-pitch durations to chroma / degree / letter sums pitch numbers
+that share a key (the reference overwrites); `connectedSequenceOfTrajectories` records matches
+for every category (the reference's push sits inside the `trajSequenceLoose` branch only).
+Kept as in the reference: `patternCounter` never counts the first window; consonant queries
+have no `endsWith`; a strict trajectory-sequence `startsWith`/`endsWith` tests the first found
+occurrence. `NoteViewPhrase` is not needed by any query and stays unported.
+
+**Not ported (M4 later):** the selection model (app-side by decision).
 
 ## Ported / stubbed / not ported
 
