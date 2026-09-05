@@ -28,7 +28,8 @@ public:
     void reset();
 
     /// Per sub-block: retarget the delay lines and hold the bow / gain values.
-    void beginSubBlock(double frequencyHz, float bowGain, float gain, int32_t frames);
+    /// `rampFrames` is the distance to the end of the musical grid cell (see KSVoice).
+    void beginSubBlock(double frequencyHz, float bowGain, float gain, int32_t rampFrames);
 
     /// `noiseIndex` is the absolute musical sample index, so the bow noise is a function of
     /// musical time and repeats exactly on a loop.

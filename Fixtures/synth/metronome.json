@@ -1,0 +1,30 @@
+{
+  "duration": 2.5,
+  "meterPulses": [
+    {
+      "isVibhag": true,
+      "time": 0.1
+    },
+    {
+      "isVibhag": false,
+      "time": 0.6
+    },
+    {
+      "isVibhag": false,
+      "time": 1.1
+    },
+    {
+      "isVibhag": false,
+      "time": 1.6
+    },
+    {
+      "isVibhag": true,
+      "time": 2.1
+    }
+  ],
+  "name": "metronome",
+  "renderSeconds": 2.5,
+  "summary": "Five woodblock clicks, every 500 ms, the first of each four a vibhag. Nothing else sounds, so the onsets are unambiguous.",
+  "tracks": [],
+  "tuningTones": []
+}

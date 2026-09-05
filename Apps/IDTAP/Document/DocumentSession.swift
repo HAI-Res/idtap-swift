@@ -47,9 +47,19 @@ final class DocumentSession {
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
-    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", region = "Loop region", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
+    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", region = "Loop region", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
     /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
     var tooltipText: String?
+    /// Pinned legend in the opposite corner: mode, selection, loop.
+    var legendText: String? {
+        guard piece != nil else { return nil }
+        var lines = ["Mode: \(editMode.rawValue)"]
+        if editMode == .draw { lines.append("\(pendingPoints.count) points · \(Trajectory.names[drawShapeID]) · ⏎ commits") }
+        if !selection.isEmpty { lines.append("\(selection.count) selected" + (selectedDot.map { " · dot \($0)" } ?? "")) }
+        if let r = loopRegion { lines.append(String(format: "Loop %.2f–%.2f s", r.0, r.1)) }
+        if isDirty { lines.append("unsaved changes") }
+        return lines.joined(separator: "\n")
+    }
     /// Draw mode: clicked points waiting for Return (committed through insertTrajectory).
     var pendingPoints: [TrajectoryPoint] = []
     /// Shape id used when committing pending points (Trajectory.names index).
@@ -58,6 +68,13 @@ final class DocumentSession {
     var editMode: EditMode = .select
     /// Track that background clicks and insertions apply to.
     var editingTrack = 0
+    /// String that drawing and pasting target (0 main, 1 jor/second).
+    var editingString = 0
+    /// dateModified of the document as loaded, for the save conflict check.
+    var loadedDateModified: Date?
+    /// The model as loaded (baseline for the conflict summary) and the rules it was grafted with.
+    @ObservationIgnored private var loadedModel: Piece?
+    @ObservationIgnored private var loadedRules: JSONValue?
 
     // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
     var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil } } }
@@ -130,7 +147,7 @@ final class DocumentSession {
 
     /// Runs one model operation with snapshot undo, then rebuilds score and display and hands
     /// the engine the new score at the same musical position.
-    func applyEdit(_ label: String, _ op: (inout Piece) throws -> Void) {
+    func applyEdit(_ label: String, track: Int? = nil, phrases: Set<Int>? = nil, _ op: (inout Piece) throws -> Void) {
         guard var model = piece?.model else { return }
         let before = model
         do {
@@ -141,14 +158,53 @@ final class DocumentSession {
         }
         undoStack.append(before)
         redoStack.removeAll()
-        replaceModel(model)
+        replaceModel(model, changedTrack: track, changedPhrases: phrases)
         isDirty = true
         lastEditMessage = nil
+        #if DEBUG
+        let problems = model.validate()
+        if !problems.isEmpty { lastEditMessage = "\(label) left \(problems.count) problem(s): \(problems[0])" }
+        #endif
     }
 
-    private func replaceModel(_ model: Piece) {
+    // MARK: Drafts (crash safety): every edit writes the model to Application Support; opening a
+    // document with a newer draft than the server copy offers to restore it.
+
+    private static var draftsDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("studio.swara.idtap/drafts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    private var draftURL: URL { Self.draftsDir.appendingPathComponent(summary.id.replacingOccurrences(of: "/", with: "_") + ".json") }
+    /// True when a draft exists that is newer than the copy this document was loaded from.
+    var hasDraft: Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: draftURL.path),
+              let mod = attrs[.modificationDate] as? Date else { return false }
+        if let base = loadedDateModified, mod <= base { return false }
+        return true
+    }
+
+    private func writeDraft(_ model: Piece) {
+        let data = model.toJSON().serializedData()
+        let url = draftURL
+        DispatchQueue.global(qos: .utility).async { try? data.write(to: url, options: .atomic) }
+    }
+
+    func discardDraft() { try? FileManager.default.removeItem(at: draftURL) }
+
+    /// Replace the model with the on-disk draft (kept as an undoable step).
+    func restoreDraft() {
+        guard let data = try? Data(contentsOf: draftURL), let obj = try? JSONValue.parse(data) else { return }
+        let draft = Piece.fromJSON(obj, ragaRules: loadedRules)
+        applyEdit("Restore draft") { $0 = draft }
+    }
+
+    private func replaceModel(_ model: Piece, changedTrack: Int? = nil, changedPhrases: Set<Int>? = nil) {
+        writeDraft(model)
         let t = playheadTime
-        var rebuilt = LoadedPiece.make(from: model)
+        var rebuilt = LoadedPiece.make(from: model, previous: piece?.description,
+                                       changedTrack: changedTrack, changedPhrases: changedPhrases)
         if let d = engine?.recordingDuration, d > rebuilt.duration { rebuilt.duration = d }
         piece = rebuilt
         engine?.load(score: rebuilt.score)
@@ -179,31 +235,39 @@ final class DocumentSession {
     func deleteSelection() {
         let locs = selectedLocations
         guard !locs.isEmpty else { return }
-        applyEdit("Delete") { try $0.deleteTrajectories(at: locs) }
+        applyEdit("Delete", track: locs.first?.track, phrases: Set(locs.map(\.phraseIdx))) { try $0.deleteTrajectories(at: locs) }
         selection = []
     }
 
     func insertSilent(left: Bool) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
-        applyEdit(left ? "Insert silence left" : "Insert silence right") {
+        applyEdit(left ? "Insert silence left" : "Insert silence right", track: loc.track, phrases: [loc.phraseIdx]) {
             if left { try $0.insertSilentTrajectoryLeft(at: loc) } else { try $0.insertSilentTrajectoryRight(at: loc) }
         }
     }
 
     func insertFixed(left: Bool) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
-        applyEdit(left ? "Insert fixed left" : "Insert fixed right") {
+        applyEdit(left ? "Insert fixed left" : "Insert fixed right", track: loc.track, phrases: [loc.phraseIdx]) {
             if left { try $0.insertFixedTrajectoryLeft(at: loc) } else { try $0.insertFixedTrajectoryRight(at: loc) }
         }
     }
 
     func nudgeSelectedSlope(up: Bool) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
-        applyEdit("Slope") { try $0.nudgeSlope(at: loc, up ? .up : .down) }
+        applyEdit("Slope", track: loc.track, phrases: [loc.phraseIdx]) { try $0.nudgeSlope(at: loc, up ? .up : .down) }
     }
 
     /// Control points of the single selected trajectory, for the canvas to draw.
     var dragHandles: [DragHandle] {
+        if editMode == .meter, let p = piece {
+            // Pulses of the meter under the playhead (else the first meter), drawn on the Sa line.
+            guard let m = meter(at: playheadTime) ?? meters.first else { return [] }
+            let row = log2(max(p.fundamental, 20))
+            return m.allPulses.enumerated().map { i, pulse in
+                DragHandle(trajectoryID: "meter:\(m.uniqueId):\(pulse.uniqueId)", index: i, time: pulse.realTime, logFreq: row)
+            }
+        }
         if editMode == .draw {
             return pendingPoints.enumerated().map { DragHandle(trajectoryID: "pending", index: $0.offset, time: $0.element.time, logFreq: $0.element.logFreq) }
         }
@@ -220,6 +284,13 @@ final class DocumentSession {
     }
 
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        if handle.trajectoryID.hasPrefix("meter:") {
+            let parts = handle.trajectoryID.split(separator: ":").map(String.init)
+            guard parts.count == 3 else { return }
+            let delta = time - handle.time
+            editMeter(id: parts[1], "Move pulse") { try $0.offsetPulse(parts[2], by: delta) }
+            return
+        }
         if handle.trajectoryID == "pending" {
             guard pendingPoints.indices.contains(handle.index) else { return }
             pendingPoints[handle.index] = TrajectoryPoint(time: time, logFreq: logFreq)
@@ -228,12 +299,13 @@ final class DocumentSession {
         }
         guard let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { return }
         var applied: (time: Double, logFreq: Double)? = nil
-        applyEdit("Move point") { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq) }
+        applyEdit("Move point", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq) }
         selectedDot = handle.index
         if let a = applied { auditionPitch(track: loc.track, logFreq: a.logFreq) }
     }
 
     func clickHandle(_ handle: DragHandle) {
+        if handle.trajectoryID.hasPrefix("meter:") { seek(to: handle.time); return }
         if handle.trajectoryID == "pending" {
             pendingPoints.remove(at: handle.index)   // click a pending point to drop it
             return
@@ -257,7 +329,7 @@ final class DocumentSession {
             return
         }
         var applied: (time: Double, logFreq: Double)? = nil
-        applyEdit("Nudge") { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam) }
+        applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam) }
         if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
     }
 
@@ -269,14 +341,34 @@ final class DocumentSession {
     /// Index of the phrase containing `time` on `track`.
     func phraseIndex(at time: Double, track: Int) -> Int? {
         guard let model = piece?.model, model.phraseGrid.indices.contains(track) else { return nil }
-        let phrases = model.phraseGrid[track]
-        return phrases.lastIndex { ($0.startTime ?? 0) <= time + 1e-9 }
+        let i = model.phraseIdxFromTime(time, track: track)
+        return i >= 0 ? i : nil
     }
 
     func insertPhraseDivision(at time: Double) {
         guard let pIdx = phraseIndex(at: time, track: editingTrack) else { return }
         let track = editingTrack
-        applyEdit("Phrase division") { _ = try $0.insertPhraseDivision(track: track, phraseIdx: pIdx, at: time) }
+        applyEdit("Phrase division", track: track) { _ = try $0.insertPhraseDivision(track: track, phraseIdx: pIdx, at: time) }
+    }
+
+    func deletePhraseDivision(track: Int, phraseIdx: Int) {
+        guard phraseIdx > 0 else { return }
+        applyEdit("Delete phrase division", track: track) { try $0.deletePhraseDivision(track: track, phraseIdx: phraseIdx) }
+    }
+    func toggleSectionStart(track: Int, phraseIdx: Int) {
+        guard let m = piece?.model, m.phraseGrid.indices.contains(track), m.phraseGrid[track].indices.contains(phraseIdx) else { return }
+        let now = m.phraseGrid[track][phraseIdx].isSectionStart ?? (phraseIdx == 0)
+        applyEdit("Section start", track: track) { try $0.setSectionStart(track: track, phraseIdx: phraseIdx, !now) }
+    }
+    func nudgePhraseDivision(track: Int, phraseIdx: Int, by amount: Int) {
+        guard phraseIdx > 0 else { return }
+        applyEdit("Nudge phrase division", track: track) { try $0.nudgePhraseDivision(track: track, phraseIdx: phraseIdx, by: amount) }
+    }
+    func removeChikari(track: Int, near time: Double) {
+        guard let model = piece?.model else { return }
+        let all = model.allDisplayChikaris(track: track)
+        guard let c = all.min(by: { abs($0.time - time) < abs($1.time - time) }), abs(c.time - time) < 0.05 else { return }
+        applyEdit("Remove chikari", track: track, phrases: [c.phraseIdx]) { try $0.removeChikari(uniqueId: c.uniqueId) }
     }
 
     /// Deletes the division that starts the phrase at `time` (merging it into the previous one).
@@ -298,7 +390,7 @@ final class DocumentSession {
             insertPhraseDivision(at: time)
         case .chikaris:
             insertChikari(at: time)
-        case .region:
+        case .region, .meter:
             break   // the canvas draws the region and reports it through onRegionChange
         case .draw:
             pendingPoints.append(TrajectoryPoint(time: time, logFreq: logFreq))
@@ -312,8 +404,10 @@ final class DocumentSession {
         guard pendingPoints.count >= 2 else { lastEditMessage = "Click at least two points"; return }
         let pts = pendingPoints
         let track = editingTrack, id = drawShapeID
+        var opts = NewTrajectoryOptions()
+        opts.stringIdx = editingString
         var made: TrajectoryLocation? = nil
-        applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id) }
+        applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
         if made != nil {
             pendingPoints = []
             if let loc = made, let t = piece?.model?.trajectory(at: loc) { selection = [t.uniqueId] }
@@ -366,9 +460,9 @@ final class DocumentSession {
 
     func pasteAtPlayhead() {
         guard let clip = clipboard else { return }
-        let track = editingTrack, t = playheadTime
+        let track = editingTrack, t = playheadTime, str = editingString
         var pasted: [TrajectoryLocation] = []
-        applyEdit("Paste") { pasted = try $0.pasteTrajectories(clip, track: track, at: t) }
+        applyEdit("Paste") { pasted = try $0.pasteTrajectories(clip, track: track, at: t, stringIdx: str) }
         if !pasted.isEmpty, let model = piece?.model {
             selection = Set(pasted.compactMap { model.trajectory(at: $0)?.uniqueId })
         }
@@ -377,7 +471,7 @@ final class DocumentSession {
     func insertChikari(at time: Double) {
         guard let pIdx = phraseIndex(at: time, track: editingTrack) else { return }
         let track = editingTrack
-        applyEdit("Chikari") { _ = try $0.insertChikari(track: track, phraseIdx: pIdx, at: time) }
+        applyEdit("Chikari", track: track, phrases: [pIdx]) { _ = try $0.insertChikari(track: track, phraseIdx: pIdx, at: time) }
     }
 
     func removeChikari(near time: Double) {
@@ -389,7 +483,7 @@ final class DocumentSession {
 
     func retypeSelected(to id: Int) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
-        applyEdit("Change type") { try $0.retypeTrajectory(at: loc, to: id) }
+        applyEdit("Change type", track: loc.track, phrases: [loc.phraseIdx]) { try $0.retypeTrajectory(at: loc, to: id) }
     }
 
     /// The single selected trajectory's model value, if any.
@@ -400,22 +494,22 @@ final class DocumentSession {
 
     func setVibratoSelected(_ v: VibratoObject) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
-        applyEdit("Vibrato") { try $0.setVibrato(at: loc, v) }
+        applyEdit("Vibrato", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setVibrato(at: loc, v) }
     }
 
     func setDampenSelected(_ on: Bool) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
-        applyEdit("Dampen") { try $0.setDampen(at: loc, on) }
+        applyEdit("Dampen", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setDampen(at: loc, on) }
     }
 
     func setVowelSelected(_ v: String) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
-        applyEdit("Vowel") { try $0.setVowel(at: loc, v) }
+        applyEdit("Vowel", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setVowel(at: loc, v) }
     }
 
     func setConsonantSelected(_ c: String?, start: Bool) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
-        applyEdit(start ? "Start consonant" : "End consonant") {
+        applyEdit(start ? "Start consonant" : "End consonant", track: loc.track, phrases: [loc.phraseIdx]) {
             if start { try $0.setStartConsonant(at: loc, c) } else { try $0.setEndConsonant(at: loc, c) }
         }
     }
@@ -439,6 +533,119 @@ final class DocumentSession {
         applyEdit("Nudge phrase division") { try $0.nudgePhraseDivision(track: track, phraseIdx: pIdx, by: amount) }
     }
 
+    // MARK: Phrase and section labels
+
+    /// Index of the phrase under the playhead on the editing track.
+    var currentPhraseIdx: Int? { phraseIndex(at: playheadTime, track: editingTrack) }
+    var currentPhrase: Phrase? {
+        guard let i = currentPhraseIdx, let m = piece?.model, m.phraseGrid.indices.contains(editingTrack),
+              m.phraseGrid[editingTrack].indices.contains(i) else { return nil }
+        return m.phraseGrid[editingTrack][i]
+    }
+    var currentSectionIdx: Int? {
+        guard let i = currentPhraseIdx, let m = piece?.model else { return nil }
+        return Self.containingSection(m, track: editingTrack, phraseIdx: i)
+    }
+    /// The section a phrase belongs to (sIdxFromPIdx): last section start at or before it.
+    static func containingSection(_ m: Piece, track: Int, phraseIdx: Int) -> Int? {
+        let starts = m.sectionStartsGridComputed
+        guard starts.indices.contains(track) else { return nil }
+        return starts[track].lastIndex { phraseIdx >= $0 } ?? 0
+    }
+    /// The section categorisation JSON of the current section (group → key → Bool).
+    var currentSectionCategorization: [String: JSONValue]? {
+        guard let s = currentSectionIdx, let m = piece?.model, m.sectionCatGrid.indices.contains(editingTrack),
+              m.sectionCatGrid[editingTrack].indices.contains(s) else { return nil }
+        return m.sectionCatGrid[editingTrack][s].objectValue
+    }
+    static let sectionTopLevels = ["Pre-Chiz Alap", "Alap", "Composition", "Improvisation", "Other", "None"]
+
+    func setPhraseCategory(_ group: PhraseCategoryGroup, _ key: String, _ on: Bool) {
+        guard let i = currentPhraseIdx else { return }
+        let t = editingTrack
+        applyEdit("Phrase label") { try $0.setPhraseCategory(track: t, phraseIdx: i, group, key, on) }
+    }
+    func setAdHocPhraseCategory(index: Int, _ value: String) {
+        guard let i = currentPhraseIdx else { return }
+        let t = editingTrack
+        applyEdit("Phrase label") { try $0.setAdHocPhraseCategory(track: t, phraseIdx: i, index: index, value) }
+    }
+    func setSectionTopLevel(_ level: String) {
+        guard let s = currentSectionIdx else { return }
+        let t = editingTrack
+        applyEdit("Section label") { try $0.setSectionTopLevel(track: t, sectionIdx: s, level) }
+    }
+    func setSectionChoice(group: String, choice: String) {
+        guard let s = currentSectionIdx else { return }
+        let t = editingTrack
+        applyEdit("Section label") { try $0.setSectionChoice(track: t, sectionIdx: s, group: group, choice: choice) }
+    }
+
+    // MARK: Tuning
+
+    var ragaDegreeLetters: [String] { piece?.model?.raga.sargamLetters ?? [] }
+    func centsDeviation(at i: Int) -> Double { piece?.model?.raga.centsDeviation(at: i) ?? 0 }
+    func setSaFrequency(_ hz: Double) { applyEdit("Sa frequency") { try $0.setSaFrequency(hz) } }
+    func setCentsDeviation(at i: Int, _ cents: Double) { applyEdit("Tuning") { try $0.setRagaCentsDeviation(at: i, cents: cents) } }
+    func resetTunings() { applyEdit("Reset tuning") { $0.resetRagaTunings() } }
+
+    // MARK: Assemblages
+
+    var assemblages: [Assemblage] { (try? piece?.model?.assemblages()) ?? [] }
+    var selectedAssemblageID: String?
+    var selectedAssemblage: Assemblage? { assemblages.first { $0.id == selectedAssemblageID } }
+
+    func createAssemblage(name: String) {
+        let t = editingTrack
+        var made: String? = nil
+        applyEdit("New assemblage") { made = try $0.createAssemblage(track: t, name: name) }
+        if let id = made { selectedAssemblageID = id }
+    }
+    func deleteAssemblage(id: String) { applyEdit("Delete assemblage") { try $0.deleteAssemblage(id: id) }; if selectedAssemblageID == id { selectedAssemblageID = nil } }
+    func renameAssemblage(id: String, _ name: String) { applyEdit("Rename assemblage") { try $0.renameAssemblage(id: id, name) } }
+    func addStrand(to id: String, label: String) { applyEdit("Add strand") { _ = try $0.addStrand(toAssemblage: id, label: label) } }
+    func removeStrand(from id: String, strandId: String) { applyEdit("Remove strand") { try $0.removeStrand(fromAssemblage: id, strandId: strandId) } }
+    func renameStrand(in id: String, strandId: String, _ label: String) { applyEdit("Rename strand") { try $0.renameStrand(inAssemblage: id, strandId: strandId, label) } }
+    /// Adds the phrase under the playhead to the assemblage (loose, or into a strand).
+    func addCurrentPhrase(to id: String, strandId: String?) {
+        guard let ph = currentPhrase else { return }
+        applyEdit("Add phrase") { try $0.addPhrase(toAssemblage: id, phraseId: ph.uniqueId, strandId: strandId) }
+    }
+    func movePhrase(in id: String, phraseId: String, toStrand strandId: String?) {
+        applyEdit("Move phrase") { try $0.movePhrase(inAssemblage: id, phraseId: phraseId, toStrand: strandId) }
+    }
+    func removePhrase(from id: String, phraseId: String) {
+        applyEdit("Remove phrase") { try $0.removePhrase(fromAssemblage: id, phraseId: phraseId) }
+    }
+    func phraseTitle(_ phraseId: String) -> String {
+        guard let m = piece?.model else { return phraseId }
+        for track in m.phraseGrid { if let i = track.firstIndex(where: { $0.uniqueId == phraseId }) { return "Phrase \(i + 1)" } }
+        return phraseId
+    }
+    func seekToPhrase(_ phraseId: String) {
+        guard let m = piece?.model else { return }
+        for track in m.phraseGrid { if let ph = track.first(where: { $0.uniqueId == phraseId }) { seek(to: ph.startTime ?? 0); return } }
+    }
+
+    // MARK: Analysis
+
+    var queryAnswers: [QueryAnswer] = []
+    var queryMessage: String?
+
+    func runQuery(_ options: QueryOptions) {
+        guard let model = piece?.model else { return }
+        var o = options
+        o.instrumentIdx = min(editingTrack, max(0, model.phraseGrid.count - 1))
+        do {
+            let q = try Query(piece: model, options: o)
+            queryAnswers = q.queryAnswers
+            queryMessage = "\(queryAnswers.count) matches"
+        } catch {
+            queryAnswers = []
+            queryMessage = "\(error)"
+        }
+    }
+
     // MARK: Meters
 
     var meters: [Meter] { piece?.model?.meters ?? [] }
@@ -447,18 +654,18 @@ final class DocumentSession {
         guard let m = Meter.fromTala(tala, startTime: startTime ?? playheadTime, tempo: tempo, repetitions: max(1, repetitions)) else {
             lastEditMessage = "Unknown tala \(tala)"; return
         }
-        applyEdit("Add meter") { try $0.addMeter(m) }
+        applyEdit("Add meter", track: 0, phrases: []) { try $0.addMeter(m) }
     }
 
     func removeMeter(id: String) {
-        applyEdit("Remove meter") { try $0.removeMeter(id: id) }
+        applyEdit("Remove meter", track: 0, phrases: []) { try $0.removeMeter(id: id) }
     }
 
     /// Edit one meter by value and write it back.
     func editMeter(id: String, _ label: String, _ op: (inout Meter) throws -> Void) {
         guard var m = meters.first(where: { $0.uniqueId == id }) else { return }
         do { try op(&m) } catch { lastEditMessage = "\(label): \(error)"; return }
-        applyEdit(label) { try $0.updateMeter(m) }
+        applyEdit(label, track: 0, phrases: []) { try $0.updateMeter(m) }
     }
 
     /// The meter whose span contains `time`, if any.
@@ -473,10 +680,11 @@ final class DocumentSession {
     }
 
     func markerClick(_ marker: DisplayMarker) {
-        if marker.kind == .phraseDivision, editMode == .phraseDivisions {
-            deletePhraseDivision(near: marker.time)
+        if marker.kind == .phraseDivision || marker.kind == .sectionStart, editMode == .phraseDivisions {
+            if let p = marker.phraseIdx { deletePhraseDivision(track: marker.layer, phraseIdx: p) }
+            else { deletePhraseDivision(near: marker.time) }
         } else if marker.kind == .chikari, editMode == .chikaris {
-            removeChikari(near: marker.time)
+            removeChikari(track: marker.layer, near: marker.time)
         } else {
             seek(to: marker.time)
         }
@@ -490,7 +698,7 @@ final class DocumentSession {
             let sel: () -> Void = { [weak self] in self?.selectTrajectory(id, extend: false) }
             items.append(ContextMenuItem("Select") { sel() })
             items.append(.separator)
-            items.append(.submenu("Change Type", Trajectory.names.enumerated().filter { $0.offset != 11 }.map { idx, name in
+            items.append(.submenu("Change Type", Trajectory.names.enumerated().filter { $0.offset != 12 }.map { idx, name in
                 ContextMenuItem(name, isChecked: idx == t.id) { [weak self] in sel(); self?.retypeSelected(to: idx) }
             }))
             let isVocal = model.instrumentation.indices.contains(loc.track) &&
@@ -517,12 +725,13 @@ final class DocumentSession {
             items.append(.separator)
             items.append(ContextMenuItem("Delete Trajectory") { [weak self] in sel(); self?.deleteSelection() })
         } else if let m = marker, m.kind == .phraseDivision || m.kind == .sectionStart {
-            let mt = m.time
-            items.append(ContextMenuItem("Toggle Section Start") { [weak self] in self?.toggleSectionStart(near: mt) })
-            items.append(ContextMenuItem("Nudge Division Left (one trajectory)") { [weak self] in self?.nudgePhraseDivision(near: mt, by: -1) })
-            items.append(ContextMenuItem("Nudge Division Right (one trajectory)") { [weak self] in self?.nudgePhraseDivision(near: mt, by: 1) })
+            let track = m.layer
+            let pIdx = m.phraseIdx ?? phraseIndex(at: m.time + 1e-6, track: track) ?? 0
+            items.append(ContextMenuItem("Toggle Section Start") { [weak self] in self?.toggleSectionStart(track: track, phraseIdx: pIdx) })
+            items.append(ContextMenuItem("Nudge Division Left (one trajectory)", isEnabled: pIdx > 0) { [weak self] in self?.nudgePhraseDivision(track: track, phraseIdx: pIdx, by: -1) })
+            items.append(ContextMenuItem("Nudge Division Right (one trajectory)", isEnabled: pIdx > 0) { [weak self] in self?.nudgePhraseDivision(track: track, phraseIdx: pIdx, by: 1) })
             items.append(.separator)
-            items.append(ContextMenuItem("Delete Phrase Division") { [weak self] in self?.deletePhraseDivision(near: mt) })
+            items.append(ContextMenuItem("Delete Phrase Division", isEnabled: pIdx > 0) { [weak self] in self?.deletePhraseDivision(track: track, phraseIdx: pIdx) })
         } else if let m = marker, m.kind == .meterPulse, let meter = meter(at: m.time) {
             let id = meter.uniqueId
             items.append(ContextMenuItem("Tempo +1 bpm") { [weak self] in self?.editMeter(id: id, "Tempo") { try $0.adjustTempo($0.tempo + 1) } })
@@ -534,8 +743,8 @@ final class DocumentSession {
             items.append(.separator)
             items.append(ContextMenuItem("Remove Meter") { [weak self] in self?.removeMeter(id: id) })
         } else if let m = marker, m.kind == .chikari {
-            let mt = m.time
-            items.append(ContextMenuItem("Remove Chikari") { [weak self] in self?.removeChikari(near: mt) })
+            let mt = m.time, track = m.layer
+            items.append(ContextMenuItem("Remove Chikari") { [weak self] in self?.removeChikari(track: track, near: mt) })
         } else {
             items.append(ContextMenuItem(String(format: "Add Phrase Division at %.2f s", time)) { [weak self] in self?.insertPhraseDivision(at: time) })
             items.append(ContextMenuItem(String(format: "Add Chikari at %.2f s", time)) { [weak self] in self?.insertChikari(at: time) })
@@ -551,14 +760,47 @@ final class DocumentSession {
         }
     }
 
-    /// POST the current model back as the web's `updateTranscription` does.
-    func save() async {
+    /// Problems the loader would trip over; shown before a save.
+    var validationProblems: [String] { piece?.model?.validate() ?? [] }
+    /// What changed on the server since this document was opened (empty = safe to save).
+    var conflictSummary: [String] = []
+
+    /// POST the current model back as the web's `updateTranscription` does, after checking
+    /// that nobody else saved a newer copy in the meantime.
+    func save(force: Bool = false) async {
         guard canSave, let model = piece?.model else { return }
-        let json = model.toJSON().serializedData()
+        let problems = model.validate()
+        if !problems.isEmpty {
+            lastEditMessage = "Not saved: \(problems.count) problem(s) — \(problems[0])"
+            return
+        }
         do {
             guard let real = (client as? DemoAwareClient)?.inner as? IDTAPClient else { throw IDTAPAPIError.notSignedIn }
-            _ = try await real.updateTranscription(pieceJSON: json)
+            if !force, let baseline = loadedDateModified {
+                let serverData = try await real.transcriptionJSON(id: summary.id)
+                if let serverObj = try? JSONValue.parse(serverData) {
+                    let server = Piece.fromJSON(serverObj, ragaRules: loadedRules)
+                    if server.dateModified > baseline {
+                        conflictSummary = server.summaryOfDifferences(from: loadedModel ?? model)
+                        lastEditMessage = "Someone saved a newer copy (\(conflictSummary.count) differences). Save again to overwrite."
+                        loadedDateModified = nil   // the next Save proceeds
+                        return
+                    }
+                }
+            }
+            let json = model.toJSON().serializedData()
+            let result = try await real.updateTranscription(pieceJSON: json)
+            if let obj = try? JSONSerialization.jsonObject(with: result) as? [String: Any],
+               let dm = obj["dateModified"] as? String, let d = WireDate.parse(string: dm) {
+                loadedDateModified = d
+            } else {
+                loadedDateModified = Date()
+            }
+            if let d = loadedDateModified { piece?.model?.dateModified = d }
+            loadedModel = piece?.model
             isDirty = false
+            conflictSummary = []
+            discardDraft()
             lastEditMessage = "Saved"
         } catch {
             lastEditMessage = "Save failed: \(error)"
@@ -569,10 +811,10 @@ final class DocumentSession {
 
     /// Phrase start times from the display markers (the first phrase starts at 0).
     var phraseStarts: [Double] {
-        guard let p = piece else { return [] }
-        var starts = p.display.markers.filter { $0.kind == .phraseDivision }.map(\.time)
-        starts.append(0)
-        return Array(Set(starts)).sorted()
+        guard let m = piece?.model, m.phraseGrid.indices.contains(editingTrack) else {
+            return piece.map { p in Array(Set(p.display.markers.filter { $0.kind == .phraseDivision }.map(\.time) + [0])).sorted() } ?? []
+        }
+        return m.durStarts(track: editingTrack)
     }
 
     func goToNextPhrase() {
@@ -599,6 +841,9 @@ final class DocumentSession {
             status = "Decoding…"
             let loaded = try pieces.load(json: json, ragaRules: rules)
             piece = loaded
+            loadedDateModified = loaded.model?.dateModified
+            loadedModel = loaded.model
+            loadedRules = rules.flatMap { try? JSONValue.parse($0) }
             viewport = Viewport(timeStart: 0, timeEnd: min(30, max(5, loaded.duration)),
                                 logFreqMin: loaded.initialLogFreqRange.lowerBound,
                                 logFreqMax: loaded.initialLogFreqRange.upperBound)
@@ -759,6 +1004,16 @@ final class DocumentSession {
         span = min(max(2, span), max(2, piece.duration))
         let frac = (anchor - viewport.timeStart) / max(viewport.timeSpan, 1e-9)
         var start = anchor - frac * span
+        start = min(max(0, start), max(0, piece.duration - span))
+        viewport.timeStart = start
+        viewport.timeEnd = start + span
+    }
+
+    /// Overview strip click: put `t` in the middle of the view (one jump).
+    func centerViewport(on t: Double) {
+        guard let piece else { return }
+        let span = viewport.timeSpan
+        var start = t - span / 2
         start = min(max(0, start), max(0, piece.duration - span))
         viewport.timeStart = start
         viewport.timeEnd = start + span

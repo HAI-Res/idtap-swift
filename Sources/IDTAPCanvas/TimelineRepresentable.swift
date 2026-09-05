@@ -44,6 +44,10 @@ public struct TimelineConfiguration {
     public var regionMode: Bool = false
     /// A short plate in a fixed corner; the app usually fills it from `onHover`.
     public var tooltipText: String? = nil
+    /// A pinned plate in the opposite corner (a legend, the region's length…).
+    public var legendText: String? = nil
+    /// Draw-mode preview: a static dashed polyline through these points.
+    public var pendingPoints: [SIMDPoint] = []
 
     public init(displayPiece: DisplayPiece? = nil,
                 spectrogram: SpectrogramData? = nil,
@@ -61,7 +65,9 @@ public struct TimelineConfiguration {
                 selectedHandleIndex: Int? = nil,
                 region: (Double, Double)? = nil,
                 regionMode: Bool = false,
-                tooltipText: String? = nil) {
+                tooltipText: String? = nil,
+                legendText: String? = nil,
+                pendingPoints: [SIMDPoint] = []) {
         self.displayPiece = displayPiece
         self.spectrogram = spectrogram
         self.melograph = melograph
@@ -79,6 +85,8 @@ public struct TimelineConfiguration {
         self.region = region
         self.regionMode = regionMode
         self.tooltipText = tooltipText
+        self.legendText = legendText
+        self.pendingPoints = pendingPoints
     }
 }
 
@@ -166,6 +174,8 @@ public struct TimelineRepresentable {
         if !idtapRegionsEqual(view.region, c.region) { view.region = c.region }
         if view.regionMode != c.regionMode { view.regionMode = c.regionMode }
         if view.tooltipText != c.tooltipText { view.tooltipText = c.tooltipText }
+        if view.legendText != c.legendText { view.legendText = c.legendText }
+        if view.pendingPoints != c.pendingPoints { view.pendingPoints = c.pendingPoints }
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
@@ -279,6 +289,78 @@ public struct PitchAxisRepresentable {
         v.viewport = viewport
     }
 }
+
+/// The overview strip as a SwiftUI view: give it the piece, the current viewport, and a
+/// handler that recentres the timeline.
+public struct OverviewStripRepresentable {
+    public var viewport: Viewport
+    public var displayPiece: DisplayPiece?
+    public var spectrogram: SpectrogramData?
+    public var showsSpectrogram: Bool
+    public var colormap: Colormap
+    public var intensityPower: Double
+    public var style: CanvasStyle
+    public var options: DisplayOptions
+    public var onCenterRequest: ((Double) -> Void)?
+
+    public init(viewport: Viewport,
+                displayPiece: DisplayPiece? = nil,
+                spectrogram: SpectrogramData? = nil,
+                showsSpectrogram: Bool = true,
+                colormap: Colormap = .greys,
+                intensityPower: Double = 1,
+                style: CanvasStyle = CanvasStyle(),
+                options: DisplayOptions = DisplayOptions(),
+                onCenterRequest: ((Double) -> Void)? = nil) {
+        self.viewport = viewport
+        self.displayPiece = displayPiece
+        self.spectrogram = spectrogram
+        self.showsSpectrogram = showsSpectrogram
+        self.colormap = colormap
+        self.intensityPower = intensityPower
+        self.style = style
+        self.options = options
+        self.onCenterRequest = onCenterRequest
+    }
+
+    fileprivate func configure(_ v: OverviewStripView) {
+        // Same cheap identity as the timeline: the thumbnail is only rebuilt when the piece
+        // really changed, never on every SwiftUI update.
+        if idtapFingerprint(v.displayPiece) != idtapFingerprint(displayPiece) { v.displayPiece = displayPiece }
+        if v.spectrogram?.cols != spectrogram?.cols || v.spectrogram?.rows != spectrogram?.rows
+            || (v.spectrogram == nil) != (spectrogram == nil) {
+            v.spectrogram = spectrogram
+        }
+        if v.showsSpectrogram != showsSpectrogram { v.showsSpectrogram = showsSpectrogram }
+        if v.colormap != colormap { v.colormap = colormap }
+        if v.intensityPower != intensityPower { v.intensityPower = intensityPower }
+        if v.options != options { v.options = options }
+        v.onCenterRequest = onCenterRequest
+        v.viewport = viewport
+    }
+}
+
+#if canImport(AppKit)
+extension OverviewStripRepresentable: NSViewRepresentable {
+    public func makeNSView(context: Context) -> OverviewStripView {
+        let v = OverviewStripView(frame: CGRect(x: 0, y: 0, width: 800, height: 72))
+        v.style = style
+        configure(v)
+        return v
+    }
+    public func updateNSView(_ v: OverviewStripView, context: Context) { configure(v) }
+}
+#elseif canImport(UIKit)
+extension OverviewStripRepresentable: UIViewRepresentable {
+    public func makeUIView(context: Context) -> OverviewStripView {
+        let v = OverviewStripView(frame: CGRect(x: 0, y: 0, width: 800, height: 72))
+        v.style = style
+        configure(v)
+        return v
+    }
+    public func updateUIView(_ v: OverviewStripView, context: Context) { configure(v) }
+}
+#endif
 
 #if canImport(AppKit)
 extension TimeAxisRepresentable: NSViewRepresentable {

@@ -1,0 +1,48 @@
+{
+  "duration": 1.6,
+  "meterPulses": [],
+  "name": "sitar-pluck-dampen",
+  "renderSeconds": 1.6,
+  "summary": "Two plucks with a dampen between them. Checks articulation timing and the cutoff dip that mutes the string.",
+  "tracks": [
+    {
+      "instrument": "sitar",
+      "instrumentationName": "Sitar",
+      "strings": [
+        {
+          "segments": [
+            {
+              "articulations": [
+                {
+                  "amplitude": 0.5,
+                  "kind": "pluck",
+                  "time": 0.1
+                },
+                {
+                  "amplitude": 0.0,
+                  "kind": "dampen",
+                  "time": 0.6
+                },
+                {
+                  "amplitude": 0.5,
+                  "kind": "pluck",
+                  "time": 1.0
+                }
+              ],
+              "duration": 1.6,
+              "fromSilence": true,
+              "start": 0,
+              "sweep": {
+                "fromHz": 220,
+                "points": 321,
+                "toHz": 220
+              },
+              "toSilence": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "tuningTones": []
+}

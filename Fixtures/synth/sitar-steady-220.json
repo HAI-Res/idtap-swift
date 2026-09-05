@@ -1,0 +1,38 @@
+{
+  "duration": 2.0,
+  "meterPulses": [],
+  "name": "sitar-steady-220",
+  "renderSeconds": 2.0,
+  "summary": "One sitar string held at 220 Hz and plucked at 10 ms. The baseline: both implementations should agree on this pitch to well inside a cent.",
+  "tracks": [
+    {
+      "instrument": "sitar",
+      "instrumentationName": "Sitar",
+      "strings": [
+        {
+          "segments": [
+            {
+              "articulations": [
+                {
+                  "amplitude": 0.5,
+                  "kind": "pluck",
+                  "time": 0.01
+                }
+              ],
+              "duration": 2.0,
+              "fromSilence": true,
+              "start": 0,
+              "sweep": {
+                "fromHz": 220,
+                "points": 401,
+                "toHz": 220
+              },
+              "toSilence": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "tuningTones": []
+}

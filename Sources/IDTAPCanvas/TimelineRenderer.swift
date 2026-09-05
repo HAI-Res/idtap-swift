@@ -19,6 +19,10 @@ public struct TimelineRenderer {
     /// True when the context already has a top-left origin (NSView with `isFlipped`, UIView,
     /// a bitmap context the caller flipped). False for a raw CGBitmapContext.
     public var flipped: Bool
+    /// Text matrix orientation. In an NSView's own flipped drawing the y-down CTM needs a flipped
+    /// text matrix to keep glyphs upright; a CALayer delegate context on macOS does not — it
+    /// mirrors glyphs when the matrix is flipped. The view sets this per drawing path.
+    public var textMatrixFlipped: Bool = true
     /// Points below which consecutive trajectory samples are dropped when building the screen
     /// path. At 0.75 pt the polyline is visually identical and a zoomed-out frame costs a
     /// fraction of the samples.
@@ -48,7 +52,7 @@ public struct TimelineRenderer {
             ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
             ctx.scaleBy(x: 1, y: -1)
         }
-        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)   // upright text in a top-left-origin space
+        ctx.textMatrix = textMatrixFlipped ? CGAffineTransform(scaleX: 1, y: -1) : .identity   // upright text in a top-left-origin space
         ctx.clip(to: rect)
         if options.sargamLines, let cache {
             drawSargamLines(in: ctx, rect: rect, viewport: viewport, cache: cache)
@@ -230,9 +234,20 @@ public struct TimelineRenderer {
                 drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time,
                                  color: style.phraseDivisionColor, width: 1, dash: [4, 3])
             case .sectionStart:
+                // A section boundary is not a phrase division: heavier, solid, and named.
                 guard options.phraseDivisions else { continue }
                 drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time,
-                                 color: style.sectionStartColor, width: 2, dash: [])
+                                 color: style.sectionStartColor, width: style.sectionStartWidth, dash: [])
+                if let text = m.text, !text.isEmpty {
+                    let x = viewport.x(forTime: m.time, in: rect)
+                    let width = textWidth(text, size: style.sectionLabelFontSize)
+                    // Sits to the right of its line, or flips to the left at the edge of the view.
+                    let flip = x + width + 8 > rect.maxX
+                    drawText(text, in: ctx,
+                             at: CGPoint(x: flip ? x - 4 : x + 4, y: rect.minY + style.sectionLabelFontSize + 2),
+                             size: style.sectionLabelFontSize, color: style.sectionStartColor,
+                             anchor: flip ? .rightBaseline : .leftBaseline)
+                }
             case .meterPulse:
                 guard options.meter else { continue }
                 drawMeterPulse(in: ctx, rect: rect, viewport: viewport, marker: m)
@@ -268,6 +283,7 @@ public struct TimelineRenderer {
                          size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
                          strokeColor: stroke, strokeWidth: strokeWidth)
             default:
+                guard options.glyphMarkers else { continue }
                 drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m,
                                 selected: m.isSelected(in: selection))
             }
@@ -431,6 +447,89 @@ public struct TimelineRenderer {
         ctx.restoreGState()
     }
 
+    /// Small grips at the top and bottom of each region edge, so it reads as draggable.
+    public func drawRegionGrips(in ctx: CGContext, rect: CGRect, viewport: Viewport,
+                                region: ClosedRange<Double>, gripLength: CGFloat = 14) {
+        ctx.saveGState()
+        ctx.setStrokeColor(style.regionColor)
+        ctx.setLineWidth(style.regionEdgeWidth * 2)
+        ctx.setLineCap(.round)
+        for time in [region.lowerBound, region.upperBound] {
+            guard viewport.containsTime(time) else { continue }
+            let x = viewport.x(forTime: time, in: rect).rounded() + 0.5
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x, y: rect.minY + 2))
+            ctx.addLine(to: CGPoint(x: x, y: rect.minY + 2 + gripLength))
+            ctx.move(to: CGPoint(x: x, y: rect.maxY - 2 - gripLength))
+            ctx.addLine(to: CGPoint(x: x, y: rect.maxY - 2))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    /// The dashed line a region edge leaves under the pointer while it is being dragged. The
+    /// region itself does not move until release — the same ghost-until-release rule the drag
+    /// dots follow, for the same reason.
+    public func drawRegionEdgeGhost(in ctx: CGContext, rect: CGRect, viewport: Viewport, time: Double) {
+        guard viewport.containsTime(time) else { return }
+        ctx.saveGState()
+        ctx.setStrokeColor(style.previewColor)
+        ctx.setLineWidth(style.previewWidth)
+        ctx.setLineDash(phase: 0, lengths: style.previewDash)
+        let x = viewport.x(forTime: time, in: rect).rounded() + 0.5
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x, y: rect.minY))
+        ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    /// The dashed outline a whole region leaves while it is being dragged by its middle.
+    public func drawRegionGhostOutline(in ctx: CGContext, rect: CGRect, viewport: Viewport,
+                                       region: ClosedRange<Double>) {
+        guard viewport.intersectsTimeRange(region.lowerBound, region.upperBound) else { return }
+        ctx.saveGState()
+        ctx.setStrokeColor(style.previewColor)
+        ctx.setLineWidth(style.previewWidth)
+        ctx.setLineDash(phase: 0, lengths: style.previewDash)
+        let x0 = viewport.x(forTime: region.lowerBound, in: rect)
+        let x1 = viewport.x(forTime: region.upperBound, in: rect)
+        ctx.stroke(CGRect(x: min(x0, x1), y: rect.minY + 1,
+                          width: abs(x1 - x0), height: rect.height - 2))
+        ctx.restoreGState()
+    }
+
+    // MARK: - Draw-mode preview
+
+    /// The shape the user is about to commit, as a dashed polyline with a dot at each point.
+    /// Static: it is redrawn when the points change and never animates or tracks the pointer
+    /// between changes.
+    public func drawPendingPolyline(in ctx: CGContext, rect: CGRect, viewport: Viewport,
+                                    points: [SIMDPoint], alreadyFlipped: Bool = false) {
+        guard !points.isEmpty else { return }
+        ctx.saveGState()
+        if !alreadyFlipped, !flipped {
+            ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
+            ctx.scaleBy(x: 1, y: -1)
+        }
+        let screen = points.map { viewport.point(time: $0.t, logFreq: $0.lf, in: rect) }
+        ctx.setStrokeColor(style.previewColor)
+        ctx.setLineWidth(style.previewWidth)
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+        if screen.count >= 2 {
+            ctx.setLineDash(phase: 0, lengths: style.previewDash)
+            ctx.addLines(between: screen)
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
+        ctx.setFillColor(style.previewColor)
+        for p in screen {
+            ctx.fillEllipse(in: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5))
+        }
+        ctx.restoreGState()
+    }
+
     // MARK: - Tooltip
 
     /// Size of the tooltip plate for `text` — the view uses it to place the plate in a corner.
@@ -451,7 +550,7 @@ public struct TimelineRenderer {
             ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
             ctx.scaleBy(x: 1, y: -1)
         }
-        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        ctx.textMatrix = textMatrixFlipped ? CGAffineTransform(scaleX: 1, y: -1) : .identity
         let plate = CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil)
         ctx.addPath(plate)
         ctx.setFillColor(style.tooltipBackground)

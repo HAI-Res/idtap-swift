@@ -1,0 +1,32 @@
+{
+  "duration": 1.5,
+  "meterPulses": [],
+  "name": "vocal-a-220",
+  "renderSeconds": 1.5,
+  "summary": "A male vocal on 'a' (vowel index 0, table row 7) at 220 Hz. Checks the Klatt cascade's formants against the web's build of klatt-syn.",
+  "tracks": [
+    {
+      "instrument": "vocalMale",
+      "instrumentationName": "Vocal (M)",
+      "strings": [
+        {
+          "segments": [
+            {
+              "duration": 1.5,
+              "fromSilence": true,
+              "start": 0,
+              "sweep": {
+                "fromHz": 220,
+                "points": 301,
+                "toHz": 220
+              },
+              "toSilence": true,
+              "vowelIndex": 0
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "tuningTones": []
+}

@@ -28,7 +28,7 @@ void SarangiVoice::reset() {
     gain_ = 0;
 }
 
-void SarangiVoice::beginSubBlock(double frequencyHz, float bowGain, float gain, int32_t frames) {
+void SarangiVoice::beginSubBlock(double frequencyHz, float bowGain, float gain, int32_t rampFrames) {
     bowGain_ = bowGain;
     gain_ = gain;
     if (frequencyHz < 20) frequencyHz = 20;
@@ -39,7 +39,7 @@ void SarangiVoice::beginSubBlock(double frequencyHz, float bowGain, float gain, 
     double target = total * 0.5;
     target = std::max(2.0, std::min(target, 2000.0));
     if (!primed_) { delayLen_ = target; primed_ = true; }
-    delayInc_ = frames > 0 ? (target - delayLen_) / static_cast<double>(frames) : 0.0;
+    delayInc_ = rampFrames > 0 ? (target - delayLen_) / static_cast<double>(rampFrames) : 0.0;
 }
 
 } // namespace idtap

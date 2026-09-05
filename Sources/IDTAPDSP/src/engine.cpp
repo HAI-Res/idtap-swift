@@ -61,6 +61,10 @@ constexpr float kChikariTrim = 0.24f;
 constexpr float kSarangiTrim = 0.55f;
 constexpr float kVocalTrim = 1.0f;        // KlattVoice::kTrim already carries the calibration
 constexpr float kTuningMaster = 0.25f;
+// The woodblock sums two oscillators under one envelope, so a vibhag click reaches 2 x 0.6
+// before anything else touches it — enough to clip on its own at unity gains. The web app's
+// metronome bus carries a gain that never reaches the Score; this stands in for it.
+constexpr float kMetronomeTrim = 0.5f;
 
 /// The silence-edge envelope both the sarangi and the voice use: 10 ms in, 10 ms out.
 constexpr double kEdgeFade = 0.01;
@@ -178,7 +182,8 @@ struct idtap_engine {
     void resetVoices();
     void resetCursors();
     void processCommands();
-    void renderSubBlock(float* outL, float* outR, int32_t frames, double startFrames, double sp);
+    void renderSubBlock(float* outL, float* outR, int32_t frames, double startFrames,
+                        double sp, double cellEndFrames);
     void renderRecording(float* outL, float* outR, int32_t frames, double startFrames, double sp);
 
     // ---- helpers (control thread) ----
@@ -433,9 +438,18 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
 // One sub-block
 
 void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
-                                  double startFrames, double sp) {
+                                  double startFrames, double sp, double cellEndFrames) {
     const double t0 = startFrames / sampleRate;
     const double t1 = (startFrames + static_cast<double>(frames) * sp) / sampleRate;
+    // Continuous parameters are evaluated over the whole 32-frame musical cell, not over the
+    // slice of it this call happens to render. When the caller's buffer ends inside a cell the
+    // continuation recomputes the same target over the frames that remain, so the output does
+    // not depend on the buffer size. Events still fire in [t0, t1) — the slice actually rendered.
+    const double tCellEnd = cellEndFrames / sampleRate;
+    const double tCellMid = (std::floor(startFrames / kMusicalSubBlock) * kMusicalSubBlock
+                             + cellEndFrames) * 0.5 / sampleRate;
+    int32_t rampFrames = static_cast<int32_t>(std::ceil((cellEndFrames - startFrames) / sp - 1e-9));
+    if (rampFrames < frames) rampFrames = frames;
     const double ratio = transposeRatio.load(std::memory_order_relaxed);
     const int64_t noiseBase = static_cast<int64_t>(std::llround(startFrames));
 
@@ -503,10 +517,12 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
 
                 switch (tv.instrument) {
                     case IDTAP_INSTRUMENT_SITAR: {
-                        // The string rings on through silence: a plucked note is never gated off.
-                        const double fEnd = sounding ? log2ToHz(seg.logFreqAt(t1)) * ratio
-                                                     : log2ToHz(seg.logFreqAt(seg.end())) * ratio;
-                        sv.ks.beginSubBlock(fEnd, frames);
+                        // The string rings on through silence: a plucked note is never gated
+                        // off, and a zero here tells the voice to hold its pitch and its filter
+                        // rather than to retune. (A silent segment carries no contour at all, so
+                        // asking it for one would have retuned the string to 1 Hz.)
+                        const double fEnd = sounding ? log2ToHz(seg.logFreqAt(tCellEnd)) * ratio : 0.0;
+                        sv.ks.beginSubBlock(fEnd, rampFrames, frames);
                         int ev = 0;
                         for (int32_t i = 0; i < frames; ++i) {
                             while (ev < evCount && evOffset[ev] == i) {
@@ -530,12 +546,12 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         break;
                     }
                     case IDTAP_INSTRUMENT_SARANGI: {
-                        const double tm = (t0 + t1) * 0.5;
+                        const double tm = tCellMid;
                         const double f = sounding ? log2ToHz(seg.logFreqAt(tm)) * ratio : 0.0;
                         const float env = sounding ? edgeEnvelope(seg, tm) : 0.0f;
                         const float bow = sounding ? 0.5f * env : 0.0f;
                         const float gain = sounding ? seg.gainAt(tm) : 0.0f;
-                        sv.sarangi.beginSubBlock(f > 0 ? f : 110.0, bow, gain, frames);
+                        sv.sarangi.beginSubBlock(f > 0 ? f : 110.0, bow, gain, rampFrames);
                         for (int32_t i = 0; i < frames; ++i) {
                             const float y = sv.sarangi.process(noiseBase + i) * kSarangiTrim * sGain;
                             outL[i] += y;
@@ -544,7 +560,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         break;
                     }
                     default: {
-                        const double tm = (t0 + t1) * 0.5;
+                        const double tm = tCellMid;
                         const double f = sounding ? log2ToHz(seg.logFreqAt(tm)) * ratio : 0.0;
                         const float gain = sounding ? seg.gainAt(tm) * edgeEnvelope(seg, tm) : 0.0f;
                         sv.klatt.beginSubBlock(f, gain, frames);
@@ -627,7 +643,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         if (nextOffset >= frames) nextOffset = frames - 1;
                     }
                 }
-                const float y = metronome.process() * mg;
+                const float y = metronome.process() * mg * kMetronomeTrim;
                 outL[i] += y;
                 outR[i] += y;
             }
@@ -645,7 +661,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 StringVoice& sv = tv.strings[si];
                 const float sGain = tGain * (si < kMaxStrings
                     ? stringGain[ti][si].load(std::memory_order_relaxed) : 1.0f);
-                sv.ks.beginSubBlock(0, frames);
+                sv.ks.beginSubBlock(0, frames, frames);
                 for (int32_t i = 0; i < frames; ++i) {
                     const float y = sv.ks.process() * kSitarTrim * sGain;
                     outL[i] += y;
@@ -678,7 +694,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
         const double fadeSamples = 0.01 * sampleRate;
         switch (auditionInstrument) {
             case IDTAP_INSTRUMENT_SITAR: {
-                auditionKs.beginSubBlock(auditionFreq * ratio, n);
+                auditionKs.beginSubBlock(auditionFreq * ratio, n, n);
                 for (int32_t i = 0; i < n; ++i) {
                     const float y = auditionKs.process() * kSitarTrim;
                     outL[i] += y;
@@ -954,7 +970,12 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
             }
         }
 
-        e->renderSubBlock(out_left + done, out_right + done, sub, e->musicalFrames, sp);
+        // The musical grid cell this slice belongs to: parameters are evaluated over it, so a
+        // slice truncated by the caller's buffer produces the same samples as a whole cell.
+        double cellEnd = (std::floor(e->musicalFrames / kMusicalSubBlock) + 1.0) * kMusicalSubBlock;
+        if (e->loopEnabled && cellEnd > e->loopEndFrames) cellEnd = e->loopEndFrames;
+        if (!e->playing) cellEnd = e->musicalFrames + static_cast<double>(sub) * sp;
+        e->renderSubBlock(out_left + done, out_right + done, sub, e->musicalFrames, sp, cellEnd);
 
         if (e->playing) {
             e->musicalFrames += static_cast<double>(sub) * sp;

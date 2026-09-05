@@ -20,6 +20,8 @@ struct LoadedPiece {
     /// The Core model behind this piece (nil for the synthetic demo). Edits mutate it and call
     /// `LoadedPiece.make(from:)` again.
     var model: Piece?
+    /// Core's display description, kept so edits can use `DisplayDescription.update`.
+    var description: DisplayDescription?
 }
 
 struct LoadedTrack: Identifiable {
@@ -52,9 +54,15 @@ struct DefaultPieceProvider: PieceProvider {
 
 extension LoadedPiece {
     /// Derive everything the app shows and plays from a Core piece.
-    static func make(from piece: Piece) -> LoadedPiece {
+    static func make(from piece: Piece, previous: DisplayDescription? = nil,
+                     changedTrack: Int? = nil, changedPhrases: Set<Int>? = nil) -> LoadedPiece {
         let score = ScoreBuilder.build(piece)
-        let description = DisplayDescription.build(piece)
+        let description: DisplayDescription
+        if let prev = previous, let t = changedTrack {
+            description = DisplayDescription.update(prev, for: piece, track: t, changedPhrases: changedPhrases ?? [])
+        } else {
+            description = DisplayDescription.build(piece)
+        }
         let fundamental = piece.raga.fundamental
         let duration = max(piece.durTot ?? 0, score.duration, description.duration)
         let tracks = piece.instrumentation.enumerated().map { i, inst -> LoadedTrack in
@@ -71,7 +79,8 @@ extension LoadedPiece {
         return LoadedPiece(title: piece.title, duration: duration, fundamental: fundamental,
                            tracks: tracks, score: score,
                            display: DisplayAdapter.displayPiece(from: description),
-                           initialLogFreqRange: (lf - 1)...(lf + 2), excerpt: excerpt, model: piece)
+                           initialLogFreqRange: (lf - 1)...(lf + 2), excerpt: excerpt, model: piece,
+                           description: description)
     }
 }
 
@@ -86,7 +95,7 @@ enum DisplayAdapter {
             },
             sargamLines: d.sargamLines.map { SargamLine(logFreq: $0.logFreq, label: $0.label, rank: $0.rank) },
             markers: d.markers.map {
-                DisplayMarker(kind: kind($0.kind), time: $0.time, logFreq: $0.logFreq, text: $0.text, layer: $0.layer, position: $0.position, trajectoryID: $0.trajectoryID)
+                DisplayMarker(kind: kind($0.kind), time: $0.time, logFreq: $0.logFreq, text: $0.text, layer: $0.layer, position: $0.position, trajectoryID: $0.trajectoryID, phraseIdx: $0.phraseIdx)
             })
     }
 
