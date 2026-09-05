@@ -1,0 +1,116 @@
+name: IDTAP
+options:
+  bundleIdPrefix: studio.swara
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "18.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+packages:
+  idtap-swift:
+    path: ..
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_STRICT_CONCURRENCY: minimal
+
+targets:
+  IDTAP-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: IDTAP
+    dependencies:
+      - package: idtap-swift
+        product: IDTAPScore
+      - package: idtap-swift
+        product: IDTAPCore
+      - package: idtap-swift
+        product: IDTAPAudio
+      - package: idtap-swift
+        product: IDTAPCanvas
+      - package: idtap-swift
+        product: IDTAPAPI
+    info:
+      path: IDTAP/Info-macOS.plist
+      properties:
+        CFBundleName: IDTAP
+        CFBundleDisplayName: IDTAP
+        CFBundleIdentifier: studio.swara.idtap
+        LSApplicationCategoryType: public.app-category.music
+        NSHumanReadableCopyright: "HAI-Res, MIT"
+        CFBundleURLTypes:
+          - CFBundleURLName: studio.swara.idtap
+            CFBundleURLSchemes: [idtap]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    entitlements:
+      path: IDTAP/IDTAP-macOS.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.swara.idtap
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+
+  IDTAP-iOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: IDTAP
+    dependencies:
+      - package: idtap-swift
+        product: IDTAPScore
+      - package: idtap-swift
+        product: IDTAPCore
+      - package: idtap-swift
+        product: IDTAPAudio
+      - package: idtap-swift
+        product: IDTAPCanvas
+      - package: idtap-swift
+        product: IDTAPAPI
+    info:
+      path: IDTAP/Info-iOS.plist
+      properties:
+        CFBundleName: IDTAP
+        CFBundleDisplayName: IDTAP
+        CFBundleIdentifier: studio.swara.idtap
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        UIBackgroundModes: [audio]
+        CFBundleURLTypes:
+          - CFBundleURLName: studio.swara.idtap
+            CFBundleURLSchemes: [idtap]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.swara.idtap
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+schemes:
+  IDTAP-macOS:
+    build:
+      targets:
+        IDTAP-macOS: all
+    run:
+      config: Debug
+  IDTAP-iOS:
+    build:
+      targets:
+        IDTAP-iOS: all
+    run:
+      config: Debug
