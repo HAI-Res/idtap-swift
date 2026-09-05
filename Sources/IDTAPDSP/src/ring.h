@@ -86,7 +86,13 @@ public:
                 readIdx_.store(r + 1, std::memory_order_release);
                 continue;
             }
-            if (chunkPos > want) break;                     // the data we want has not arrived
+            if (chunkPos > want) {
+                // Only a seek can leave the ring holding data from ahead of where we now are —
+                // in normal running the writer trails the reader — so this chunk belongs to the
+                // position we jumped away from. Drop it and wait for the writer to re-seek.
+                readIdx_.store(r + 1, std::memory_order_release);
+                continue;
+            }
             const int32_t offset = static_cast<int32_t>(want - chunkPos);
             int32_t n = chunkLen - offset;
             if (n > frames - filled) n = frames - filled;
