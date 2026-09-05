@@ -10,6 +10,7 @@
 
 import Foundation
 import Metal
+import QuartzCore
 import simd
 
 public final class SpectrogramRenderer {
@@ -113,6 +114,23 @@ public final class SpectrogramRenderer {
         encoder.endEncoding()
         buffer.commit()
         if waitForCompletion { buffer.waitUntilCompleted() }
+        return true
+    }
+
+    /// Draws into a CAMetalLayer's next drawable and presents it. Called from the view's
+    /// synchronous redraw — there is no display link anywhere in this package.
+    @discardableResult
+    public func render(to layer: CAMetalLayer, viewport: Viewport, shading: SpectrogramShading) -> Bool {
+        guard layer.drawableSize.width >= 1, layer.drawableSize.height >= 1 else { return false }
+        if layer.device == nil { layer.device = device }
+        guard let drawable = layer.nextDrawable() else { return false }
+        let ok = render(into: drawable.texture, viewport: viewport, shading: shading,
+                        clearColor: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0),
+                        waitForCompletion: true)
+        guard ok else { return false }
+        // presentsWithTransaction is set on the layer, so present on this thread after the work
+        // is done: the spectrogram and the CoreGraphics layers land in the same frame.
+        drawable.present()
         return true
     }
 

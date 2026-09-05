@@ -1,0 +1,565 @@
+// TimelineView — the transcription over the spectrogram, on macOS and iPadOS.
+//
+// PLAN.md non-negotiable 2: nothing on screen translates smoothly. This view owns its viewport,
+// is never placed inside a scroll view, scrolls in quantised steps, and draws synchronously.
+// Every layer mutation runs inside a CATransaction with actions disabled, and every layer this
+// file creates has its implicit actions nulled out, so a stray animation cannot appear even if
+// some other code changes a property. Opacity fades (the dotted playhead) are the one motion
+// that is allowed, because they do not move anything.
+//
+// Layers, bottom to top:
+//   spectrogramLayer  CAMetalLayer, drawn by SpectrogramRenderer
+//   the view itself   melograph + transcription through CoreGraphics in draw(_:)
+//   overlayLayer      playhead and selection
+//
+// The axes are sibling views (TimeAxisView, PitchAxisView) reading the same viewport in the
+// same pass — no throttling, no mirroring.
+
+import CoreGraphics
+import Foundation
+import QuartzCore
+
+#if canImport(AppKit)
+import AppKit
+public typealias TimelinePlatformView = NSView
+#elseif canImport(UIKit)
+import UIKit
+public typealias TimelinePlatformView = UIView
+#endif
+
+/// Runs `body` with CoreAnimation's implicit actions off.
+@inline(__always)
+public func withoutImplicitAnimations(_ body: () -> Void) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    body()
+    CATransaction.commit()
+}
+
+/// The null action table every layer in this package gets.
+let noImplicitActions: [String: CAAction] = [
+    "position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "opacity": NSNull(),
+    "backgroundColor": NSNull(), "frame": NSNull(), "transform": NSNull(),
+    "sublayers": NSNull(), "hidden": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull(),
+]
+
+public final class TimelineView: TimelinePlatformView {
+
+    // MARK: - Content
+
+    public var displayPiece: DisplayPiece? {
+        didSet {
+            cache = displayPiece.map { DisplayCache(piece: $0) }
+            limits.duration = displayPiece?.duration ?? limits.duration
+            redraw()
+        }
+    }
+    public private(set) var cache: DisplayCache?
+
+    public var spectrogram: SpectrogramData? {
+        didSet {
+            spectrogramRenderer?.setData(spectrogram)
+            redraw()
+        }
+    }
+    public var melograph: MelographData? { didSet { redraw() } }
+    public var selection: Set<String> = [] { didSet { redraw() } }
+
+    // MARK: - Viewport
+
+    public var limits = ViewportLimits(duration: 0)
+    public var viewport = Viewport(timeStart: 0, timeEnd: 60,
+                                   logFreqMin: log2(75), logFreqMax: log2(2400)) {
+        didSet { if viewport != oldValue { redraw() } }
+    }
+
+    /// The web app's `horizontalMoveGraph` default.
+    public var stepScrollFraction: Double = 0.85
+    /// Wheel/trackpad: accumulate this many points of scroll before taking one step, and take
+    /// a step of this fraction of the visible span. No per-event translation, ever.
+    public var wheelStepThreshold: CGFloat = 50
+    public var wheelStepFraction: Double = 0.25
+    /// Pinch: accumulate this much magnification before one discrete zoom step of this factor.
+    public var pinchStepThreshold: CGFloat = 0.12
+    public var zoomStepFactor: Double = 0.8
+
+    // MARK: - Playhead
+
+    public var playheadTime: Double = 0 { didSet { updatePlayhead() } }
+    public var playheadStyle: PlayheadStyle = .block { didSet { rebuildPlayhead() } }
+    /// Seconds between dotted-playhead lines, and how long each takes to fade out.
+    public var dotInterval: Double = 0.25
+    public var dotFadeDuration: Double = 1.0
+    /// When true the viewport steps forward once the playhead leaves it (one jump, no follow).
+    public var followsPlayhead = false
+
+    // MARK: - Appearance
+
+    public var style = CanvasStyle() { didSet { rebuildPlayhead(); redraw() } }
+    public var options = DisplayOptions() { didSet { redraw() } }
+    public var colormap: Colormap = .viridis { didSet { redraw() } }
+    /// The spectrogram worker's intensity exponent.
+    public var intensityPower: Double = 1 { didSet { redraw() } }
+
+    // MARK: - Callbacks
+
+    public var onTrajectoryClick: ((DisplayTrajectory) -> Void)?
+    public var onMarkerClick: ((DisplayMarker) -> Void)?
+    /// (time, log2 Hz) of a click that hit nothing.
+    public var onBackgroundClick: ((Double, Double) -> Void)?
+    /// (time, log2 Hz, trajectory under the pointer) — macOS only.
+    public var onHover: ((Double, Double, DisplayTrajectory?) -> Void)?
+    /// Fired after any viewport change the view made itself (scroll, zoom, follow).
+    public var onViewportChange: ((Viewport) -> Void)?
+
+    // MARK: - Internals
+
+    private let spectrogramLayer = CAMetalLayer()
+    private let overlayLayer = CALayer()
+    private let blockPlayheadLayer = CALayer()
+    private var dotLayers: [CALayer] = []
+    private var lastDotTime: Double = -.infinity
+    private var lastBlockSecond: Double = .nan
+    private var spectrogramRenderer: SpectrogramRenderer?
+    private var renderer = TimelineRenderer()
+    private var scrollAccumulator: CGFloat = 0
+    private var verticalScrollAccumulator: CGFloat = 0
+    private var pinchAccumulator: CGFloat = 0
+
+    #if canImport(AppKit)
+    private var trackingAreaRef: NSTrackingArea?
+    public override var isFlipped: Bool { true }
+    public override var acceptsFirstResponder: Bool { true }
+    #endif
+
+    // MARK: - Setup
+
+    public override init(frame frameRect: CGRect) {
+        super.init(frame: frameRect)
+        commonInit()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    private func commonInit() {
+        #if canImport(AppKit)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+        #endif
+        guard let hostLayer = hostingLayer else { return }
+        hostLayer.actions = noImplicitActions
+        hostLayer.masksToBounds = true
+
+        spectrogramRenderer = SpectrogramRenderer()
+        spectrogramLayer.actions = noImplicitActions
+        spectrogramLayer.pixelFormat = .bgra8Unorm
+        spectrogramLayer.framebufferOnly = false
+        spectrogramLayer.isOpaque = false
+        spectrogramLayer.device = spectrogramRenderer?.device
+        spectrogramLayer.presentsWithTransaction = true
+        hostLayer.addSublayer(spectrogramLayer)
+
+        overlayLayer.actions = noImplicitActions
+        hostLayer.addSublayer(overlayLayer)
+
+        blockPlayheadLayer.actions = noImplicitActions
+        blockPlayheadLayer.backgroundColor = style.playheadColor.idtapWithAlpha(style.playheadAlpha)
+        blockPlayheadLayer.isHidden = true
+        overlayLayer.addSublayer(blockPlayheadLayer)
+
+        #if canImport(UIKit)
+        isOpaque = true
+        backgroundColor = nil
+        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
+        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:))))
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+        #endif
+    }
+
+    private var hostingLayer: CALayer? {
+        #if canImport(AppKit)
+        return layer
+        #else
+        return layer
+        #endif
+    }
+
+    private var contentScale: CGFloat {
+        #if canImport(AppKit)
+        return window?.backingScaleFactor ?? 2
+        #else
+        return window?.screen.scale ?? UIScreen.main.scale
+        #endif
+    }
+
+    // MARK: - Layout
+
+    #if canImport(AppKit)
+    public override func layout() {
+        super.layout()
+        layoutLayers()
+    }
+
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        layoutLayers()
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        let area = NSTrackingArea(rect: bounds,
+                                  options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+    #else
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutLayers()
+    }
+    #endif
+
+    /// Layers the platform inserts on its own (the backing layer's content layer, Metal's
+    /// drawable layer) arrive without our null-action table; sweep them every layout so no layer
+    /// under this view can ever animate implicitly.
+    private func disableImplicitActionsEverywhere() {
+        func sweep(_ l: CALayer) {
+            if !(l.actions?["position"] is NSNull) { l.actions = noImplicitActions }
+            for s in l.sublayers ?? [] { sweep(s) }
+        }
+        if let root = hostingLayer { sweep(root) }
+    }
+
+    private func layoutLayers() {
+        disableImplicitActionsEverywhere()
+        defer { disableImplicitActionsEverywhere() }
+        withoutImplicitAnimations {
+            let scale = contentScale
+            hostingLayer?.contentsScale = scale
+            spectrogramLayer.frame = bounds
+            spectrogramLayer.contentsScale = scale
+            spectrogramLayer.drawableSize = CGSize(width: max(bounds.width * scale, 1),
+                                                   height: max(bounds.height * scale, 1))
+            overlayLayer.frame = bounds
+            overlayLayer.contentsScale = scale
+        }
+        redraw()
+    }
+
+    // MARK: - Drawing
+
+    /// One synchronous frame: spectrogram, then the CoreGraphics layers, then the playhead.
+    public func redraw() {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        withoutImplicitAnimations {
+            renderSpectrogram()
+            #if canImport(AppKit)
+            setNeedsDisplay(bounds)
+            displayIfNeeded()
+            #else
+            setNeedsDisplay()
+            #endif
+            updatePlayhead()
+        }
+    }
+
+    private func renderSpectrogram() {
+        guard options.spectrogram, spectrogram != nil, let renderer = spectrogramRenderer else {
+            spectrogramLayer.isHidden = true
+            return
+        }
+        spectrogramLayer.isHidden = false
+        let shading = SpectrogramShading(power: intensityPower,
+                                         maxValue: Double(spectrogram?.maxValue() ?? 255),
+                                         colormap: colormap)
+        renderer.render(to: spectrogramLayer, viewport: viewport, shading: shading)
+    }
+
+    #if canImport(AppKit)
+    public override func draw(_ dirtyRect: CGRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        drawContents(in: ctx)
+    }
+    #else
+    public override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        drawContents(in: ctx)
+    }
+    #endif
+
+    private func drawContents(in ctx: CGContext) {
+        var r = renderer
+        r.style = style
+        r.options = options
+        r.flipped = true
+        // The spectrogram is its own layer underneath; only fill when it is not showing, so the
+        // transcription is drawn over the matrix rather than over an opaque rectangle.
+        if !options.spectrogram || spectrogram == nil {
+            r.fillBackground(in: ctx, rect: bounds)
+        }
+        r.draw(in: ctx, rect: bounds, viewport: viewport, cache: cache,
+               melograph: options.melograph ? melograph : nil, selection: selection)
+    }
+
+    // MARK: - Playhead
+
+    private func rebuildPlayhead() {
+        defer { disableImplicitActionsEverywhere() }
+        withoutImplicitAnimations {
+            blockPlayheadLayer.backgroundColor = style.playheadColor.idtapWithAlpha(style.playheadAlpha)
+            blockPlayheadLayer.isHidden = playheadStyle != .block
+            for dot in dotLayers { dot.removeFromSuperlayer() }
+            dotLayers.removeAll()
+            lastDotTime = -.infinity
+            lastBlockSecond = .nan
+        }
+        updatePlayhead()
+    }
+
+    /// The block playhead moves once per second, to `floor(time)`; the dotted playhead adds a
+    /// line every `dotInterval` and fades it out. Nothing here interpolates a position.
+    private func updatePlayhead() {
+        defer { disableImplicitActionsEverywhere() }
+        guard bounds.width > 1 else { return }
+        switch playheadStyle {
+        case .none:
+            withoutImplicitAnimations { blockPlayheadLayer.isHidden = true }
+        case .block:
+            let second = playheadTime.rounded(.down)
+            let visible = viewport.intersectsTimeRange(second, second + 1)
+            withoutImplicitAnimations {
+                blockPlayheadLayer.isHidden = !visible
+                if visible {
+                    let x0 = viewport.x(forTime: second, in: bounds)
+                    let x1 = viewport.x(forTime: second + 1, in: bounds)
+                    blockPlayheadLayer.frame = CGRect(x: x0, y: bounds.minY,
+                                                      width: max(x1 - x0, 1), height: bounds.height)
+                }
+            }
+            lastBlockSecond = second
+        case .dotted:
+            withoutImplicitAnimations { blockPlayheadLayer.isHidden = true }
+            emitDotIfDue()
+        }
+        followPlayheadIfNeeded()
+    }
+
+    private func emitDotIfDue() {
+        guard playheadTime >= lastDotTime + dotInterval || playheadTime < lastDotTime else { return }
+        lastDotTime = playheadTime
+        guard viewport.containsTime(playheadTime) else { return }
+        let dot = CALayer()
+        dot.actions = noImplicitActions
+        dot.backgroundColor = style.playheadColor
+        dot.frame = CGRect(x: viewport.x(forTime: playheadTime, in: bounds), y: bounds.minY,
+                           width: 1, height: bounds.height)
+        withoutImplicitAnimations {
+            overlayLayer.addSublayer(dot)
+        }
+        dotLayers.append(dot)
+        // The one animation in this file: opacity only, nothing moves.
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1.0
+        fade.toValue = 0.0
+        fade.duration = dotFadeDuration
+        fade.isRemovedOnCompletion = false
+        fade.fillMode = .forwards
+        dot.add(fade, forKey: "fade")
+        // Retire the oldest lines rather than growing the layer tree forever.
+        let maxDots = max(Int(dotFadeDuration / max(dotInterval, 0.01)) + 2, 4)
+        while dotLayers.count > maxDots {
+            let old = dotLayers.removeFirst()
+            withoutImplicitAnimations { old.removeFromSuperlayer() }
+        }
+    }
+
+    /// One quantised jump when the playhead leaves the window — never a scroll that tracks it.
+    private func followPlayheadIfNeeded() {
+        guard followsPlayhead, !viewport.containsTime(playheadTime) else { return }
+        setViewport(viewport.centered(onTime: playheadTime, limits: limits))
+    }
+
+    // MARK: - Navigation
+
+    private func setViewport(_ new: Viewport) {
+        guard new != viewport else { return }
+        viewport = new
+        onViewportChange?(new)
+    }
+
+    /// Move by a fraction of the visible span (default `stepScrollFraction`, the web app's 0.85).
+    public func stepScroll(fraction: Double? = nil) {
+        setViewport(viewport.scrolled(byFraction: fraction ?? stepScrollFraction, limits: limits))
+    }
+
+    public func stepScrollVertical(fraction: Double? = nil) {
+        setViewport(viewport.scrolledVertically(byFraction: fraction ?? stepScrollFraction, limits: limits))
+    }
+
+    /// Zoom time around a musical time (default: the centre of the window).
+    public func zoom(byFactor factor: Double, around anchor: Double? = nil) {
+        let a = anchor ?? (viewport.timeStart + viewport.timeSpan / 2)
+        setViewport(viewport.zoomedTime(byFactor: factor, around: a, limits: limits))
+    }
+
+    public func zoomPitch(byFactor factor: Double, around anchor: Double? = nil) {
+        let a = anchor ?? (viewport.logFreqMin + viewport.logFreqSpan / 2)
+        setViewport(viewport.zoomedLogFreq(byFactor: factor, around: a, limits: limits))
+    }
+
+    public func centerOn(time: Double) {
+        setViewport(viewport.centered(onTime: time, limits: limits))
+    }
+
+    public func centerOn(logFreq: Double) {
+        setViewport(viewport.centered(onLogFreq: logFreq, limits: limits))
+    }
+
+    public func setPlayhead(time: Double) {
+        playheadTime = time
+    }
+
+    // MARK: - Hit testing
+
+    public func trajectory(at point: CGPoint) -> DisplayTrajectory? {
+        guard let cache else { return nil }
+        var tester = TimelineHitTester(hitWidth: style.hitWidth)
+        tester.hiddenTracks = options.hiddenTracks
+        return tester.trajectory(at: point, in: bounds, viewport: viewport, cache: cache)
+    }
+
+    public func marker(at point: CGPoint) -> DisplayMarker? {
+        guard let cache else { return nil }
+        var tester = TimelineHitTester(hitWidth: style.hitWidth)
+        tester.hiddenTracks = options.hiddenTracks
+        return tester.marker(at: point, in: bounds, viewport: viewport, cache: cache)
+    }
+
+    /// (musical time, log2 Hz) under a point in view coordinates.
+    public func coordinates(at point: CGPoint) -> (time: Double, logFreq: Double) {
+        (viewport.time(forX: point.x, in: bounds), viewport.logFreq(forY: point.y, in: bounds))
+    }
+
+    private func handleClick(at point: CGPoint) {
+        if let traj = trajectory(at: point) { onTrajectoryClick?(traj); return }
+        if let marker = marker(at: point) { onMarkerClick?(marker); return }
+        let c = coordinates(at: point)
+        onBackgroundClick?(c.time, c.logFreq)
+    }
+
+    /// Accumulates a scroll delta and takes one quantised step when it crosses the threshold.
+    /// Exposed so the tests (and the SwiftUI wrapper) can drive it without synthesising events.
+    public func accumulateScroll(dx: CGFloat, dy: CGFloat) {
+        scrollAccumulator += dx
+        verticalScrollAccumulator += dy
+        while abs(scrollAccumulator) >= wheelStepThreshold {
+            let sign: Double = scrollAccumulator > 0 ? 1 : -1
+            scrollAccumulator -= CGFloat(sign) * wheelStepThreshold
+            setViewport(viewport.scrolled(byFraction: sign * wheelStepFraction, limits: limits))
+        }
+        while abs(verticalScrollAccumulator) >= wheelStepThreshold {
+            let sign: Double = verticalScrollAccumulator > 0 ? 1 : -1
+            verticalScrollAccumulator -= CGFloat(sign) * wheelStepThreshold
+            setViewport(viewport.scrolledVertically(byFraction: sign * wheelStepFraction, limits: limits))
+        }
+    }
+
+    public func accumulateMagnification(_ delta: CGFloat, around point: CGPoint?) {
+        pinchAccumulator += delta
+        while abs(pinchAccumulator) >= pinchStepThreshold {
+            let sign: Double = pinchAccumulator > 0 ? 1 : -1
+            pinchAccumulator -= CGFloat(sign) * pinchStepThreshold
+            let factor = sign > 0 ? zoomStepFactor : 1 / zoomStepFactor
+            let anchor = point.map { viewport.time(forX: $0.x, in: bounds) }
+            zoom(byFactor: factor, around: anchor)
+        }
+    }
+
+    public func resetGestureAccumulators() {
+        scrollAccumulator = 0
+        verticalScrollAccumulator = 0
+        pinchAccumulator = 0
+    }
+
+    // MARK: - Events
+
+    #if canImport(AppKit)
+    public override func scrollWheel(with event: NSEvent) {
+        // Deliberately ignores momentum phases: a flick must not keep moving the picture.
+        if event.momentumPhase != [] { return }
+        accumulateScroll(dx: -event.scrollingDeltaX, dy: -event.scrollingDeltaY)
+        if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }
+    }
+
+    public override func magnify(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        accumulateMagnification(-event.magnification, around: point)
+        if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        handleClick(at: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        guard let onHover else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let c = coordinates(at: p)
+        onHover(c.time, c.logFreq, trajectory(at: p))
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 123: stepScroll(fraction: -stepScrollFraction)   // left
+        case 124: stepScroll(fraction: stepScrollFraction)    // right
+        case 125: stepScrollVertical(fraction: -stepScrollFraction)  // down
+        case 126: stepScrollVertical(fraction: stepScrollFraction)   // up
+        default: super.keyDown(with: event)
+        }
+    }
+    #endif
+
+    #if canImport(UIKit)
+    private var lastPanTranslation: CGPoint = .zero
+
+    @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            lastPanTranslation = .zero
+        case .changed:
+            let t = g.translation(in: self)
+            accumulateScroll(dx: -(t.x - lastPanTranslation.x), dy: -(t.y - lastPanTranslation.y))
+            lastPanTranslation = t
+        case .ended, .cancelled, .failed:
+            // No velocity, no deceleration: the picture stops when the finger stops.
+            resetGestureAccumulators()
+            lastPanTranslation = .zero
+        default:
+            break
+        }
+    }
+
+    @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
+        switch g.state {
+        case .began:
+            resetGestureAccumulators()
+        case .changed:
+            accumulateMagnification(g.scale - 1, around: g.location(in: self))
+            g.scale = 1
+        case .ended, .cancelled, .failed:
+            resetGestureAccumulators()
+        default:
+            break
+        }
+    }
+
+    @objc private func handleTap(_ g: UITapGestureRecognizer) {
+        handleClick(at: g.location(in: self))
+    }
+    #endif
+}
