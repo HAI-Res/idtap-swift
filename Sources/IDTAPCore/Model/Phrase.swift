@@ -267,6 +267,31 @@ public struct Phrase: Equatable, Sendable {
 
     // MARK: - Queries
 
+    /// Indices of the non-silent trajectories that start a vocal label: the first of the phrase,
+    /// one after a silence, one with a starting consonant, one after an ending consonant, or one
+    /// whose vowel differs from the previous non-silent trajectory (phrase.ts `firstTrajIdxs`).
+    public func firstTrajIdxs(stringIdx: Int = 0) -> [Int] {
+        let trajs = trajectoryGrid.indices.contains(stringIdx) ? trajectoryGrid[stringIdx] : trajectories
+        var idxs: [Int] = []
+        var ct = 0
+        var silentTrigger = false
+        var lastVowel: String? = nil
+        var endConsonantTrigger = false
+        for (tIdx, traj) in trajs.enumerated() {
+            if traj.id != 12 {
+                if ct == 0 || silentTrigger || traj.startConsonant != nil || endConsonantTrigger
+                    || traj.vowel != lastVowel {
+                    idxs.append(tIdx)
+                }
+                ct += 1
+                endConsonantTrigger = traj.endConsonant != nil
+                lastVowel = traj.vowel
+            }
+            silentTrigger = traj.id == 12
+        }
+        return idxs
+    }
+
     public func allPitches(repetition: Bool = true) -> [Pitch] {
         var out: [Pitch] = []
         for traj in trajectoryGrid[0] where traj.id != 12 { out.append(contentsOf: traj.pitches) }

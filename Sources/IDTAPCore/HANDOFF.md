@@ -1,10 +1,10 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05 (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, second pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
-M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **98 tests, 0 failures**.
+M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **107 tests, 0 failures**.
 Every idtap-contract fixture file passes (62 files under `fixtures/`: pitch 23, raga 6,
 trajectory 19, phrase 2, piece 5, articulation 1, automation 1, chikari 2, group 1, meter 2).
 The conformance harness skips with a message when the checkout is absent and hard-fails under
@@ -69,19 +69,40 @@ Same shape, same field names, so the integrator adapts field by field:
 | `DisplayDescription.Polyline` {id, track, string, points, trajectoryID, isSilent} | `DisplayTrajectory` |
 | `DisplayDescription.Point` {t, lf} | `SIMDPoint` |
 | `DisplayDescription.SargamLine` {logFreq, label, rank} | `SargamLine` |
-| `DisplayDescription.Marker` {kind, time, logFreq?, text?, layer} | `DisplayMarker` (same `Kind` case names) |
+| `DisplayDescription.Marker` {kind, time, logFreq?, text?, layer, position?} | `DisplayMarker` (same `Kind` case names; `position` is NEW and Core-only until Canvas adds it) |
 
 - Polylines: `makeTrajData` (TranscriptionLayer.vue:3318) — `max(2, round(durTot / 0.01))`
-  points `linSpace`d over `[start, end]`, `lf = compute(x, logScale: true)`. Times are
-  `phrase.startTime` + cumulative `durTot` within the string. Silent trajectories are listed
-  with `isSilent: true` and no points. Two strings for sitar/sarangi, one otherwise.
-- Markers (sorted by time): `phraseDivision` at every `phrase.startTime` (layer = track),
-  `sectionStart` when `isSectionStart`, `chikari` at `startTime + key`, `pluck` / `dampen` /
-  `hammerOn` / `hammerOff` / `slide` at the articulation's absolute time and the trajectory's
-  log-frequency there (`text` = stroke when present), `vowel` / `consonant` for vocal tracks from
-  the trajectory fields (start consonant at the start, end consonant at the end), `meterPulse`
-  for every pulse of every meter with `layer = pulse.lowestLayer`. `krintin`, `sargamLabel`,
-  `bol` are not emitted yet.
+  points `linSpace`d over `[start, end]`, `lf = compute(x, logScale: true)`. Start times follow
+  piece.ts `trajStartTimes`: main string cumulative `durTot` from 0; second string
+  `phrase.startTime + traj.startTime` (`DisplayDescription.trajectoryStarts`). Silent
+  trajectories are listed with `isSilent: true` and no points. Two strings for sitar/sarangi,
+  one otherwise.
+- Markers (sorted by time; `layer` = track except meter pulses):
+  - `phraseDivision` at every `phrase.startTime`; `sectionStart` when `isSectionStart`.
+  - **Sitar instrumentation only** (renderTraj draws glyphs only when `inst === Sitar`), both
+    strings: `pluck` at the key's time and pitch (`text` = stroke); `dampen` at the trajectory's
+    END at `compute(1)` whatever the key (renderDampener); `hammerOn` / `hammerOff` / `slide`
+    at the key's time but at the pitch just BEFORE it, `compute(key − 0.01)` (renderKrintin);
+    a slide's `text` is `"up"` / `"down"`. `krintin`: one tick per krintin-family trajectory
+    (ids 7…10) at its start, `text` = the trajectory name — the web has no glyph for this, it is
+    the canvas's affordance.
+  - `chikari` at `phrase.startTime + key`, on the main string's curve at that moment, or at
+    `log2(fundamental)` during silence (renderChikari).
+  - `sargamLabel` (main string, every track; piece.ts `allDisplaySargam`): one per pitch
+    boundary of every sounding trajectory (`durArray` starts plus the end), skipping a label
+    whose log-frequency equals the previous one's; `text` = `sargamLetter`; `position` 0…5 is
+    renderSargam's slot (0 below, 1 above, 2 above-left, 3 below-left, 4 above-right,
+    5 below-right) chosen from the neighbours and phrase ends. Solfege / chroma / western
+    spellings are available from `Pitch` if the canvas wants a representation toggle.
+  - `bol` (main string; `allDisplayBols`): `strokeNickname` ("da"/"ra") of every trajectory
+    plucked at `"0.00"`, at its start and first pitch.
+  - **Vocal instrumentation**: `consonant` diamonds at the start (`"0.00"` consonant) and end
+    (`"1.00"` consonant) of a trajectory, `text` = the consonant's English transliteration
+    (a bare letter, as the web's ending-consonant label); `vowel` labels at
+    `Phrase.firstTrajIdxs` (first of phrase, after silence, with a starting consonant, after
+    an ending consonant, or a vowel change), at the first pitch, `text` = English
+    transliteration with the starting consonant folded in ("kā").
+  - `meterPulse` for every pulse of every meter with `layer = pulse.lowestLayer`.
 - Sargam lines: `raga.getPitches(low: 75, high: 2400)`, `rank` 0 = sa, 1 = pa, 2 = other.
 
 ## Ported / stubbed / not ported
@@ -138,8 +159,8 @@ Same shape, same field names, so the integrator adapts field by field:
 
 ## Next steps
 
-1. Integrator: adapt `DisplayDescription → DisplayPiece`; add the `idtap_vowel_index` vs
-   `ScoreBuilder.vowelNames` test in IDTAPAudioTests.
+1. Integrator: carry `Marker.position` into `DisplayMarker` (a new optional field on the
+   Canvas side) so sargam labels can be placed as the web places them.
 2. Jon: `bash scripts/pull-fixtures.sh`, then `swift test --filter RealTranscriptionTests` and
    read the printed counts/timings; fix anything the real documents surface.
 3. M4: Meter editing operations, `Section`, `NoteViewPhrase`, editor queries.
