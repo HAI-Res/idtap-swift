@@ -65,6 +65,13 @@ Updated: 2026-09-05 09:20 — main at 413 tests (integrator session `idtap-platf
 
 ## Numbers worth knowing
 
+- Audio (release, 256-frame blocks, µs per block): sitar string 5.2, sitar + jor + chikari
+  7.9, sarangi 3.2, Klatt 4.7, metronome 2.0, seven drones 5.6, recording at unity 0.6,
+  recording stretched 19.9, full 4-track score + metronome + drones 33 (52 with a stretched
+  recording) — about 1 % of one core. All eleven Klatt vowels land within 6 % of the table.
+  Two recording-seek bugs (converter EOF latch, stale ring after seek) fixed with end-to-end
+  tests.
+
 - Canvas (M4 Max, release, `IDTAP_BENCH=1 swift test -c release --filter DrawingBenchmark`,
   30-min synthetic piece, 3000 trajectories, 3938 markers, 1600×900): 5-minute window frame
   6.2 ms (trajectories 3.6, markers 1.3, melograph 1.0); whole piece 22 ms; spectrogram
