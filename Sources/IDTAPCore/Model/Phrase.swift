@@ -266,6 +266,7 @@ public struct Phrase: Equatable, Sendable {
                                          articulations: current.articulations,
                                          fundID12: current.fundID12 ?? raga?.fundamental,
                                          instrumentation: current.instrumentation,
+                                         groupId: current.groupId,
                                          uniqueId: current.uniqueId))
                 i = j
             }
