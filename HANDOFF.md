@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 10:40 — main at 491 tests (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 11:00 — main at 491 tests (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -92,6 +92,13 @@ Updated: 2026-09-05 10:40 — main at 491 tests (integrator session `idtap-platf
 - Possible web bug found on the way: SpectrogramLayer.vue applies no excerpt offset, so for
   excerpt pieces the web shows the whole recording's spectrogram against excerpt-relative
   transcription times. The native app slices the columns. Worth a platform issue; not filed.
+
+## 10:45 — work-account limit again (resets 12:20)
+
+audio (synth conformance harness: voices/engine edits uncommitted), canvas (region move +
+OverviewStrip.swift uncommitted), api (AudioEvents.swift, Catalogues.swift uncommitted) are
+idle until 12:20; their committed work is pushed. Core continues on raga/tuning editing.
+App gained Assemblages… (create, strands, add/move/remove phrases) and Labels… panels.
 
 ## 07:20 resume
 
