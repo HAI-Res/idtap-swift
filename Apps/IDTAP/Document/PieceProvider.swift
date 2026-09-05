@@ -57,11 +57,7 @@ struct DefaultPieceProvider: PieceProvider {
                                hasChikari: st?.chikari != nil)
         }
         let lf = log2(max(fundamental, 20))
-        var excerpt: (start: Double, end: Double)? = nil
-        if case .object(let o)? = piece.excerptRange,
-           let st = o["start"]?.doubleValue, let en = o["end"]?.doubleValue, en > st {
-            excerpt = (st, en)
-        }
+        let excerpt: (start: Double, end: Double)? = piece.excerptRange.flatMap { $0.end > $0.start ? $0 : nil }
         return LoadedPiece(title: piece.title, duration: duration, fundamental: fundamental,
                            tracks: tracks, score: score,
                            display: DisplayAdapter.displayPiece(from: description),
