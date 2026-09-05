@@ -4,8 +4,7 @@ import IDTAPCanvas
 import IDTAPCore
 
 /// What the app needs from a decoded transcription. IDTAPCore produces the pieces; this
-/// adapter isolates the app from Core's types so the shell compiles against the stub and the
-/// integrator only touches `DefaultPieceProvider` when Core lands.
+/// adapter isolates the app from Core's types.
 struct LoadedPiece {
     var title: String
     var duration: Double
@@ -27,25 +26,80 @@ struct LoadedTrack: Identifiable {
 
 protocol PieceProvider: Sendable {
     /// `json` is the raw transcription document; `ragaRules` the raw `/getRaagRule` response
-    /// (may be nil when offline). Must apply the web editor's load order: graft rules, then
+    /// (may be nil when offline). Applies the web editor's load order: graft rules, then
     /// Piece.fromJSON with healing, then build Score and display description.
     func load(json: Data, ragaRules: Data?) throws -> LoadedPiece
 }
 
-/// Replaced by the integrator once IDTAPCore's Piece, ScoreBuilder and DisplayDescription
-/// exist. Until then the app can sign in and browse, and opening a piece reports the gap.
+/// The real loader over IDTAPCore.
 struct DefaultPieceProvider: PieceProvider {
     func load(json: Data, ragaRules: Data?) throws -> LoadedPiece {
-        throw PieceProviderError.coreNotIntegrated
+        let obj: JSONValue
+        do { obj = try JSONValue.parse(json) } catch {
+            throw PieceProviderError.invalidDocument("\(error)")
+        }
+        let rules: JSONValue? = ragaRules.flatMap { try? JSONValue.parse($0) }
+        let piece = Piece.fromJSON(obj, ragaRules: rules)
+        let score = ScoreBuilder.build(piece)
+        let description = DisplayDescription.build(piece)
+        let fundamental = piece.raga.fundamental
+        let duration = max(piece.durTot ?? 0, score.duration, description.duration)
+        let tracks = piece.instrumentation.enumerated().map { i, inst -> LoadedTrack in
+            let name = i < piece.trackTitles.count && !piece.trackTitles[i].isEmpty
+                ? piece.trackTitles[i] : inst.rawValue
+            let st = i < score.tracks.count ? score.tracks[i] : nil
+            return LoadedTrack(id: i, name: name,
+                               instrument: st?.instrument ?? ScoreBuilder.voice(for: inst),
+                               hasSecondString: (st?.strings.count ?? 1) > 1,
+                               hasChikari: st?.chikari != nil)
+        }
+        let lf = log2(max(fundamental, 20))
+        return LoadedPiece(title: piece.title, duration: duration, fundamental: fundamental,
+                           tracks: tracks, score: score,
+                           display: DisplayAdapter.displayPiece(from: description),
+                           initialLogFreqRange: (lf - 1)...(lf + 2))
+    }
+}
+
+enum DisplayAdapter {
+    static func displayPiece(from d: DisplayDescription) -> DisplayPiece {
+        DisplayPiece(
+            duration: d.duration,
+            trajectories: d.trajectories.map {
+                DisplayTrajectory(id: $0.id, track: $0.track, string: $0.string,
+                                  points: $0.points.map { SIMDPoint(t: $0.t, lf: $0.lf) },
+                                  trajectoryID: $0.trajectoryID, isSilent: $0.isSilent)
+            },
+            sargamLines: d.sargamLines.map { SargamLine(logFreq: $0.logFreq, label: $0.label, rank: $0.rank) },
+            markers: d.markers.map {
+                DisplayMarker(kind: kind($0.kind), time: $0.time, logFreq: $0.logFreq, text: $0.text, layer: $0.layer)
+            })
+    }
+
+    static func kind(_ k: DisplayDescription.Marker.Kind) -> DisplayMarker.Kind {
+        switch k {
+        case .pluck: return .pluck
+        case .dampen: return .dampen
+        case .hammerOn: return .hammerOn
+        case .hammerOff: return .hammerOff
+        case .slide: return .slide
+        case .krintin: return .krintin
+        case .chikari: return .chikari
+        case .phraseDivision: return .phraseDivision
+        case .sectionStart: return .sectionStart
+        case .meterPulse: return .meterPulse
+        case .sargamLabel: return .sargamLabel
+        case .vowel: return .vowel
+        case .consonant: return .consonant
+        case .bol: return .bol
+        }
     }
 }
 
 enum PieceProviderError: LocalizedError {
-    case coreNotIntegrated
     case invalidDocument(String)
     var errorDescription: String? {
         switch self {
-        case .coreNotIntegrated: return "The model package is not integrated yet (IDTAPCore \(IDTAPCore.version))."
         case .invalidDocument(let s): return "Invalid transcription: \(s)"
         }
     }

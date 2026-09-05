@@ -106,6 +106,9 @@ final class DocumentSession {
                 status = "Opening recording…"
                 do {
                     try await engine.loadRecording(url: media.audioURL)
+                    if let d = engine.recordingDuration, d > loaded.duration {
+                        piece?.duration = d
+                    }
                 } catch {
                     status = "Recording unavailable (\(error)); synths only."
                 }

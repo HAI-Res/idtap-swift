@@ -43,7 +43,7 @@ let package = Package(
         .executableTarget(name: "IDTAPAPISmoke", dependencies: ["IDTAPAPI"]),
 
         .testTarget(name: "IDTAPCoreTests", dependencies: ["IDTAPCore"]),
-        .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore"]),
+        .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore", "IDTAPCore"]),
         .testTarget(name: "IDTAPCanvasTests", dependencies: ["IDTAPCanvas"]),
         .testTarget(name: "IDTAPAPITests", dependencies: ["IDTAPAPI"]),
     ],
