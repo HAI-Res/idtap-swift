@@ -1,10 +1,10 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, sixth pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, seventh pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
-M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **164 tests, 0 failures**.
+M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **182 tests, 0 failures**.
 Every idtap-contract fixture file passes (62 files under `fixtures/`: pitch 23, raga 6,
 trajectory 19, phrase 2, piece 5, articulation 1, automation 1, chikari 2, group 1, meter 2).
 The conformance harness skips with a message when the checkout is absent and hard-fails under
@@ -193,7 +193,32 @@ index 14 (न, IPA n) and 19 (न, IPA n̪), so a "na" consonant always resolves
 index 21 'pha' is spelled with the nukta फ़ instead of फ. `PhonemeEditTests` pins all three.
 Fix them in both implementations at once, never here alone.
 
-**Not ported (M4 later):** meter editing (grow/offset/tempo/trim) and the selection model.
+### Meter editing (`Sources/IDTAPCore/Model/Meter*.swift`, port of meter.ts 641-2626)
+
+All `mutating` on `Meter`, throwing `MeterError`; pulses are addressed by `uniqueId`. meter.ts
+shares one Pulse object between a parent layer and the child structure it heads; here every
+structure holds its own copy and `forEachCopy` / `propagate` keep the copies identical, so the
+end state is the reference's. The builder now builds one cycle at a time (`Meter.buildCycle`)
+and `growCycle` appends one; the golden meter tests are unchanged.
+
+| Operation | meter.ts | Notes |
+|---|---|---|
+| `PulseStructure.adjustLinearOffsets(_:override:)`, `adjustProportionalOffsets`, `fixOffsets`, `setTempo`, `setStartTime`, `getPulseIdxFromId` | 264-380 | offsets beyond ±½ pulse refused unless `override`; a non-zero first offset re-bases the structure |
+| `offsetPulse(_:by:override:)` → `offsetSegmentBoundary` / `offsetPulseDirect` / `replaceAllChildrenPulseStructures` | 1321, 2465, 1330, 1207 | a vibhag boundary re-spaces both neighbouring segments evenly; any other pulse moves within its structure and its subdivisions are rebuilt |
+| `resetTempo()` | 1387 | generalised over the layer count (the reference spells out 1–4 layers); no pulse moves |
+| `growCycle(s)`, `shrinkCycle(s)`, `growLayer(s)`, `shrinkLayer(s)`, `alterLayer(_:_:)` | 680-895 | |
+| `adjustTempo`, `setStartTime`, `adjustStartTime`, `trimEndTime(anchor: .vibhag/.matra)` | 1752-1787, 1877 | trim redistributes the trailing matras and subdivisions, hidden ones included, as the reference does |
+| `hidePulseAndPriors`, `hidePulseAndFollowing`, `showPriorPulses`, `showLaterPulses`, `limitPropCorporeality(propStartTime:propEndTime:)` | 658-680, 1808 | `hidePulse…` takes the proportion from the pulse's ABSOLUTE time over the duration, as meter.ts does — only right for a meter starting at 0 (web bug, kept) |
+| `addTimePoints(_:layer:)`, `Meter.fromTimePoints(_:hierarchy:repetitions:layer:talaName:)`, `findClosestIdxs` | 918, 1022, 2614 | tapped-time construction; `layer: 1` taps subdivisions |
+| `getMusicalTime(_:referenceLevel:)` → `MusicalTime?`, `pulseIndexToHierarchicalPosition`, `hierarchicalPositionToPulseIndex` | 2284 | nil outside the meter |
+| `getMatraPulses`, `getSegmentBoundaryIndices`, `isSegmentBoundary`, `getSegmentForMatraIndex`, `getPSFromId`, `getPulseFromId`, `cycleOfPulse`, `getHierarchyMult` | 2380-2460 | |
+| `Piece.addMeter(_:)` (overlap check, 100 ms tolerance), `removeMeter(id:)`, `updateMeter(_:)`, `meterMagnetize(_:)`, `adjacentMeterPulse(_:_:)` | piece.ts 600, TranscriptionLayer.vue 6885 | the magnet is what the drag-dot nudge uses in meter-magnet mode |
+
+Tests port meter.test.ts (segment helpers, segment offsets, offset serialization, addTimePoints)
+and add one per operation; every test reloads the meter and checks pulse times, layers,
+byte-stability and that all copies of a shared pulse agree.
+
+**Not ported (M4 later):** the selection model.
 
 ## Ported / stubbed / not ported
 
@@ -257,6 +282,14 @@ Fix them in both implementations at once, never here alone.
     the next reload anyway). `changeConsonant` without an existing consonant articulation acts
     as `addConsonant` (the web faults). Section choices clear the other keys of their group on
     the piece's grid too (the web clears them on its Section copy only).
+12. **Meters**: (a) the wire carries each pulse's `corporeal` flag but not the limits, and
+    meter.ts resets the visible range to the whole meter on load, so hidden pulses reappear
+    after a save; the loader takes the range from the flags instead. (b) `pulseDur` is always
+    `60 / tempo` after an edit (the reference stores a division result one ULP away, which a
+    reload then differs from). (c) `trimEndTime` stores each layer's own tempo (the reference
+    stores the matra tempo on every layer with a contradicting pulse duration). (d) after
+    `trimEndTime`, `resetTempo`, `growCycle`, `shrinkCycle` the corporeal flags are re-applied
+    from the limits (the reference leaves them stale until the next limit call).
 11. **Drawing a trajectory** (`insertTrajectory`): a point-derived `durArray` that does not fit
     the shape (two clicks for a krintin) yields to the shape's default; the web keeps the
     single segment. Pasting re-creates a group only when the clones stay adjacent (the web's

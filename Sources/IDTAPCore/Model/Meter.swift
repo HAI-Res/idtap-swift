@@ -341,6 +341,14 @@ public struct Meter: Equatable, Sendable {
         } else if let propCorpLims {
             self.propCorpLims = propCorpLims
             self.relCorpLims = propCorpLims.map { $0 * durTot }
+        } else if pulseStructures != nil, let leaves = self.pulseStructures.last?.flatMap(\.pulses),
+                  leaves.contains(where: { !$0.corporeal }),
+                  let first = leaves.first(where: \.corporeal), let last = leaves.last(where: \.corporeal) {
+            // DIVERGENCE (deliberate): the wire carries each pulse's `corporeal` flag but not the
+            // limits, and meter.ts resets the range to the whole meter on load, so hidden pulses
+            // reappear after a save. Take the range from the flags instead.
+            self.relCorpLims = [first.realTime - startTime, last.realTime - startTime]
+            self.propCorpLims = durTot == 0 ? [0, 1] : self.relCorpLims.map { $0 / durTot }
         } else {
             self.relCorpLims = [0, durTot]
             self.propCorpLims = [0, 1]
@@ -367,97 +375,87 @@ public struct Meter: Equatable, Sendable {
 
     // MARK: - Construction
 
-    /// Builds the nested pulse structures from the hierarchy (meter.ts:474-640).
-    ///
-    /// Layer 0 lays out `repetitions` cycles across `cycleDur`. Every deeper layer subdivides
-    /// each pulse of the layer above, and the subdivision's first (or last, when back-weighted)
-    /// pulse IS the parent pulse — in TS by object identity, here by copying the parent's
-    /// affiliations down and mirroring the new affiliation back up, which is the same end state.
+    /// Builds the nested pulse structures from the hierarchy (meter.ts:474-640), one cycle at a
+    /// time and concatenated per layer (which is also what `growCycle` appends).
     private mutating func buildPulseStructures() {
-        pulseStructures = []
+        pulseStructures = hierarchy.map { _ in [] }
+        for rep in 0..<Swift.max(repetitions, 0) {
+            let cycle = Meter.buildCycle(rep: rep, hierarchy: hierarchy, cycleDur: cycleDur,
+                                         startTime: startTime, meterId: uniqueId)
+            for i in cycle.indices { pulseStructures[i].append(contentsOf: cycle[i]) }
+        }
+    }
+
+    /// One cycle's structures for every layer. Layer 0 lays the cycle out from
+    /// `startTime + rep * cycleDur`; every deeper layer subdivides each pulse of the layer
+    /// above, and the subdivision's first (or last, when back-weighted) pulse IS the parent
+    /// pulse — in TS by object identity, here by copying the parent's affiliations down and
+    /// mirroring the new affiliation back up, which is the same end state.
+    static func buildCycle(rep: Int, hierarchy: [HierarchyLevel], cycleDur: Double,
+                           startTime: Double, meterId: String) -> [[PulseStructure]] {
+        var grid: [[PulseStructure]] = []
+        func attach(_ ps: PulseStructure, affiliation: Affiliation,
+                    parentAt: (layer: Int, ps: Int, pulse: Int)) -> PulseStructure {
+            grid[parentAt.layer][parentAt.ps].pulses[parentAt.pulse].affiliations.append(affiliation)
+            var child = ps
+            let idx = child.frontWeighted ? 0 : child.pulses.count - 1
+            if child.pulses.indices.contains(idx) {
+                child.pulses[idx] = grid[parentAt.layer][parentAt.ps].pulses[parentAt.pulse]
+            }
+            return child
+        }
         for (i, h) in hierarchy.enumerated() {
             var layerPSs: [PulseStructure] = []
             if i == 0 {
-                for rep in 0..<Swift.max(repetitions, 0) {
-                    switch h {
-                    case .count(let n):
-                        layerPSs.append(PulseStructure(tempo: 60 * Double(n) / cycleDur,
-                                                       size: n,
-                                                       startTime: Double(rep) * cycleDur + startTime,
-                                                       layer: i,
-                                                       meterId: uniqueId))
-                    case .segments(let segs):
-                        let summed = segs.reduce(0, +)
-                        let tempo_ = 60 * Double(summed) / cycleDur
-                        let beatDur = cycleDur / Double(summed)
-                        for (j, subH) in segs.enumerated() {
-                            let start = startTime + beatDur * Double(segs.prefix(j).reduce(0, +))
-                                + Double(rep) * cycleDur
-                            layerPSs.append(PulseStructure(tempo: tempo_,
-                                                           size: subH,
-                                                           startTime: start,
-                                                           layer: i,
-                                                           primary: j == 0,
-                                                           segmentedMeterIdx: j,
-                                                           meterId: uniqueId))
-                        }
+                switch h {
+                case .count(let n):
+                    layerPSs.append(PulseStructure(tempo: 60 * Double(n) / cycleDur, size: n,
+                                                   startTime: Double(rep) * cycleDur + startTime,
+                                                   layer: i, meterId: meterId))
+                case .segments(let segs):
+                    let summed = segs.reduce(0, +)
+                    let tempo_ = 60 * Double(summed) / cycleDur
+                    let beatDur = cycleDur / Double(summed)
+                    for (j, subH) in segs.enumerated() {
+                        let start = startTime + beatDur * Double(segs.prefix(j).reduce(0, +)) + Double(rep) * cycleDur
+                        layerPSs.append(PulseStructure(tempo: tempo_, size: subH, startTime: start, layer: i,
+                                                       primary: j == 0, segmentedMeterIdx: j, meterId: meterId))
                     }
                 }
             } else {
-                for psIdx in pulseStructures[i - 1].indices {
-                    for pulseIdx in pulseStructures[i - 1][psIdx].pulses.indices {
-                        let parentPulseDur = pulseStructures[i - 1][psIdx].pulseDur
-                        let parentFrontWeighted = pulseStructures[i - 1][psIdx].frontWeighted
+                for psIdx in grid[i - 1].indices {
+                    for pulseIdx in grid[i - 1][psIdx].pulses.indices {
+                        let parentPulseDur = grid[i - 1][psIdx].pulseDur
+                        let parentFrontWeighted = grid[i - 1][psIdx].frontWeighted
                         switch h {
                         case .count(let n):
-                            let parent = pulseStructures[i - 1][psIdx].pulses[pulseIdx]
-                            let (ps, aff) = PulseStructure.fromPulse(parent, duration: parentPulseDur,
-                                                                     size: n, layer: i)
+                            let parent = grid[i - 1][psIdx].pulses[pulseIdx]
+                            let (ps, aff) = PulseStructure.fromPulse(parent, duration: parentPulseDur, size: n, layer: i)
                             layerPSs.append(attach(ps, affiliation: aff, parentAt: (i - 1, psIdx, pulseIdx)))
                         case .segments(let segs):
                             let summed = segs.reduce(0, +)
                             let beatDur = parentPulseDur / Double(summed)
                             for (k, subH) in segs.enumerated() {
-                                let parent = pulseStructures[i - 1][psIdx].pulses[pulseIdx]
+                                let parent = grid[i - 1][psIdx].pulses[pulseIdx]
                                 let sharesParent = parentFrontWeighted ? k == 0 : k == segs.count - 1
                                 if sharesParent {
-                                    let (ps, aff) = PulseStructure.fromPulse(
-                                        parent, duration: beatDur * Double(subH), size: subH,
-                                        frontWeighted: parentFrontWeighted, layer: i)
-                                    layerPSs.append(attach(ps, affiliation: aff,
-                                                           parentAt: (i - 1, psIdx, pulseIdx)))
+                                    let (ps, aff) = PulseStructure.fromPulse(parent, duration: beatDur * Double(subH),
+                                                                             size: subH, frontWeighted: parentFrontWeighted, layer: i)
+                                    layerPSs.append(attach(ps, affiliation: aff, parentAt: (i - 1, psIdx, pulseIdx)))
                                 } else {
-                                    let start = parent.realTime
-                                        + beatDur * Double(segs.prefix(k).reduce(0, +))
-                                    layerPSs.append(PulseStructure(tempo: 60 / beatDur,
-                                                                   size: subH,
-                                                                   startTime: start,
-                                                                   layer: i,
-                                                                   parentPulseID: parent.uniqueId,
-                                                                   primary: false,
-                                                                   segmentedMeterIdx: k,
-                                                                   meterId: uniqueId))
+                                    let start = parent.realTime + beatDur * Double(segs.prefix(k).reduce(0, +))
+                                    layerPSs.append(PulseStructure(tempo: 60 / beatDur, size: subH, startTime: start,
+                                                                   layer: i, parentPulseID: parent.uniqueId,
+                                                                   primary: false, segmentedMeterIdx: k, meterId: meterId))
                                 }
                             }
                         }
                     }
                 }
             }
-            pulseStructures.append(layerPSs)
+            grid.append(layerPSs)
         }
-    }
-
-    /// Mirrors the child affiliation onto the parent pulse (which TS gets for free by sharing the
-    /// object) and puts the updated pulse into the child structure.
-    private mutating func attach(_ ps: PulseStructure, affiliation: Affiliation,
-                                 parentAt: (layer: Int, ps: Int, pulse: Int)) -> PulseStructure {
-        pulseStructures[parentAt.layer][parentAt.ps].pulses[parentAt.pulse].affiliations.append(affiliation)
-        var child = ps
-        let idx = child.frontWeighted ? 0 : child.pulses.count - 1
-        if child.pulses.indices.contains(idx) {
-            child.pulses[idx] = pulseStructures[parentAt.layer][parentAt.ps].pulses[parentAt.pulse]
-        }
-        return child
+        return grid
     }
 
     // MARK: - Queries
