@@ -59,6 +59,8 @@ final class MockServer: @unchecked Sendable {
     var missing: Set<String> = []
     /// When false, /session/me answers 401 (an expired or revoked token).
     var sessionValid = true
+    /// The server's constant allow-list (authRoutes.ts ALLOWED_DESKTOP_REDIRECTS).
+    var allowedRedirects: Set<String> = [NativeAuth.callbackURL]
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
 
@@ -127,6 +129,28 @@ final class MockServer: @unchecked Sendable {
             }
             let payload: [String: Any] = ["token": validToken, "user": exchangeUser]
             respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: payload), encoding: .utf8)!))
+
+        // The native (iPad) leg: /auth/desktop with an allow-listed custom-scheme redirect.
+        // Mirrors idtap-platform PR #50; the browser + Google legs are played by the test's
+        // FakeWebAuthenticator, so all this route has to do is validate its parameters.
+        case ("GET", "/auth/desktop"):
+            let state = head.query["state"] ?? ""
+            let challenge = head.query["challenge"] ?? ""
+            let redirect = head.query["redirect"]
+            let hasPort = head.query["port"] != nil
+            guard PKCE.isValidState(state), PKCE.isValidChallenge(challenge) else {
+                respond(HTTPResponseBuilder.html(status: 400, "Invalid desktop login request.")); return
+            }
+            if let redirect {
+                guard allowedRedirects.contains(redirect), !hasPort else {
+                    respond(HTTPResponseBuilder.html(status: 400, "Invalid desktop login request.")); return
+                }
+            } else {
+                guard let port = head.query["port"].flatMap(Int.init), (1024...65535).contains(port) else {
+                    respond(HTTPResponseBuilder.html(status: 400, "Invalid desktop login request.")); return
+                }
+            }
+            respond(HTTPResponseBuilder.response(status: 302, headers: ["Location": "https://accounts.google.com/o/oauth2/v2/auth"]))
 
         case ("GET", "/session/me"):
             guard authed else { respond(json(401, #"{"error":"not authenticated"}"#)); return }

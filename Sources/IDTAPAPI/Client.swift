@@ -126,6 +126,8 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
     /// How long to wait at the browser before giving up on a sign-in.
     public var signInTimeout: TimeInterval = LoopbackAuthListener.defaultTimeout
     public var browser: BrowserOpening
+    /// Injected for the custom-scheme path; nil means the real ASWebAuthenticationSession.
+    public var webAuthenticator: WebAuthenticating?
 
     public init(baseURL: URL = URL(string: "https://swara.studio")!,
                 tokenStore: TokenStore? = nil,
@@ -165,7 +167,34 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
         }
     }
 
+    /// Which way the one-time code comes home. macOS gets the loopback listener (no server
+    /// allow-list entry, no URL scheme to register); iOS cannot bind a port the system
+    /// browser will reach, so it uses the custom-scheme redirect.
+    public enum SignInTransport { case loopback, customScheme }
+
+    public var signInTransport: SignInTransport = {
+        #if os(iOS)
+        return .customScheme
+        #else
+        return .loopback
+        #endif
+    }()
+
     public func signIn() async throws -> SessionUser {
+        switch signInTransport {
+        case .loopback:
+            return try await signInUsingLoopback()
+        case .customScheme:
+            #if canImport(AuthenticationServices)
+            return try await signInUsingCustomScheme(using: webAuthenticator ?? WebAuthenticationSessionAuthenticator())
+            #else
+            guard let webAuthenticator else { throw WebAuthError.unavailable }
+            return try await signInUsingCustomScheme(using: webAuthenticator)
+            #endif
+        }
+    }
+
+    public func signInUsingLoopback() async throws -> SessionUser {
         let verifier = PKCE.codeVerifier()
         let challenge = PKCE.challenge(for: verifier)
         let state = PKCE.state()
