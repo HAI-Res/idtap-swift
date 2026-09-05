@@ -45,7 +45,7 @@ final class DocumentSession {
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
-    enum EditMode: String, CaseIterable { case select = "Select", phraseDivisions = "Phrase divisions" }
+    enum EditMode: String, CaseIterable { case select = "Select", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
     var editMode: EditMode = .select
     /// Track that background clicks and insertions apply to.
     var editingTrack = 0
@@ -274,34 +274,128 @@ final class DocumentSession {
             seek(to: time)
         case .phraseDivisions:
             insertPhraseDivision(at: time)
+        case .chikaris:
+            insertChikari(at: time)
         }
+    }
+
+    func insertChikari(at time: Double) {
+        guard let pIdx = phraseIndex(at: time, track: editingTrack) else { return }
+        let track = editingTrack
+        applyEdit("Chikari") { _ = try $0.insertChikari(track: track, phraseIdx: pIdx, at: time) }
+    }
+
+    func removeChikari(near time: Double) {
+        guard let model = piece?.model else { return }
+        let all = model.allDisplayChikaris(track: editingTrack)
+        guard let c = all.min(by: { abs($0.time - time) < abs($1.time - time) }), abs(c.time - time) < 0.05 else { return }
+        applyEdit("Remove chikari") { try $0.removeChikari(uniqueId: c.uniqueId) }
+    }
+
+    func retypeSelected(to id: Int) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Change type") { try $0.retypeTrajectory(at: loc, to: id) }
+    }
+
+    func setDampenSelected(_ on: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Dampen") { try $0.setDampen(at: loc, on) }
+    }
+
+    func setVowelSelected(_ v: String) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Vowel") { try $0.setVowel(at: loc, v) }
+    }
+
+    func setConsonantSelected(_ c: String?, start: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit(start ? "Start consonant" : "End consonant") {
+            if start { try $0.setStartConsonant(at: loc, c) } else { try $0.setEndConsonant(at: loc, c) }
+        }
+    }
+
+    func toggleSectionStart(near time: Double) {
+        guard let model = piece?.model, model.phraseGrid.indices.contains(editingTrack) else { return }
+        let phrases = model.phraseGrid[editingTrack]
+        guard let pIdx = phrases.indices.min(by: { abs((phrases[$0].startTime ?? 0) - time) < abs((phrases[$1].startTime ?? 0) - time) }),
+              abs((phrases[pIdx].startTime ?? 0) - time) < 0.05 else { return }
+        let track = editingTrack
+        let now = phrases[pIdx].isSectionStart ?? (pIdx == 0)
+        applyEdit("Section start") { try $0.setSectionStart(track: track, phraseIdx: pIdx, !now) }
+    }
+
+    func nudgePhraseDivision(near time: Double, by amount: Int) {
+        guard let model = piece?.model, model.phraseGrid.indices.contains(editingTrack) else { return }
+        let phrases = model.phraseGrid[editingTrack]
+        guard let pIdx = phrases.indices.min(by: { abs((phrases[$0].startTime ?? 0) - time) < abs((phrases[$1].startTime ?? 0) - time) }),
+              pIdx > 0, abs((phrases[pIdx].startTime ?? 0) - time) < 0.05 else { return }
+        let track = editingTrack
+        applyEdit("Nudge phrase division") { try $0.nudgePhraseDivision(track: track, phraseIdx: pIdx, by: amount) }
+    }
+
+    private var selectedTrajectoryIsVocal: Bool {
+        guard let model = piece?.model, let loc = selectedLocations.first,
+              model.instrumentation.indices.contains(loc.track) else { return false }
+        return model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF
     }
 
     func markerClick(_ marker: DisplayMarker) {
         if marker.kind == .phraseDivision, editMode == .phraseDivisions {
             deletePhraseDivision(near: marker.time)
+        } else if marker.kind == .chikari, editMode == .chikaris {
+            removeChikari(near: marker.time)
         } else {
             seek(to: marker.time)
         }
     }
 
     func contextMenu(trajectory: DisplayTrajectory?, marker: DisplayMarker?, time: Double, logFreq: Double) -> [ContextMenuItem] {
-        guard isEditable else { return [] }
+        guard isEditable, let model = piece?.model else { return [] }
         var items: [ContextMenuItem] = []
-        if let traj = trajectory, !traj.isSilent {
+        if let traj = trajectory, !traj.isSilent, let loc = model.location(ofTrajectory: traj.id), let t = model.trajectory(at: loc) {
             let id = traj.id
-            items.append(ContextMenuItem("Select") { [weak self] in self?.selectTrajectory(id, extend: false) })
+            let sel: () -> Void = { [weak self] in self?.selectTrajectory(id, extend: false) }
+            items.append(ContextMenuItem("Select") { sel() })
             items.append(.separator)
-            items.append(ContextMenuItem("Insert Silence Left") { [weak self] in self?.selectTrajectory(id, extend: false); self?.insertSilent(left: true) })
-            items.append(ContextMenuItem("Insert Silence Right") { [weak self] in self?.selectTrajectory(id, extend: false); self?.insertSilent(left: false) })
-            items.append(ContextMenuItem("Insert Fixed Left") { [weak self] in self?.selectTrajectory(id, extend: false); self?.insertFixed(left: true) })
-            items.append(ContextMenuItem("Insert Fixed Right") { [weak self] in self?.selectTrajectory(id, extend: false); self?.insertFixed(left: false) })
+            items.append(.submenu("Change Type", Trajectory.names.enumerated().filter { $0.offset != 11 }.map { idx, name in
+                ContextMenuItem(name, isChecked: idx == t.id) { [weak self] in sel(); self?.retypeSelected(to: idx) }
+            }))
+            let isVocal = model.instrumentation.indices.contains(loc.track) &&
+                (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)
+            if isVocal {
+                items.append(.submenu("Vowel", Trajectory.vIsos.map { v in
+                    ContextMenuItem(v, isChecked: t.vowel == v) { [weak self] in sel(); self?.setVowelSelected(v) }
+                }))
+                let cons = [ContextMenuItem("None", isChecked: t.startConsonant == nil) { [weak self] in sel(); self?.setConsonantSelected(nil, start: true) }]
+                    + Trajectory.cIsos.map { c in ContextMenuItem(c, isChecked: t.startConsonant == c) { [weak self] in sel(); self?.setConsonantSelected(c, start: true) } }
+                items.append(.submenu("Start Consonant", cons))
+                let ends = [ContextMenuItem("None", isChecked: t.endConsonant == nil) { [weak self] in sel(); self?.setConsonantSelected(nil, start: false) }]
+                    + Trajectory.cIsos.map { c in ContextMenuItem(c, isChecked: t.endConsonant == c) { [weak self] in sel(); self?.setConsonantSelected(c, start: false) } }
+                items.append(.submenu("End Consonant", ends))
+            } else {
+                let damp = t.articulations.values.contains { $0.name == "dampen" }
+                items.append(ContextMenuItem("Dampen", isChecked: damp) { [weak self] in sel(); self?.setDampenSelected(!damp) })
+            }
             items.append(.separator)
-            items.append(ContextMenuItem("Delete Trajectory") { [weak self] in self?.selectTrajectory(id, extend: false); self?.deleteSelection() })
-        } else if let m = marker, m.kind == .phraseDivision {
-            items.append(ContextMenuItem("Delete Phrase Division") { [weak self] in self?.deletePhraseDivision(near: m.time) })
+            items.append(ContextMenuItem("Insert Silence Left") { [weak self] in sel(); self?.insertSilent(left: true) })
+            items.append(ContextMenuItem("Insert Silence Right") { [weak self] in sel(); self?.insertSilent(left: false) })
+            items.append(ContextMenuItem("Insert Fixed Left") { [weak self] in sel(); self?.insertFixed(left: true) })
+            items.append(ContextMenuItem("Insert Fixed Right") { [weak self] in sel(); self?.insertFixed(left: false) })
+            items.append(.separator)
+            items.append(ContextMenuItem("Delete Trajectory") { [weak self] in sel(); self?.deleteSelection() })
+        } else if let m = marker, m.kind == .phraseDivision || m.kind == .sectionStart {
+            let mt = m.time
+            items.append(ContextMenuItem("Toggle Section Start") { [weak self] in self?.toggleSectionStart(near: mt) })
+            items.append(ContextMenuItem("Nudge Division Left (one trajectory)") { [weak self] in self?.nudgePhraseDivision(near: mt, by: -1) })
+            items.append(ContextMenuItem("Nudge Division Right (one trajectory)") { [weak self] in self?.nudgePhraseDivision(near: mt, by: 1) })
+            items.append(.separator)
+            items.append(ContextMenuItem("Delete Phrase Division") { [weak self] in self?.deletePhraseDivision(near: mt) })
+        } else if let m = marker, m.kind == .chikari {
+            let mt = m.time
+            items.append(ContextMenuItem("Remove Chikari") { [weak self] in self?.removeChikari(near: mt) })
         } else {
             items.append(ContextMenuItem(String(format: "Add Phrase Division at %.2f s", time)) { [weak self] in self?.insertPhraseDivision(at: time) })
+            items.append(ContextMenuItem(String(format: "Add Chikari at %.2f s", time)) { [weak self] in self?.insertChikari(at: time) })
         }
         return items
     }

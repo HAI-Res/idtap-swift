@@ -118,9 +118,14 @@ public struct ContextMenuItem {
     public var title: String
     public var isEnabled: Bool
     public var isSeparator: Bool
+    public var isChecked: Bool = false
+    public var children: [ContextMenuItem]? = nil
     public var action: () -> Void
-    public init(_ title: String, isEnabled: Bool = true, action: @escaping () -> Void) {
-        self.title = title; self.isEnabled = isEnabled; self.isSeparator = false; self.action = action
+    public init(_ title: String, isEnabled: Bool = true, isChecked: Bool = false, action: @escaping () -> Void) {
+        self.title = title; self.isEnabled = isEnabled; self.isSeparator = false; self.isChecked = isChecked; self.action = action
+    }
+    public static func submenu(_ title: String, _ children: [ContextMenuItem]) -> ContextMenuItem {
+        var i = ContextMenuItem(title, action: {}); i.children = children; return i
     }
     public static var separator: ContextMenuItem {
         var i = ContextMenuItem("-", action: {}); i.isSeparator = true; return i

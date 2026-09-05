@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 05:30 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 06:10 (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -41,8 +41,12 @@ Updated: 2026-09-05 05:30 (integrator session `idtap-platform-56`)
 - Drag dots: the canvas draws the selected trajectory's control points (`DragHandle`), shows a
   hollow ghost under the pointer while dragging, and applies `moveDragDot` on release only, so
   nothing on screen moves autonomously. Verified from the shell.
-- Not done: context menus, meter editing, the selection box, keyboard nudges of pitch/time,
-  live audition while dragging.
+- Right-click menus on trajectories (change type, vowel/consonants on vocal tracks, dampen,
+  inserts, delete), on phrase divisions (section toggle, nudge, delete), on chikaris (remove)
+  and on the background (add division / chikari). Edit modes: Select, Phrase divisions,
+  Chikaris. Arrow keys nudge the selected dot (⌥ ×5, ⇧ raga snap); edits audition the pitch.
+- Not done: meter editing, the selection box, new trajectories from clicked points and
+  copy/paste (core is porting these), vibrato parameter editing UI.
 
 ## Numbers worth knowing
 

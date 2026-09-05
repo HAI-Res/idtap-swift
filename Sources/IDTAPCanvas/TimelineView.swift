@@ -594,20 +594,30 @@ public final class TimelineView: TimelinePlatformView {
         let c = coordinates(at: p)
         let items = onContextMenu(trajectory(at: p), marker(at: p), c.time, c.logFreq)
         guard !items.isEmpty else { return }
+        let menu = buildMenu(items)
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    private let contextMenuTarget = ContextMenuTarget()
+
+    private func buildMenu(_ items: [ContextMenuItem]) -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         for item in items {
             if item.isSeparator { menu.addItem(.separator()); continue }
             let mi = NSMenuItem(title: item.title, action: #selector(ContextMenuTarget.fire(_:)), keyEquivalent: "")
             mi.target = contextMenuTarget
             mi.isEnabled = item.isEnabled
+            mi.state = item.isChecked ? .on : .off
             mi.representedObject = ContextMenuTarget.Box(item.action)
+            if let children = item.children {
+                mi.submenu = buildMenu(children)
+                mi.action = nil
+            }
             menu.addItem(mi)
         }
-        menu.autoenablesItems = false
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        return menu
     }
-
-    private let contextMenuTarget = ContextMenuTarget()
 
     public override func mouseMoved(with event: NSEvent) {
         guard let onHover else { return }

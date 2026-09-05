@@ -182,7 +182,18 @@ struct RootView: View {
                     doc.markerClick(m)
                 }
                 let p2 = doc.piece?.model?.phraseGrid.first?.count ?? 0
+                doc.editMode = .chikaris
+                doc.backgroundClick(time: mid, logFreq: 8)
+                let ch1 = doc.piece?.model?.allDisplayChikaris(track: 0).count ?? -1
+                doc.removeChikari(near: mid)
+                let ch2 = doc.piece?.model?.allDisplayChikaris(track: 0).count ?? -1
                 doc.editMode = .select
+                if let first = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                    doc.selectTrajectory(first.id, extend: false)
+                    doc.retypeSelected(to: 13)
+                    let newId = doc.piece?.model.flatMap { m in m.location(ofTrajectory: first.id).flatMap { m.trajectory(at: $0)?.id } } ?? -1
+                    log("demo: retype first → id \(newId) msg=\(doc.lastEditMessage ?? "-"); chikaris afterInsert=\(ch1) afterRemove=\(ch2)")
+                }
                 log("demo: phrases before=\(p0) afterInsert=\(p1) afterDelete=\(p2) msg=\(doc.lastEditMessage ?? "-")")
                 if let third = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
                     doc.selectTrajectory(third.id, extend: false)
