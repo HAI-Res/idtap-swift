@@ -226,6 +226,17 @@ struct RootView: View {
                         doc.editMode = .select
                     } else { log("demo: draw skipped, no silence ≥ 0.3 s (\(silences))") }
                 }
+                let m0 = doc.meters.count
+                doc.addMeter(tala: "Tintal", tempo: 90, repetitions: 2, startTime: 0.5)
+                let pulses0 = doc.piece?.score.meterPulses.count ?? -1
+                if let id = doc.meters.first?.uniqueId {
+                    doc.editMeter(id: id, "Tempo") { try $0.adjustTempo($0.tempo + 10) }
+                    doc.editMeter(id: id, "Grow") { try $0.growCycle() }
+                }
+                let pulses1 = doc.piece?.score.meterPulses.count ?? -1
+                let tempo1 = doc.meters.first?.tempo ?? -1
+                if let id = doc.meters.first?.uniqueId { doc.removeMeter(id: id) }
+                log("demo: meters before=\(m0) afterAdd pulses=\(pulses0) afterTempo+Grow tempo=\(tempo1) pulses=\(pulses1) afterRemove=\(doc.meters.count) msg=\(doc.lastEditMessage ?? "-")")
                 doc.editMode = .chikaris
                 doc.backgroundClick(time: mid, logFreq: 8)
                 let ch1 = doc.piece?.model?.allDisplayChikaris(track: 0).count ?? -1

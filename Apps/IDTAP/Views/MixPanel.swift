@@ -119,3 +119,42 @@ struct VibratoPanel: View {
         }
     }
 }
+
+
+/// Meters of the piece: add a tala at the playhead, adjust tempo/start, remove.
+struct MeterPanel: View {
+    @Bindable var document: DocumentSession
+    @State private var tala = "Tintal"
+    @State private var tempo: Double = 80
+    @State private var repetitions = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Meters").font(.headline)
+            HStack {
+                Picker("Tala", selection: $tala) {
+                    ForEach(Meter.talaPresets.keys.sorted(), id: \.self) { Text($0).tag($0) }
+                }
+                .frame(width: 160)
+                TextField("bpm", value: $tempo, format: .number).frame(width: 60)
+                Stepper("× \(repetitions)", value: $repetitions, in: 1...200)
+                Button("Add at playhead") { document.addMeter(tala: tala, tempo: tempo, repetitions: repetitions) }
+            }
+            Divider()
+            if document.meters.isEmpty {
+                Text("No meters").foregroundStyle(.secondary)
+            }
+            ForEach(document.meters, id: \.uniqueId) { m in
+                HStack {
+                    Text("\(m.talaName ?? "meter") \(String(format: "%.1f bpm from %.2f s, %d cycles", m.tempo, m.startTime, m.repetitions))")
+                        .font(.caption.monospaced())
+                    Spacer()
+                    Button("−") { document.editMeter(id: m.uniqueId, "Tempo") { try $0.adjustTempo(max(1, $0.tempo - 1)) } }
+                    Button("+") { document.editMeter(id: m.uniqueId, "Tempo") { try $0.adjustTempo($0.tempo + 1) } }
+                    Button("Go") { document.seek(to: m.startTime) }
+                    Button("Remove") { document.removeMeter(id: m.uniqueId) }
+                }
+            }
+        }
+    }
+}

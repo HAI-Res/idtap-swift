@@ -8,6 +8,7 @@ struct PlayerView: View {
     @State private var showMix = false
     @State private var showDisplay = false
     @State private var showVibrato = false
+    @State private var showMeters = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,6 +56,8 @@ struct PlayerView: View {
                     Button("Vibrato…") { showVibrato.toggle() }
                         .popover(isPresented: $showVibrato) { VibratoPanel(document: document).padding().frame(width: 300) }
                 }
+                Button("Meters…") { showMeters.toggle() }
+                    .popover(isPresented: $showMeters) { MeterPanel(document: document).padding().frame(width: 520) }
                 if document.isDirty { Text("edited").foregroundStyle(.secondary) }
                 if let msg = document.lastEditMessage { Text(msg).foregroundStyle(.secondary).lineLimit(1) }
             }

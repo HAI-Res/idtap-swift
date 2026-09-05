@@ -86,7 +86,7 @@ enum DisplayAdapter {
             },
             sargamLines: d.sargamLines.map { SargamLine(logFreq: $0.logFreq, label: $0.label, rank: $0.rank) },
             markers: d.markers.map {
-                DisplayMarker(kind: kind($0.kind), time: $0.time, logFreq: $0.logFreq, text: $0.text, layer: $0.layer, position: $0.position)
+                DisplayMarker(kind: kind($0.kind), time: $0.time, logFreq: $0.logFreq, text: $0.text, layer: $0.layer, position: $0.position, trajectoryID: $0.trajectoryID)
             })
     }
 

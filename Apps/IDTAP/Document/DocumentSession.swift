@@ -398,6 +398,33 @@ final class DocumentSession {
         applyEdit("Nudge phrase division") { try $0.nudgePhraseDivision(track: track, phraseIdx: pIdx, by: amount) }
     }
 
+    // MARK: Meters
+
+    var meters: [Meter] { piece?.model?.meters ?? [] }
+
+    func addMeter(tala: String, tempo: Double, repetitions: Int, startTime: Double? = nil) {
+        guard let m = Meter.fromTala(tala, startTime: startTime ?? playheadTime, tempo: tempo, repetitions: max(1, repetitions)) else {
+            lastEditMessage = "Unknown tala \(tala)"; return
+        }
+        applyEdit("Add meter") { try $0.addMeter(m) }
+    }
+
+    func removeMeter(id: String) {
+        applyEdit("Remove meter") { try $0.removeMeter(id: id) }
+    }
+
+    /// Edit one meter by value and write it back.
+    func editMeter(id: String, _ label: String, _ op: (inout Meter) throws -> Void) {
+        guard var m = meters.first(where: { $0.uniqueId == id }) else { return }
+        do { try op(&m) } catch { lastEditMessage = "\(label): \(error)"; return }
+        applyEdit(label) { try $0.updateMeter(m) }
+    }
+
+    /// The meter whose span contains `time`, if any.
+    func meter(at time: Double) -> Meter? {
+        meters.first { time >= $0.startTime && time <= $0.startTime + $0.durTot }
+    }
+
     private var selectedTrajectoryIsVocal: Bool {
         guard let model = piece?.model, let loc = selectedLocations.first,
               model.instrumentation.indices.contains(loc.track) else { return false }
@@ -455,6 +482,16 @@ final class DocumentSession {
             items.append(ContextMenuItem("Nudge Division Right (one trajectory)") { [weak self] in self?.nudgePhraseDivision(near: mt, by: 1) })
             items.append(.separator)
             items.append(ContextMenuItem("Delete Phrase Division") { [weak self] in self?.deletePhraseDivision(near: mt) })
+        } else if let m = marker, m.kind == .meterPulse, let meter = meter(at: m.time) {
+            let id = meter.uniqueId
+            items.append(ContextMenuItem("Tempo +1 bpm") { [weak self] in self?.editMeter(id: id, "Tempo") { try $0.adjustTempo($0.tempo + 1) } })
+            items.append(ContextMenuItem("Tempo −1 bpm") { [weak self] in self?.editMeter(id: id, "Tempo") { try $0.adjustTempo(max(1, $0.tempo - 1)) } })
+            items.append(ContextMenuItem("Start +0.05 s") { [weak self] in self?.editMeter(id: id, "Start") { try $0.adjustStartTime(0.05) } })
+            items.append(ContextMenuItem("Start −0.05 s") { [weak self] in self?.editMeter(id: id, "Start") { try $0.adjustStartTime(-0.05) } })
+            items.append(ContextMenuItem("Add a Cycle") { [weak self] in self?.editMeter(id: id, "Grow") { try $0.growCycle() } })
+            items.append(ContextMenuItem("Remove Last Cycle") { [weak self] in self?.editMeter(id: id, "Shrink") { try $0.shrinkCycle() } })
+            items.append(.separator)
+            items.append(ContextMenuItem("Remove Meter") { [weak self] in self?.removeMeter(id: id) })
         } else if let m = marker, m.kind == .chikari {
             let mt = m.time
             items.append(ContextMenuItem("Remove Chikari") { [weak self] in self?.removeChikari(near: mt) })
