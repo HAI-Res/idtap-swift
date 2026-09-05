@@ -69,6 +69,24 @@ final class LoopbackListenerTests: XCTestCase {
         XCTAssertTrue(failBody.contains("Sign-in failed"), failBody)
     }
 
+    /// The redirect is fast: the browser can reach /callback before the app has entered
+    /// waitForCallback. A result with nobody waiting must be held, not dropped.
+    func testCallbackArrivingBeforeTheWaitIsNotLost() async throws {
+        let state = PKCE.state()
+        let listener = LoopbackAuthListener(expectedState: state)
+        let port = try await listener.start()
+
+        let hit = Task { try await self.hit(port: port, path: "/callback?code=early&state=\(state)") }
+        // let the request land before anyone is waiting
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        let callback = try await listener.waitForCallback(timeout: 10)
+        XCTAssertEqual(callback.code, "early")
+        callback.complete(success: true)
+        let (status, _) = try await hit.value
+        XCTAssertEqual(status, 200)
+    }
+
     func testTimeoutEndsTheWait() async throws {
         let listener = LoopbackAuthListener(expectedState: PKCE.state())
         _ = try await listener.start()

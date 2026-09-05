@@ -62,6 +62,10 @@ public final class LoopbackAuthListener: @unchecked Sendable {
     private var timeoutWork: DispatchWorkItem?
     private let lock = NSLock()
     private var settled = false
+    /// The browser can reach `/callback` before the caller has entered `waitForCallback`
+    /// (the redirect is fast and the listener is already accepting), so a result that
+    /// arrives with nobody waiting is held rather than dropped.
+    private var pendingResult: Result<AuthCallback, Error>?
 
     public private(set) var port: UInt16 = 0
 
@@ -110,6 +114,12 @@ public final class LoopbackAuthListener: @unchecked Sendable {
     public func waitForCallback(timeout: TimeInterval = LoopbackAuthListener.defaultTimeout) async throws -> AuthCallback {
         try await withCheckedThrowingContinuation { cont in
             lock.lock()
+            if let pending = pendingResult {
+                pendingResult = nil
+                lock.unlock()
+                cont.resume(with: pending)
+                return
+            }
             if settled { lock.unlock(); cont.resume(throwing: LoopbackError.cancelled); return }
             continuation = cont
             let work = DispatchWorkItem { [weak self] in self?.settle(.failure(LoopbackError.timedOut)) }
@@ -159,6 +169,7 @@ public final class LoopbackAuthListener: @unchecked Sendable {
         settled = true
         let cont = continuation
         continuation = nil
+        if cont == nil { pendingResult = result }
         timeoutWork?.cancel()
         timeoutWork = nil
         lock.unlock()
