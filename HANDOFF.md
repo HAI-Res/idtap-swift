@@ -148,3 +148,43 @@ snapshot PNG, API offline list cache).
    → display description → `DisplayPiece`), and `LoadedTrack` mapping.
 2. Run against a real transcription with Jon signed in; fix what breaks.
 3. Tag `m2`.
+
+## 2026-09-05 13:30 — the picture was upside down; the editor screen now follows the web app
+
+**The orientation bug.** `TimelineView.contentLayer` had `isGeometryFlipped = true`. Core
+Animation already hands a layer delegate a top-left-origin context, so that flipped it a second
+time: every trajectory was drawn mirrored about the middle of the plot. A rising phrase fell,
+which is why Jon heard the audio going the opposite way from the drawing. The earlier
+`textMatrixFlipped` change made the letters readable inside that mirrored space and so hid the
+geometry error. Fix: no `isGeometryFlipped`, draw with `flipped: true, textMatrixFlipped: true`.
+
+How it was pinned down, because reasoning about CA's context conventions went round in circles
+three times: draw a magenta band at `viewport.logFreqMax - 0.05` and a cyan one at
+`logFreqMin + 0.05` through the same transform `r.draw` uses, then screenshot the running app.
+Magenta at the bottom means mirrored. `IDTAP_SNAPSHOT=out.png IDTAP_SNAPSHOT_DELAY=6` writes a
+PNG of the window through the real view hierarchy, and `screencapture -x -R<x,y,w,h>` (window
+bounds from System Events) captures the live window — both now work and are the fastest way to
+see what the app actually draws.
+
+`OrientationTests` drives the layer's delegate with the context CA supplies, covers the bitmap
+path, and fails if the content layer is ever geometry-flipped again.
+
+**The editor screen** is rebuilt from the web's own templates and CSS:
+`EditorScreen.swift` (nav bar, mode tiles, plot with the time axis on top and the pitch axis at
+the left, 240-pt control box, 200-pt controls panel, player bar), `NavBarView.swift`,
+`PlayerBar.swift` (8-pt progress strip, back/play/forward, eight icon boxes choosing the panel),
+`ControlBoxView.swift` (Loop / Playhead Return / Meter Magnet / Sargam Magnet, Reset Audio and
+Save, the trajectory shape tiles), `WebTheme.swift` (palette, metrics, the web's icons from
+`Apps/IDTAP/Resources/icons`, `WebCheckbox`, `WebButtonStyle`). `MixPanel` follows
+SynthesisControls.vue: a box per instrument with short horizontal sliders, then VERTICAL sliders
+for recording gain, pitch shift, region speed and metronome. `PlayerView.swift` and
+`TransportBar.swift` are gone.
+
+**Scrolling.** Wheel and trackpad scrolling are off by default
+(`TimelineConfiguration.wheelScrollingEnabled`, toggle in the Display panel). The view moves in
+deliberate steps: arrow keys, the axis buttons, the overview strip.
+
+**Still open:** the local commit is not pushed (the push was refused by the permission
+classifier — run `git push origin main` from the repo). Meter pulses draw as a band at the
+bottom rather than full-height lines. The in-plot tooltip plate sits over the bottom-left of the
+picture. Download and Share panels are placeholders.
