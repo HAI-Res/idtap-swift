@@ -116,6 +116,15 @@ public final class AudioEngine {
     /// One render call into caller-owned buffers, with the transport left alone. This is exactly
     /// what the device callback does; the offline renderer above is a loop around it. Allocates
     /// nothing, so it is also what the real-time-safety test measures.
+    /// The opaque C handle, for the render block and for tests that call the ABI directly.
+    public var rawHandle: OpaquePointer { handle }
+
+    /// The bare call, for callers that already hold pinned buffers — the AVAudioSourceNode
+    /// render block and the real-time-safety test.
+    public func renderRaw(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, _ frames: Int) {
+        idtap_engine_render(handle, left, right, Int32(frames))
+    }
+
     public func render(left: inout [Float], right: inout [Float], frames: Int) {
         precondition(left.count >= frames && right.count >= frames)
         left.withUnsafeMutableBufferPointer { lp in
