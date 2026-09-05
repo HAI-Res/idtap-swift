@@ -61,6 +61,10 @@ constexpr float kChikariTrim = 0.24f;
 constexpr float kSarangiTrim = 0.55f;
 constexpr float kVocalTrim = 1.0f;        // KlattVoice::kTrim already carries the calibration
 constexpr float kTuningMaster = 0.25f;
+// The woodblock sums two oscillators under one envelope, so a vibhag click reaches 2 x 0.6
+// before anything else touches it — enough to clip on its own at unity gains. The web app's
+// metronome bus carries a gain that never reaches the Score; this stands in for it.
+constexpr float kMetronomeTrim = 0.5f;
 
 /// The silence-edge envelope both the sarangi and the voice use: 10 ms in, 10 ms out.
 constexpr double kEdgeFade = 0.01;
@@ -627,7 +631,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         if (nextOffset >= frames) nextOffset = frames - 1;
                     }
                 }
-                const float y = metronome.process() * mg;
+                const float y = metronome.process() * mg * kMetronomeTrim;
                 outL[i] += y;
                 outR[i] += y;
             }

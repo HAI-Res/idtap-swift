@@ -1,0 +1,38 @@
+{
+  "duration": 2.0,
+  "meterPulses": [],
+  "name": "sitar-steady-880",
+  "renderSeconds": 2.0,
+  "summary": "The same string at 880 Hz, where the period is 54.5 samples. This is where the web's integer delay line and its uncompensated loop filter show up, so the two are EXPECTED to disagree.",
+  "tracks": [
+    {
+      "instrument": "sitar",
+      "instrumentationName": "Sitar",
+      "strings": [
+        {
+          "segments": [
+            {
+              "articulations": [
+                {
+                  "amplitude": 0.5,
+                  "kind": "pluck",
+                  "time": 0.01
+                }
+              ],
+              "duration": 2.0,
+              "fromSilence": true,
+              "start": 0,
+              "sweep": {
+                "fromHz": 880,
+                "points": 401,
+                "toHz": 880
+              },
+              "toSilence": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "tuningTones": []
+}
