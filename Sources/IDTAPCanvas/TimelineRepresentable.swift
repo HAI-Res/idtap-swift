@@ -48,6 +48,9 @@ public struct TimelineConfiguration {
     public var legendText: String? = nil
     /// Draw-mode preview: a static dashed polyline through these points.
     public var pendingPoints: [SIMDPoint] = []
+    /// Whether the scroll wheel / trackpad moves the view. Off by default: the web app's
+    /// accommodation suppresses wheel scrolling; the axes, keys and overview strip navigate.
+    public var wheelScrollingEnabled: Bool = false
 
     public init(displayPiece: DisplayPiece? = nil,
                 spectrogram: SpectrogramData? = nil,
@@ -67,7 +70,8 @@ public struct TimelineConfiguration {
                 regionMode: Bool = false,
                 tooltipText: String? = nil,
                 legendText: String? = nil,
-                pendingPoints: [SIMDPoint] = []) {
+                pendingPoints: [SIMDPoint] = [],
+                wheelScrollingEnabled: Bool = false) {
         self.displayPiece = displayPiece
         self.spectrogram = spectrogram
         self.melograph = melograph
@@ -87,6 +91,7 @@ public struct TimelineConfiguration {
         self.tooltipText = tooltipText
         self.legendText = legendText
         self.pendingPoints = pendingPoints
+        self.wheelScrollingEnabled = wheelScrollingEnabled
     }
 }
 
@@ -176,6 +181,7 @@ public struct TimelineRepresentable {
         if view.tooltipText != c.tooltipText { view.tooltipText = c.tooltipText }
         if view.legendText != c.legendText { view.legendText = c.legendText }
         if view.pendingPoints != c.pendingPoints { view.pendingPoints = c.pendingPoints }
+        if view.wheelScrollingEnabled != c.wheelScrollingEnabled { view.wheelScrollingEnabled = c.wheelScrollingEnabled }
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu

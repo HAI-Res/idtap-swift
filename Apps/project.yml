@@ -28,6 +28,10 @@ targets:
     platform: macOS
     sources:
       - path: IDTAP
+        excludes: ["Resources/**"]
+      - path: IDTAP/Resources
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: idtap-swift
         product: IDTAPScore
@@ -69,6 +73,10 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: IDTAP
+        excludes: ["Resources/**"]
+      - path: IDTAP/Resources
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: idtap-swift
         product: IDTAPScore

@@ -161,6 +161,9 @@ public final class TimelineView: TimelinePlatformView {
     /// Wheel/trackpad: accumulate this many points of scroll before taking one step, and take
     /// a step of this fraction of the visible span. No per-event translation, ever.
     public var wheelStepThreshold: CGFloat = 50
+    /// When false, scroll-wheel and trackpad scrolling are ignored entirely (default), so
+    /// the picture only moves through explicit steps: keys, axis clicks, the overview strip.
+    public var wheelScrollingEnabled = false
     public var wheelStepFraction: Double = 0.25
     /// Pinch: accumulate this much magnification before one discrete zoom step of this factor.
     public var pinchStepThreshold: CGFloat = 0.12
@@ -204,8 +207,6 @@ public final class TimelineView: TimelinePlatformView {
     private let contentLayer = CALayer()
     /// Test hook: the layer the CoreGraphics pass draws into.
     public var contentLayerForTesting: CALayer? { contentLayer }
-    /// Text matrix orientation used for the layer's display path (see TimelineRenderer).
-    public var layerTextMatrixFlipped = false
     private let overlayLayer = CALayer()
     private let blockPlayheadLayer = CALayer()
     private var dotLayers: [CALayer] = []
@@ -257,9 +258,6 @@ public final class TimelineView: TimelinePlatformView {
         contentDelegate.view = self
         contentLayer.delegate = contentDelegate
         contentLayer.needsDisplayOnBoundsChange = true
-        #if canImport(AppKit)
-        contentLayer.isGeometryFlipped = true
-        #endif
         hostLayer.addSublayer(contentLayer)
 
         overlayLayer.actions = noImplicitActions
@@ -407,14 +405,16 @@ public final class TimelineView: TimelinePlatformView {
         renderer.render(to: spectrogramLayer, viewport: viewport, shading: shading)
     }
 
-    /// Delegate for `contentLayer`: the layer is geometry-flipped on macOS and top-left native
-    /// on iOS, so the context is y-down either way.
+    /// Delegate for `contentLayer`. Core Animation hands a layer delegate a top-left-origin
+    /// context, so the renderer draws in view coordinates directly. `isGeometryFlipped` must NOT
+    /// be set on this layer: it flipped the context a second time and mirrored the whole
+    /// picture, so pitch fell where it should rise (OrientationTests covers this).
     private let contentDelegate = ContentLayerDelegate()
     fileprivate final class ContentLayerDelegate: NSObject, CALayerDelegate {
         weak var view: TimelineView?
         func draw(_ layer: CALayer, in ctx: CGContext) {
             guard let view else { return }
-            view.drawContents(in: ctx, flipped: true, textMatrixFlipped: view.layerTextMatrixFlipped)
+            view.drawContents(in: ctx, flipped: true, textMatrixFlipped: true)
         }
         func action(for layer: CALayer, forKey event: String) -> CAAction? { NSNull() }
     }
@@ -913,6 +913,7 @@ public final class TimelineView: TimelinePlatformView {
     #if canImport(AppKit)
     public override func scrollWheel(with event: NSEvent) {
         // Deliberately ignores momentum phases: a flick must not keep moving the picture.
+        guard wheelScrollingEnabled else { return }
         if event.momentumPhase != [] { return }
         accumulateScroll(dx: -event.scrollingDeltaX, dy: -event.scrollingDeltaY)
         if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }

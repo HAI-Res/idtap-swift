@@ -42,6 +42,10 @@ final class DocumentSession {
     var followPlayhead = true { didSet { savePrefs() } }
     /// Time axis labels in recording time (excerpt start added) rather than excerpt time.
     var showRealTime = false
+    /// Scroll wheel / trackpad moves the view (default off, like the web accommodation).
+    var wheelScrolling = UserDefaults.standard.bool(forKey: "studio.swara.idtap.wheelScrolling") {
+        didSet { UserDefaults.standard.set(wheelScrolling, forKey: "studio.swara.idtap.wheelScrolling") }
+    }
     /// Tracks hidden from the timeline (the web's `track.displaying`).
     var hiddenTracks: Set<Int> = []
     /// Tracks muted in the mix (the web's `track.sounding`).
@@ -60,6 +64,17 @@ final class DocumentSession {
         if isDirty { lines.append("unsaved changes") }
         return lines.joined(separator: "\n")
     }
+    // Control-box checkboxes (EditorComponent.vue's controlBox)
+    var playheadReturn = false
+    var meterMagnet = false
+    var sargamMagnet = false
+    var uniformVowel = false
+    var loadedDateModifiedText: String {
+        guard let d = loadedDateModified else { return "" }
+        let f = DateFormatter(); f.dateStyle = .short; f.timeStyle = .short
+        return f.string(from: d)
+    }
+
     /// Draw mode: clicked points waiting for Return (committed through insertTrajectory).
     var pendingPoints: [TrajectoryPoint] = []
     /// Shape id used when committing pending points (Trajectory.names index).
@@ -99,6 +114,7 @@ final class DocumentSession {
     var recordingGain: Float = 1 { didSet { engine?.setRecordingGain(recordingGain) } }
     var masterGain: Float = 0.8 { didSet { engine?.setMasterGain(masterGain) } }
     var metronomeEnabled = false { didSet { engine?.setMetronome(enabled: metronomeEnabled) } }
+    var metronomeGain: Float = 0.6 { didSet { engine?.setMetronomeGain(metronomeGain) } }
     var trackGains: [Int: Float] = [:]
     var secondStringGains: [Int: Float] = [:]
     var chikariGains: [Int: Float] = [:]
@@ -299,7 +315,11 @@ final class DocumentSession {
         }
         guard let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { return }
         var applied: (time: Double, logFreq: Double)? = nil
-        applyEdit("Move point", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq) }
+        var opts = DragDotOptions()
+        if sargamMagnet, let raga = piece?.model?.raga {
+            opts.sargamMagnetLogFreqs = raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
+        }
+        applyEdit("Move point", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts) }
         selectedDot = handle.index
         if let a = applied { auditionPitch(track: loc.track, logFreq: a.logFreq) }
     }
@@ -329,7 +349,7 @@ final class DocumentSession {
             return
         }
         var applied: (time: Double, logFreq: Double)? = nil
-        applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam) }
+        applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet) }
         if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
     }
 
@@ -495,6 +515,27 @@ final class DocumentSession {
     func setVibratoSelected(_ v: VibratoObject) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
         applyEdit("Vibrato", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setVibrato(at: loc, v) }
+    }
+
+    func setSlopeSelected(_ v: Double) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Slope", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setSlope(at: loc, v) }
+    }
+
+    /// TrajSelectPanel's ↑/↓: move every dot of the selected trajectory by an octave.
+    func shiftSelectedOctave(_ delta: Int) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1, let model = piece?.model else { return }
+        let n = model.dragDotTimes(at: loc).count
+        applyEdit("Octave", track: loc.track, phrases: [loc.phraseIdx]) { p in
+            for i in 0..<n {
+                let times = p.dragDotTimes(at: loc)
+                guard i < times.count, let t = p.trajectory(at: loc) else { break }
+                var xs = [0.0]; var acc = 0.0
+                for d in t.durArray ?? [1] { acc += d; xs.append(acc) }
+                let lf = t.compute(min(1, max(0, xs[i])), logScale: true) + Double(delta)
+                try p.moveDragDot(at: loc, dot: i, time: times[i], logFreq: lf)
+            }
+        }
     }
 
     func setDampenSelected(_ on: Bool) {
@@ -919,9 +960,16 @@ final class DocumentSession {
 
     // MARK: Transport
 
+    @ObservationIgnored private var playStartTime: Double = 0
     func togglePlay() {
         guard let engine else { return }
-        if engine.isPlaying { engine.pause() } else { engine.play() }
+        if engine.isPlaying {
+            engine.pause()
+            if playheadReturn { engine.seek(to: playStartTime); playheadTime = playStartTime }
+        } else {
+            playStartTime = engine.musicalTime
+            engine.play()
+        }
         isPlaying = engine.isPlaying
         tick()
     }
@@ -1007,6 +1055,20 @@ final class DocumentSession {
         start = min(max(0, start), max(0, piece.duration - span))
         viewport.timeStart = start
         viewport.timeEnd = start + span
+    }
+
+    func zoomVertical(by factor: Double) {
+        let span = viewport.logFreqSpan / factor
+        let clamped = min(max(0.5, span), 6)
+        let mid = (viewport.logFreqMin + viewport.logFreqMax) / 2
+        viewport.logFreqMin = mid - clamped / 2
+        viewport.logFreqMax = mid + clamped / 2
+    }
+
+    func stepScrollVertical(_ direction: Double) {
+        let span = viewport.logFreqSpan
+        viewport.logFreqMin += direction * span * 0.5
+        viewport.logFreqMax += direction * span * 0.5
     }
 
     /// Overview strip click: put `t` in the middle of the view (one jump).

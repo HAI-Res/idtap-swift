@@ -119,7 +119,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if let doc = model.document {
-                PlayerView(document: doc)
+                EditorScreen(document: doc)
             } else {
                 LibraryView()
             }
@@ -322,6 +322,25 @@ struct RootView: View {
             }
             if let sp = env["IDTAP_SPEED"].flatMap(Double.init) { doc.speed = sp }
             if env["IDTAP_PLAY"] != nil { doc.togglePlay() }
+            // IDTAP_SNAPSHOT=path writes a PNG of the window after `IDTAP_SNAPSHOT_DELAY`
+            // seconds (default 3), through the real view hierarchy, and exits.
+            if let out = env["IDTAP_SNAPSHOT"] {
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
+                await MainActor.run {
+                    guard let window = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
+                          let view = window.contentView,
+                          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                        log("snapshot: no window"); exit(2)
+                    }
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    guard let data = rep.representation(using: .png, properties: [:]) else { log("snapshot: no png"); exit(2) }
+                    try? data.write(to: URL(fileURLWithPath: out))
+                    log("snapshot: wrote \(out) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+                }
+                exit(0)
+                #endif
+            }
             if let secs = env["IDTAP_EXIT_AFTER"].flatMap(Double.init) {
                 try? await Task.sleep(for: .seconds(secs))
                 log("demo: t=\(doc.engineTime) playhead=\(doc.playheadTime) playing=\(doc.isPlaying) viewport=\(doc.viewport.timeStart)-\(doc.viewport.timeEnd)")
