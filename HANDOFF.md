@@ -12,7 +12,8 @@ Updated: 2026-09-05 00:50 (integrator session `idtap-platform-56`)
 - Four worker sessions are live on branches `pkg/core`, `pkg/audio`, `pkg/canvas`, `pkg/api`
   in `~/Documents/2026/idtap_project/idtap-swift-wt/<name>` (fleet names `swift-<name>`).
   Briefs in `docs/briefs/`. The integrator is subscribed to their idle notices.
-- Folder trust for the worktrees was pre-seeded in `~/.claude.json` (backup alongside);
+- Folder trust for the worktrees was pre-seeded in `~/.claude.json` AND
+  `~/.claude-work/.claude.json` (work account uses its own config dir; backups alongside);
   without it new sessions block on the trust prompt and never register with fleet.
 - iOS platform (26.5) is NOT installed in Xcode; the iOS target cannot be built until it is
   downloaded (Xcode › Settings › Components, or `xcodebuild -downloadPlatform iOS`).
