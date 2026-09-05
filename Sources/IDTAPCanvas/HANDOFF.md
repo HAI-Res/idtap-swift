@@ -1,31 +1,139 @@
 # HANDOFF — IDTAPCanvas
 
-Written by the integrator (2026-09-05 04:20) from the merged code; the canvas worker's session
-hit the account limit before writing its own notes.
+Written by the `swift-canvas` worker (branch `pkg/canvas`), 2026-09-05 07:45, after merging
+main. Everything below is either in the code or in a test; where something is a judgement call
+I have said so and said why.
+
+## The one rule this package exists to keep
+
+Nothing on screen translates smoothly. The timeline owns its viewport, is never inside a scroll
+view, and redraws synchronously when the viewport changes. Wheel, trackpad, pinch and touch pan
+*accumulate* their deltas and fire one discrete step when the accumulation crosses a threshold;
+momentum phases are dropped on macOS and there is no deceleration on iPad. Every layer in the
+tree — including the ones AppKit and `CAMetalLayer` add for themselves — has its implicit
+actions nulled, and every mutation runs inside `CATransaction { setDisableActions(true) }`.
+
+`MotionAuditTests` is the enforcement: it drives the view (scroll, zoom, playhead, gestures) and
+fails if any layer holds an animation for any key. The single exception is the dotted playhead,
+which animates **opacity only** (the lines never move; they fade where they were drawn) and is
+checked separately, including that its layers are retired rather than accumulating.
 
 ## What is real
 
-- `Viewport` (time × log2 Hz) with round-trip mapping, clamped quantised step scroll and
-  anchored zoom (`Viewport.swift`, `ViewportLimits`).
-- `SpectrogramRenderer` + `SpectrogramShaders`: R8Unorm tiles at 16,384 columns, colormap
-  LUT textures from `ColormapTables.generated.swift` (the d3 sequential set), intensity power;
-  shader output matches a CPU reference within 1/255 (tests).
-- `TimelineRenderer` + `DisplayCache`: cached CGPaths per trajectory with per-column envelope
-  decimation, sargam lines, markers, melograph; `HitTesting` via stroked-path containment.
-- `TimelineView` (NSView/UIView): owns the viewport, never in a scroll view, gestures
-  accumulate and step; every layer gets `noImplicitActions`, and a sweep in `layoutLayers` /
-  `updatePlayhead` / `rebuildPlayhead` catches platform-inserted layers (that fixed the
-  motion audit's "ContentLayer" failures). Block playhead = one-second rect at 50 % alpha;
-  dotted = opacity-only fades.
-- `TimelineRepresentable`, `TimeAxisRepresentable`, `PitchAxisRepresentable` for SwiftUI;
-  `TimelineConfiguration` carries everything the app binds.
-- `DisplayMarker.position` (added by the integrator) carries the web's six-way sargam label
-  placement; the renderer does not yet use it.
+- **`Viewport`** — time × log2 Hz, top-left origin with `logFreqMax` at the top, matching the
+  web's `yScale.domain([logMax, logMin])`. Round-trip mapping, an affine transform for cached
+  paths, `scrolled(byFraction:)` (the web's `horizontalMoveGraph`, 0.85), anchored `zoomedTime`
+  / `zoomedLogFreq`, `centered(onTime:)`, all clamped by `ViewportLimits`. Clamping deliberately
+  wins over the zoom anchor at the ends of the piece.
+- **Spectrogram** — `SpectrogramRenderer` uploads the uint8 matrix as `R8Unorm` tiles cut at
+  16,384 columns (361 × 120,000 = 8 tiles, 41 MB, ~9 ms) and draws one textured quad per visible
+  tile. The fragment shader applies `spectrogramWorker.ts`'s intensity LUT
+  (`(v/maxVal)^power`) and a 256-entry colormap texture. `scripts/gen-colormaps.mjs` bakes all
+  38 d3-scale-chromatic ramps the web app offers into `ColormapTables.generated.swift` as
+  base64 RGBA tables (base64 so the Swift compiler never sees a 39,000-element literal).
+  `SpectrogramTests` renders offscreen and compares three sample pixels — and a sweep across a
+  forced tile seam — with a CPU reference to within 1/255.
+- **Transcription** — `DisplayCache` builds one `CGPath` per trajectory in (seconds, log2 Hz)
+  plus a 10 s bucket index; `TimelineRenderer` draws sargam lines, melograph, trajectories,
+  markers and the block playhead into any `CGContext`. Colours, widths and glyphs follow
+  `TranscriptionLayer.vue`: tracks `#204580 #802030 #532080 #428020` (selected `#4089ff
+  #ff4060 #a640ff #83ff40`), second string at 70 % of each channel and 2 px instead of 3 px.
+- **Markers** — sargam labels use `DisplayMarker.position` (the web's six placements around the
+  note, 14 pt, centred both ways); bols 14 pt at 15 pt above; vowels and ending consonants 15 pt
+  at 14 pt above, drawn through CoreText so Devanagari and IPA get font fallback instead of
+  tofu; plucks are `symbolTriangle(40)` rotated and offset; dampen is the `[` bracket at the
+  trajectory end; krintin / hammer-on / hammer-off are the L with an arrowhead, up or down;
+  chikari is `symbolX(80)`. `MarkerRenderingTests` checks all of this by drawing one marker on a
+  white bitmap and asking where the ink landed.
+- **Hit testing** — `TimelineHitTester` rejects by bounds, then tests the cached path stroked at
+  10 pt, the same width as the web app's invisible `trajShadow`. Topmost first; hidden tracks
+  are unhittable.
+- **`TimelineView`** (NSView / UIView) — Metal spectrogram layer, CoreGraphics transcription in
+  `draw(_:)`, an overlay layer for the playhead. Block playhead = a one-second rect at 50 %
+  alpha at `floor(time)`, moved once per second. Drag handles draw a hollow ghost and only apply
+  on release. macOS: wheel, pinch, click, hover, arrow keys, shift-drag rubber band, right-click
+  menu. iPad: one finger drags a handle or steps the scroll, two fingers rubber-band, pinch
+  zooms, long press opens the menu through `UIEditMenuInteraction` — deliberately not
+  `UIContextMenuInteraction`, which lifts and blurs the whole view.
+- **Axes** — `TimeAxisView` and `PitchAxisView` are siblings that read the same viewport in the
+  same pass, so they cannot lag the picture. The pitch axis keeps one label per row and lets the
+  strongest degree (sa, then pa) win a collision.
+- **SwiftUI** — `TimelineRepresentable` with a `Viewport` binding and a `TimelineConfiguration`
+  carrying everything else, plus `TimeAxisRepresentable` / `PitchAxisRepresentable`. Identity
+  checks are cheap fingerprints, never `Equatable` on a 3000-trajectory piece.
 
-## Not done / worth doing
+## Measured (M4 Max, release, `IDTAP_BENCH=1 swift test -c release --filter DrawingBenchmark`)
 
-- Use `DisplayMarker.position` in label placement; render `krintin`, `bol`, `vowel`,
-  `consonant` glyphs the way TranscriptionLayer.vue does (Core now emits them).
-- Snapshot PNG test for a synthetic scene (brief item 6) was not written.
-- Measured draw timings (brief item 3) were not recorded.
-- iOS build unverified (no iOS platform installed on the build Mac).
+Synthetic 30-minute piece: 3000 trajectories × 200 samples, 3938 markers, 1600 × 900 target.
+
+| | |
+|---|---|
+| cache build (whole piece) | 5.8 ms |
+| transcription frame, 30 s window (51 trajectories) | 1.4 ms |
+| transcription frame, **5 min window (501 trajectories)** | **6.2 ms** (brief's target: < 8 ms) |
+| — of which trajectories / markers / melograph / sargam | 3.6 / 1.3 / 1.0 / 0.01 ms |
+| transcription frame, whole 30 minutes at once | 22 ms |
+| spectrogram upload, 361 × 120,000 (41 MB, 8 tiles) | 9 ms |
+| **spectrogram redraw (any zoom, incl. stepping)** | **0.2 ms** (target: < 4 ms) |
+
+Debug builds are 2–3× slower (the 5-minute frame is ~12 ms); the perf test in `DrawingTests`
+prints its number and only fails on an algorithmic regression, never on timing.
+
+Two findings worth keeping, both counter-intuitive and both benchmarked in `DrawingBenchmark`:
+
+1. **Never merge curves into one `CGPath`.** Stroking cost is superlinear in path size: 100,000
+   points as one path took 5.2 s, the same points as 500 separate strokes took 11 ms. The
+   melograph was doing exactly this until 07:40 and cost 8.9 ms a frame; per-chunk stroking made
+   it 1.0 ms. Colour and width changes are cheap by comparison, so trajectories are grouped by
+   style but stroked one at a time.
+2. **Decimation is a per-column min/max envelope**, not a distance threshold. A trajectory
+   squeezed into three points of width keeps only the top and bottom sample per 0.75 pt column —
+   the audio-waveform trick — which fills the same pixels from six points instead of two hundred.
+   Zoomed in (one sample per column) it keeps every point exactly. This is what took the
+   5-minute frame from 31 ms to 3.6 ms. `DecimationTests` pins both halves of that behaviour.
+
+## Decisions I made without asking
+
+- **The Metal shader is a Swift string compiled at load** (~30 ms once per process), not a
+  `.metal` file, because adding Metal sources means editing `Package.swift`, which is the
+  integrator's file. If a metallib appears later, only `SpectrogramRenderer.pipeline(for:)`
+  changes.
+- **`scripts/gen-colormaps.mjs` borrows d3 from the read-only reference checkout** (override
+  with `D3_SCALE_CHROMATIC=`). The generated file is committed; the script only needs re-running
+  if the `CMap` list changes.
+- **Sargam letters inside the plot are off by default** (`DisplayOptions.inlineSargamLineLabels`)
+  because `PitchAxisView` already names every line and drawing both gave every line two names.
+- **Marker colour comes from `DisplayMarker.layer`** (the track), so a marker cannot follow the
+  selection colour — `DisplayMarker` carries no trajectory id. If selected-note glyphs need to
+  highlight, add `trajectoryID: String?` to `DisplayMarker` and I will use it.
+- **Melograph values are converted defensively**: a `lf` above 20 is treated as Hz and
+  `log2`'d, so either form of `MelographData` draws.
+- **iPad rubber band replaces the selection** rather than adding to it (there is no command
+  key); the app can offer a union toggle.
+
+## Verified, and not
+
+- `swift build && swift test --filter IDTAPCanvasTests`: **61 tests, 0 failures** (2 benchmarks
+  skipped unless `IDTAP_BENCH=1`).
+- **iOS**: the iOS *platform* is not installed (`xcodebuild -destination 'generic/platform=iOS'`
+  fails), but the iOS 26.5 SDK is, so `bash scripts/typecheck-ios.sh` typechecks the whole
+  package — the `canImport(UIKit)` half included — against it. It passes. I proved the check
+  actually covers that branch by planting a type error inside a UIKit-only method and watching
+  it fail. Nothing has *run* on an iPad or the simulator.
+- **Snapshots** (`IDTAP_SNAPSHOT_DIR=… swift test --filter SnapshotTests`, path printed):
+  `timeline-scene.png` — synthetic spectrogram, melograph, two tracks of trajectories with a
+  selection, one of every marker kind including Devanagari and IPA, block playhead, both axes;
+  `timeline-scene-stepped.png` — the same scene one 0.85 step later, to see that everything
+  moves in register; `colormaps.png` — all 38 ramps to compare against d3 by eye.
+
+## What I would do next
+
+- Real data: everything here has been driven by synthetic fixtures. The first real transcription
+  will decide whether the label placements collide in practice (the web app has no collision
+  handling either) and whether trajectory sampling density from Core needs a cap.
+- The whole-piece overview at 22 ms is the slowest frame; if that view matters, cache a
+  pre-decimated overview polyline per trajectory instead of re-decimating every frame.
+- `PitchAxisView` falls back to octave ticks in Hz when the piece has no sargam lines; the web
+  app has a richer axis (pitch class, western pitch, solfege) that `DisplayMarker`/`SargamLine`
+  cannot express yet.
+- Selection rendering is a colour change only; the web app also thickens. Trivial when wanted.

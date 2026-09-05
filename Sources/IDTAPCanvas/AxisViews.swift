@@ -206,13 +206,18 @@ public final class PitchAxisView: TimelinePlatformView {
                 .filter { $0.logFreq >= viewport.logFreqMin && $0.logFreq <= viewport.logFreqMax }
                 .map { ($0.logFreq, $0.label, $0.rank) }
         }
-        var lastY = -CGFloat.infinity
-        for (lf, label, rank) in entries.sorted(by: { $0.0 > $1.0 }) {
+        // One label per row of the axis: where several degrees fall within a label's height,
+        // the strongest (sa, then pa) wins rather than whichever came first.
+        let cellHeight = style.axisFontSize + 2
+        var byCell: [Int: (Double, String, Int)] = [:]
+        for entry in entries {
+            let y = viewport.y(forLogFreq: entry.0, in: r)
+            let cell = Int((y / cellHeight).rounded(.down))
+            if let existing = byCell[cell], existing.2 <= entry.2 { continue }
+            byCell[cell] = entry
+        }
+        for (lf, label, _) in byCell.values.sorted(by: { $0.0 > $1.0 }) {
             let y = viewport.y(forLogFreq: lf, in: r)
-            // Drop labels that would collide; the strongest degrees (sa, pa) win because they
-            // come first at equal pitch spacing.
-            if abs(y - lastY) < style.axisFontSize + 2 && rank > 1 { continue }
-            lastY = y
             ctx.beginPath()
             ctx.move(to: CGPoint(x: r.maxX - 5, y: y.rounded() + 0.5))
             ctx.addLine(to: CGPoint(x: r.maxX, y: y.rounded() + 0.5))
