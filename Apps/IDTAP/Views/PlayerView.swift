@@ -41,6 +41,14 @@ struct PlayerView: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 220)
+                if document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
+                    Picker("String", selection: $document.editingString) {
+                        Text("Main").tag(0)
+                        Text("Second").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 130)
+                }
                 if (document.piece?.tracks.count ?? 0) > 1 {
                     Picker("Track", selection: $document.editingTrack) {
                         ForEach(document.piece?.tracks ?? []) { Text($0.name).tag($0.id) }

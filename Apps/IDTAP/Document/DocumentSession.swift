@@ -68,6 +68,10 @@ final class DocumentSession {
     var editMode: EditMode = .select
     /// Track that background clicks and insertions apply to.
     var editingTrack = 0
+    /// String that drawing and pasting target (0 main, 1 jor/second).
+    var editingString = 0
+    /// dateModified of the document as loaded, for the save conflict check.
+    var loadedDateModified: Date?
 
     // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
     var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil } } }
@@ -338,8 +342,10 @@ final class DocumentSession {
         guard pendingPoints.count >= 2 else { lastEditMessage = "Click at least two points"; return }
         let pts = pendingPoints
         let track = editingTrack, id = drawShapeID
+        var opts = NewTrajectoryOptions()
+        opts.stringIdx = editingString
         var made: TrajectoryLocation? = nil
-        applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id) }
+        applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
         if made != nil {
             pendingPoints = []
             if let loc = made, let t = piece?.model?.trajectory(at: loc) { selection = [t.uniqueId] }
@@ -392,9 +398,9 @@ final class DocumentSession {
 
     func pasteAtPlayhead() {
         guard let clip = clipboard else { return }
-        let track = editingTrack, t = playheadTime
+        let track = editingTrack, t = playheadTime, str = editingString
         var pasted: [TrajectoryLocation] = []
-        applyEdit("Paste") { pasted = try $0.pasteTrajectories(clip, track: track, at: t) }
+        applyEdit("Paste") { pasted = try $0.pasteTrajectories(clip, track: track, at: t, stringIdx: str) }
         if !pasted.isEmpty, let model = piece?.model {
             selection = Set(pasted.compactMap { model.trajectory(at: $0)?.uniqueId })
         }
@@ -684,14 +690,44 @@ final class DocumentSession {
         }
     }
 
-    /// POST the current model back as the web's `updateTranscription` does.
-    func save() async {
+    /// Problems the loader would trip over; shown before a save.
+    var validationProblems: [String] { piece?.model?.validate() ?? [] }
+    /// What changed on the server since this document was opened (empty = safe to save).
+    var conflictSummary: [String] = []
+
+    /// POST the current model back as the web's `updateTranscription` does, after checking
+    /// that nobody else saved a newer copy in the meantime.
+    func save(force: Bool = false) async {
         guard canSave, let model = piece?.model else { return }
-        let json = model.toJSON().serializedData()
+        let problems = model.validate()
+        if !problems.isEmpty {
+            lastEditMessage = "Not saved: \(problems.count) problem(s) — \(problems[0])"
+            return
+        }
         do {
             guard let real = (client as? DemoAwareClient)?.inner as? IDTAPClient else { throw IDTAPAPIError.notSignedIn }
-            _ = try await real.updateTranscription(pieceJSON: json)
+            if !force, let baseline = loadedDateModified {
+                let serverData = try await real.transcriptionJSON(id: summary.id)
+                if let serverObj = try? JSONValue.parse(serverData) {
+                    let server = Piece.fromJSON(serverObj)
+                    if server.dateModified > baseline {
+                        conflictSummary = server.summaryOfDifferences(from: model)
+                        lastEditMessage = "Someone saved a newer copy (\(conflictSummary.count) differences). Save again to overwrite."
+                        loadedDateModified = nil   // the next Save proceeds
+                        return
+                    }
+                }
+            }
+            let json = model.toJSON().serializedData()
+            let result = try await real.updateTranscription(pieceJSON: json)
+            if let obj = try? JSONSerialization.jsonObject(with: result) as? [String: Any],
+               let dm = obj["dateModified"] as? String {
+                loadedDateModified = ISO8601DateFormatter().date(from: dm) ?? Date()
+            } else {
+                loadedDateModified = Date()
+            }
             isDirty = false
+            conflictSummary = []
             lastEditMessage = "Saved"
         } catch {
             lastEditMessage = "Save failed: \(error)"
@@ -732,6 +768,7 @@ final class DocumentSession {
             status = "Decoding…"
             let loaded = try pieces.load(json: json, ragaRules: rules)
             piece = loaded
+            loadedDateModified = loaded.model?.dateModified
             viewport = Viewport(timeStart: 0, timeEnd: min(30, max(5, loaded.duration)),
                                 logFreqMin: loaded.initialLogFreqRange.lowerBound,
                                 logFreqMax: loaded.initialLogFreqRange.upperBound)
