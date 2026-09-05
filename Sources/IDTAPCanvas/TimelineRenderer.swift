@@ -86,7 +86,7 @@ public struct TimelineRenderer {
             ctx.addLine(to: CGPoint(x: rect.maxX, y: y))
             ctx.strokePath()
         }
-        if options.sargamLabels {
+        if options.inlineSargamLineLabels {
             for line in lines where !line.label.isEmpty {
                 let y = viewport.y(forLogFreq: line.logFreq, in: rect)
                 drawText(line.label, in: ctx, at: CGPoint(x: rect.minX + 3, y: y - 2),

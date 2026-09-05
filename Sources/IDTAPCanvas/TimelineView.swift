@@ -247,17 +247,28 @@ public final class TimelineView: TimelinePlatformView {
                                                    height: max(bounds.height * scale, 1))
             overlayLayer.frame = bounds
             overlayLayer.contentsScale = scale
+            if let host = hostingLayer { disableImplicitActionsRecursively(host) }
         }
         redraw()
     }
 
     // MARK: - Drawing
 
+    /// Nulls the implicit actions of every layer in the tree, including the ones AppKit and
+    /// CAMetalLayer create for themselves (CAMetalLayer grows a `ContentLayer` the first time it
+    /// presents a drawable). Cheap — the tree is half a dozen layers — and it means no layer we
+    /// do not own can animate behind our back.
+    private func disableImplicitActionsRecursively(_ layer: CALayer) {
+        layer.actions = noImplicitActions
+        for sublayer in layer.sublayers ?? [] { disableImplicitActionsRecursively(sublayer) }
+    }
+
     /// One synchronous frame: spectrogram, then the CoreGraphics layers, then the playhead.
     public func redraw() {
         guard bounds.width > 1, bounds.height > 1 else { return }
         withoutImplicitAnimations {
             renderSpectrogram()
+            if let host = hostingLayer { disableImplicitActionsRecursively(host) }
             #if canImport(AppKit)
             setNeedsDisplay(bounds)
             displayIfNeeded()
@@ -360,6 +371,7 @@ public final class TimelineView: TimelinePlatformView {
                            width: 1, height: bounds.height)
         withoutImplicitAnimations {
             overlayLayer.addSublayer(dot)
+            if let host = hostingLayer { disableImplicitActionsRecursively(host) }
         }
         dotLayers.append(dot)
         // The one animation in this file: opacity only, nothing moves.

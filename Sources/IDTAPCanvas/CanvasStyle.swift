@@ -125,6 +125,9 @@ public struct DisplayOptions: Equatable, Sendable {
     public var sargamLines = true
     public var trajectories = true
     public var sargamLabels = true
+    /// Sargam letters repeated inside the plot at the left edge. Off by default: PitchAxisView
+    /// owns those labels, and drawing both gives every line two names.
+    public var inlineSargamLineLabels = false
     public var phonemes = true
     public var meter = true
     public var phraseDivisions = true
