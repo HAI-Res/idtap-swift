@@ -46,10 +46,13 @@ public final class AudioEngine {
 
     /// Open the recording and start streaming it into the engine. Implemented by the worker
     /// (AVAudioFile on an I/O thread; Opus support to be verified — see PLAN.md spike 1).
-    public func loadRecording(url: URL) async throws {
+    /// `offsetSeconds`/`lengthSeconds` map the piece's excerpt onto the file: musical time 0 is
+    /// `offsetSeconds` into the recording, and playback stops after `lengthSeconds`.
+    public func loadRecording(url: URL, offsetSeconds: Double = 0, lengthSeconds: Double? = nil) async throws {
         streamer?.stop()
         streamer = nil
-        let s = try RecordingStreamer(url: url, handle: handle, engineRate: sampleRate)
+        let s = try RecordingStreamer(url: url, handle: handle, engineRate: sampleRate,
+                                      offsetSeconds: offsetSeconds, lengthSeconds: lengthSeconds)
         recordingDuration = Double(s.lengthFrames) / sampleRate
         s.start()
         streamer = s

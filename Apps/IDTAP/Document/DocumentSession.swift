@@ -99,16 +99,26 @@ final class DocumentSession {
                     Task { @MainActor in self?.mediaProgress = p }
                 }
                 status = "Loading spectrogram…"
-                async let spec = MediaLoaders.spectrogram(from: media, duration: loaded.duration)
+                let fileDuration = MediaLoaders.recordingDuration(of: media.audioURL) ?? loaded.duration
+                let excerpt = loaded.excerpt
+                let specDuration = excerpt.map { $0.end - $0.start } ?? fileDuration
+                async let spec = MediaLoaders.spectrogram(from: media, duration: fileDuration)
                 async let melo = MediaLoaders.melograph(from: media)
-                spectrogram = try? await spec
-                melograph = try? await melo
+                if var sp = try? await spec {
+                    if let ex = excerpt { sp = MediaLoaders.crop(sp, start: ex.start, end: ex.end, total: fileDuration) }
+                    spectrogram = sp
+                }
+                if var me = try? await melo {
+                    if let ex = excerpt { me = MediaLoaders.crop(me, start: ex.start, end: ex.end) }
+                    melograph = me
+                }
                 status = "Opening recording…"
                 do {
-                    try await engine.loadRecording(url: media.audioURL)
-                    if let d = engine.recordingDuration, d > loaded.duration {
-                        piece?.duration = d
-                    }
+                    try await engine.loadRecording(url: media.audioURL,
+                                                   offsetSeconds: excerpt?.start ?? 0,
+                                                   lengthSeconds: excerpt.map { $0.end - $0.start })
+                    if specDuration > loaded.duration { piece?.duration = specDuration }
+                    if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
                 } catch {
                     status = "Recording unavailable (\(error)); synths only."
                 }

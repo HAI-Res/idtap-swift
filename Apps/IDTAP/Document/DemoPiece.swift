@@ -83,7 +83,7 @@ enum DemoPiece {
         return LoadedPiece(title: summary.title, duration: duration, fundamental: sa,
                            tracks: [LoadedTrack(id: 0, name: "Sitar", instrument: .sitar, hasSecondString: false, hasChikari: true)],
                            score: score, display: display,
-                           initialLogFreqRange: (log2(sa) - 1)...(log2(sa) + 2))
+                           initialLogFreqRange: (log2(sa) - 1)...(log2(sa) + 2), excerpt: nil)
     }
 }
 

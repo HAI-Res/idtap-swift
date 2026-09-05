@@ -14,6 +14,9 @@ struct LoadedPiece {
     var display: DisplayPiece
     /// Pitch range to show initially (log2 Hz), from the raga's fundamental ± octaves.
     var initialLogFreqRange: ClosedRange<Double>
+    /// The piece covers only this range of the recording (seconds into the file). Musical time
+    /// 0 is `start`; the spectrogram and melograph are cropped and shifted to match.
+    var excerpt: (start: Double, end: Double)?
 }
 
 struct LoadedTrack: Identifiable {
@@ -54,10 +57,15 @@ struct DefaultPieceProvider: PieceProvider {
                                hasChikari: st?.chikari != nil)
         }
         let lf = log2(max(fundamental, 20))
+        var excerpt: (start: Double, end: Double)? = nil
+        if case .object(let o)? = piece.excerptRange,
+           let st = o["start"]?.doubleValue, let en = o["end"]?.doubleValue, en > st {
+            excerpt = (st, en)
+        }
         return LoadedPiece(title: piece.title, duration: duration, fundamental: fundamental,
                            tracks: tracks, score: score,
                            display: DisplayAdapter.displayPiece(from: description),
-                           initialLogFreqRange: (lf - 1)...(lf + 2))
+                           initialLogFreqRange: (lf - 1)...(lf + 2), excerpt: excerpt)
     }
 }
 
