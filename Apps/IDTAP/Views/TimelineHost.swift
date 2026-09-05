@@ -46,7 +46,9 @@ struct TimelineHost: View {
             selectedHandleIndex: document.selectedDot,
             region: document.loopRegion,
             regionMode: document.editMode == .region,
-            tooltipText: document.tooltipText)
+            tooltipText: document.tooltipText,
+            legendText: document.legendText,
+            pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) })
     }
 
     var body: some View {

@@ -50,6 +50,16 @@ final class DocumentSession {
     enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", region = "Loop region", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
     /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
     var tooltipText: String?
+    /// Pinned legend in the opposite corner: mode, selection, loop.
+    var legendText: String? {
+        guard piece != nil else { return nil }
+        var lines = ["Mode: \(editMode.rawValue)"]
+        if editMode == .draw { lines.append("\(pendingPoints.count) points · \(Trajectory.names[drawShapeID]) · ⏎ commits") }
+        if !selection.isEmpty { lines.append("\(selection.count) selected" + (selectedDot.map { " · dot \($0)" } ?? "")) }
+        if let r = loopRegion { lines.append(String(format: "Loop %.2f–%.2f s", r.0, r.1)) }
+        if isDirty { lines.append("unsaved changes") }
+        return lines.joined(separator: "\n")
+    }
     /// Draw mode: clicked points waiting for Return (committed through insertTrajectory).
     var pendingPoints: [TrajectoryPoint] = []
     /// Shape id used when committing pending points (Trajectory.names index).
