@@ -104,6 +104,8 @@ extension DemoPiece {
 /// Client wrapper that answers the demo id locally and forwards everything else.
 final class DemoAwareClient: IDTAPClientProtocol {
     let inner: IDTAPClientProtocol
+    /// Local documents registered by id (the `--piece` flag), served without the network.
+    var localDocuments: [String: Data] = [:]
     init(inner: IDTAPClientProtocol) { self.inner = inner }
     var baseURL: URL { inner.baseURL }
     var currentUser: SessionUser? { inner.currentUser }
@@ -111,7 +113,9 @@ final class DemoAwareClient: IDTAPClientProtocol {
     func signOut() async { await inner.signOut() }
     func transcriptions() async throws -> [TranscriptionSummary] { try await inner.transcriptions() }
     func transcriptionJSON(id: String) async throws -> Data {
-        id == DemoPiece.summary.id ? DemoPiece.marker : try await inner.transcriptionJSON(id: id)
+        if id == DemoPiece.summary.id { return DemoPiece.marker }
+        if let d = localDocuments[id] { return d }
+        return try await inner.transcriptionJSON(id: id)
     }
     func ragaRulesJSON(name: String) async throws -> Data { try await inner.ragaRulesJSON(name: name) }
     func audioRecordingJSON(id: String) async throws -> Data { try await inner.audioRecordingJSON(id: id) }

@@ -1,3 +1,4 @@
+import IDTAPAPI
 import SwiftUI
 
 // IDTAP — native shell. Motion policy: nothing translates smoothly. The root disables SwiftUI's
@@ -77,14 +78,32 @@ struct RootView: View {
                 DemoRender.write(to: URL(fileURLWithPath: args[i + 1]), seconds: 24)
                 exit(0)
             }
-            guard args.contains("--demo") else { return }
-            FileHandle.standardError.write(Data("demo: opening\n".utf8))
-            await model.open(DemoPiece.summary)
+            var summary = DemoPiece.summary
+            if let i = args.firstIndex(of: "--piece"), i + 1 < args.count {
+                // A raw transcription document, or a contract fixture wrapping one in `pieceJson`.
+                let url = URL(fileURLWithPath: args[i + 1])
+                guard var data = try? Data(contentsOf: url) else {
+                    FileHandle.standardError.write(Data("demo: cannot read \(url.path)\n".utf8)); exit(2)
+                }
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let inner = obj["pieceJson"], let unwrapped = try? JSONSerialization.data(withJSONObject: inner) {
+                    data = unwrapped
+                }
+                let id = "local:" + url.lastPathComponent
+                (model.client as? DemoAwareClient)?.localDocuments[id] = data
+                summary = TranscriptionSummary(id: id, title: url.lastPathComponent, audioID: nil, instrumentation: [],
+                                               ragaName: nil, userID: nil, dateModified: nil, canEdit: false)
+            } else if !args.contains("--demo") { return }
+            FileHandle.standardError.write(Data("demo: opening \(summary.title)\n".utf8))
+            await model.open(summary)
             guard let doc = model.document else {
                 FileHandle.standardError.write(Data("demo: open failed: \(model.lastError ?? "?")\n".utf8))
                 exit(2)
             }
             FileHandle.standardError.write(Data("demo: status=\(doc.status) ready=\(doc.isReady)\n".utf8))
+            if let p = doc.piece {
+                FileHandle.standardError.write(Data("demo: piece '\(p.title)' dur=\(p.duration) fund=\(p.fundamental) tracks=\(p.tracks.map { $0.name }) trajs=\(p.display.trajectories.count) markers=\(p.display.markers.count) segments=\(p.score.tracks.map { $0.strings.map { $0.segments.count } }) pulses=\(p.score.meterPulses.count) tuning=\(p.score.tuningTones.map { $0.label })\n".utf8))
+            }
             if let i = args.firstIndex(of: "--recording"), i + 1 < args.count {
                 do {
                     try await doc.attachRecording(url: URL(fileURLWithPath: args[i + 1]))
