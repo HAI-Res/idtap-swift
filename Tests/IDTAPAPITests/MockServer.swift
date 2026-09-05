@@ -58,6 +58,20 @@ final class MockServer: @unchecked Sendable {
     var collectionDocs: [[String: Any]] = []
     /// Ids handed out by inserts, in order, so a test can predict them.
     var nextInsertedID = "000000000000000000000001"
+    var userDocs: [[String: Any]] = []
+    var audioEventDocs: [[String: Any]] = []
+    /// Recording ids whose spectrogram / melograph exist on disk.
+    var spectrogramsReady: Set<String> = []
+    var melographsReady: Set<String> = []
+    /// Report the spectrogram ready only from the Nth poll onward, so a wait loop can be
+    /// tested without actually waiting.
+    var spectrogramReadyAfterPolls: Int?
+    private var verifySpectrogramPolls = 0
+    /// The real /verifySpectrogram needs no session. Set this to make it demand one, to
+    /// exercise a poll loop meeting an expired credential.
+    var requireAuthOnVerify = false
+    /// The last multipart upload, parsed.
+    var lastUpload: (fields: [String: String], fileName: String?, mimeType: String?, bytes: Data)?
     /// Keyed by the audioID the route is asked for.
     var transcriptionsOfAudioFile: [String: String] = [:]
     /// server path → bytes, for the static media routes.
@@ -123,6 +137,67 @@ final class MockServer: @unchecked Sendable {
         return false
     }
 
+    /// Collections carry the OBJECT permissions shape, so edit lives at
+    /// `permissions.edit`, not `explicitPermissions.edit`.
+    func canEditCollection(_ doc: [String: Any]) -> Bool {
+        if doc["userID"] as? String == meUID { return true }
+        let perms = doc["permissions"] as? [String: Any]
+        return (perms?["edit"] as? [String])?.contains(meUID) ?? false
+    }
+
+    // --- multipart, enough of it to assert on an upload ---
+
+    static func boundary(in contentType: String) -> String? {
+        guard let range = contentType.range(of: "boundary=") else { return nil }
+        return String(contentType[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+    }
+
+    struct MultipartFile { var fileName: String?; var mimeType: String?; var bytes: Data }
+
+    static func parseMultipart(body: Data, boundary: String)
+        -> (fields: [String: String], file: MultipartFile?)? {
+        let delimiter = Data("--\(boundary)".utf8)
+        var parts: [Data] = []
+        var searchFrom = body.startIndex
+        var previous: Int? = nil
+        while let found = body.range(of: delimiter, in: searchFrom..<body.endIndex) {
+            if let start = previous { parts.append(body.subdata(in: start..<found.lowerBound)) }
+            previous = found.upperBound
+            searchFrom = found.upperBound
+        }
+        guard !parts.isEmpty else { return nil }
+
+        var fields: [String: String] = [:]
+        var file: MultipartFile?
+        for part in parts {
+            guard let headEnd = part.range(of: Data("\r\n\r\n".utf8)) else { continue }
+            guard let headers = String(data: part.subdata(in: part.startIndex..<headEnd.lowerBound),
+                                       encoding: .utf8) else { continue }
+            // strip the trailing CRLF that precedes the next boundary
+            var payload = part.subdata(in: headEnd.upperBound..<part.endIndex)
+            if payload.count >= 2 { payload = payload.dropLast(2) }
+
+            let name = value(of: "name", in: headers)
+            let fileName = value(of: "filename", in: headers)
+            if let fileName {
+                let mime = headers.split(whereSeparator: { $0 == "\r\n" || $0 == "\n" })
+                    .first { $0.lowercased().hasPrefix("content-type:") }
+                    .map { String($0.dropFirst("content-type:".count)).trimmingCharacters(in: .whitespaces) }
+                file = MultipartFile(fileName: fileName, mimeType: mime, bytes: Data(payload))
+            } else if let name {
+                fields[name] = String(data: payload, encoding: .utf8) ?? ""
+            }
+        }
+        return (fields, file)
+    }
+
+    private static func value(of key: String, in headers: String) -> String? {
+        guard let range = headers.range(of: key + "=\"") else { return nil }
+        let rest = headers[range.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        return String(rest[..<end])
+    }
+
     private func canEditDoc(_ doc: [String: Any]) -> Bool {
         if doc["userID"] as? String == meUID { return true }
         if ((doc["explicitPermissions"] as? [String: Any])?["edit"] as? [String])?.contains(meUID) == true { return true }
@@ -186,7 +261,11 @@ final class MockServer: @unchecked Sendable {
                           "/updateTranscriptionTitle", "/updateTranscriptionPermissions",
                           "/updateTranscriptionOwner", "/updateVisibility",
                           "/deleteDisplaySettings", "/addTranscriptionToCollection",
-                          "/removeTranscriptionFromCollection"].contains(head.path)
+                          "/removeTranscriptionFromCollection", "/createCollection",
+                          "/updateCollection", "/deleteCollection", "/newUploadFile",
+                          "/makeSpectrograms", "/makeMelograph",
+                          "/addRecordingToCollection", "/removeRecordingFromCollection",
+                          "/addAudioEventToCollection", "/removeAudioEventFromCollection"].contains(head.path)
         if isMutation && head.headers["x-idtap-client"] != "web" {
             respond(json(403, #"{"error":"missing client header"}"#)); return
         }
@@ -400,7 +479,140 @@ final class MockServer: @unchecked Sendable {
             savedSettings.removeAll { $0["uniqueId"] as? String == uniqueId }
             respond(json(200, #"{"acknowledged":true,"modifiedCount":\#(before == savedSettings.count ? 0 : 1)}"#))
 
-        // --- collections ---
+        // --- users ---
+
+        case ("GET", "/allUsers"):
+            // unfiltered and unauthenticated on the real server
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: userDocs), encoding: .utf8)!))
+
+        case ("GET", "/nameFromUserID"):
+            // the id arrives JSON-encoded: JSON.parse(req.query.userID)
+            guard let raw = head.query["userID"],
+                  let id = try? JSONDecoder().decode(String.self, from: Data(raw.utf8)) else {
+                respond(HTTPResponseBuilder.response(status: 500, headers: extra)); return
+            }
+            guard let user = userDocs.first(where: { $0["_id"] as? String == id }),
+                  let name = user["name"] as? String else {
+                respond(HTTPResponseBuilder.response(status: 404, headers: extra,
+                                                     body: Data("User not found".utf8)))
+                return
+            }
+            respond(json(200, "\"\(name)\""))
+
+        // --- visualisation jobs ---
+
+        case ("GET", "/verifySpectrogram"):
+            if requireAuthOnVerify && !authed { respond(json(401, #"{"error":"not authenticated"}"#)); return }
+            guard let id = head.query["id"] else { respond(json(200, "false")); return }
+            verifySpectrogramPolls += 1
+            if let after = spectrogramReadyAfterPolls, verifySpectrogramPolls >= after {
+                spectrogramsReady.insert(id)
+            }
+            respond(json(200, spectrogramsReady.contains(id) ? "true" : "false"))
+
+        case ("GET", "/verifyMelograph"):
+            guard let id = head.query["id"] else { respond(json(200, "false")); return }
+            respond(json(200, melographsReady.contains(id) ? "true" : "false"))
+
+        case ("POST", "/makeSpectrograms"), ("POST", "/makeMelograph"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let recId = obj["recId"] as? String, obj["saEst"] is NSNumber else {
+                respond(json(400, "{}")); return
+            }
+            // the real server answers only when the Python job closes
+            if head.path == "/makeSpectrograms" { spectrogramsReady.insert(recId) }
+            else { melographsReady.insert(recId) }
+            respond(json(200, head.path == "/makeSpectrograms" ? "\"made the spectrograms\"" : "\"made the melograph\""))
+
+        case ("POST", "/newUploadFile"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let contentType = head.headers["content-type"],
+                  let boundary = MockServer.boundary(in: contentType),
+                  let parsed = MockServer.parseMultipart(body: body, boundary: boundary),
+                  let file = parsed.file else {
+                respond(json(200, #"{"status":false,"message":"No file uploaded"}"#)); return
+            }
+            lastUpload = (fields: parsed.fields, fileName: file.fileName,
+                          mimeType: file.mimeType, bytes: file.bytes)
+            // 'add' attaches to an EXISTING audio event and needs edit on it; 'create' does not
+            if parsed.fields["audioEventType"] == "add" {
+                guard let ae = audioEventDocs.first(where: { $0["_id"] as? String == parsed.fields["audioEventID"] }) else {
+                    respond(json(404, #"{"error":"audio event not found"}"#)); return
+                }
+                guard canEditDoc(ae) else { respond(json(403, #"{"error":"forbidden"}"#)); return }
+            }
+            let recID = mintID()
+            let payload = "{\"name\":\"\(file.fileName ?? "")\",\"mimetype\":\"\(file.mimeType ?? "")\","
+                + "\"size\":\(file.bytes.count),\"audioFileId\":\"\(recID)\"}"
+            respond(json(200, "{\"status\":true,\"message\":\"File is uploaded\",\"data\":\(payload)}"))
+
+        // --- collections: create / update / delete ---
+
+        case ("POST", "/createCollection"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard var doc = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                respond(json(400, "{}")); return
+            }
+            let colID = mintID()
+            doc["_id"] = colID
+            doc["userID"] = meUID                              // stamped from the session
+            doc["userName"] = meDocument["name"] as? String ?? ""
+            doc["dateCreated"] = "2026-01-01T00:00:00.000Z"
+            doc["dateModified"] = "2026-01-01T00:00:00.000Z"
+            collectionDocs.append(doc)
+            respond(json(200, #"{"acknowledged":true,"insertedId":"\#(colID)"}"#))
+
+        case ("POST", "/updateCollection"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard var updates = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let colID = updates["_id"] as? String else { respond(json(400, "{}")); return }
+            guard let idx = collectionDocs.firstIndex(where: { $0["_id"] as? String == colID }) else {
+                respond(json(404, #"{"error":"not found"}"#)); return
+            }
+            guard canEditCollection(collectionDocs[idx]) else {
+                respond(json(403, #"{"error":"forbidden"}"#)); return
+            }
+            // the server deletes _id and userID, then $sets the rest
+            updates.removeValue(forKey: "_id")
+            updates.removeValue(forKey: "userID")
+            for (k, v) in updates { collectionDocs[idx][k] = v }
+            respond(json(200, #"{"acknowledged":true,"matchedCount":1,"modifiedCount":1}"#))
+
+        case ("DELETE", "/deleteCollection"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let colID = obj["_id"] as? String else { respond(json(400, "{}")); return }
+            guard let idx = collectionDocs.firstIndex(where: { $0["_id"] as? String == colID }) else {
+                respond(json(404, #"{"error":"not found"}"#)); return
+            }
+            // OWNER only, unlike updateCollection
+            guard collectionDocs[idx]["userID"] as? String == meUID else {
+                respond(json(403, #"{"error":"forbidden"}"#)); return
+            }
+            collectionDocs.remove(at: idx)
+            respond(json(200, #"{"acknowledged":true,"deletedCount":1}"#))
+
+        case ("POST", "/addRecordingToCollection"), ("POST", "/removeRecordingFromCollection"),
+             ("POST", "/addAudioEventToCollection"), ("POST", "/removeAudioEventFromCollection"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            let isRecording = head.path.contains("Recording")
+            let memberKey = isRecording ? "recordingID" : "audioEventID"
+            let listKey = isRecording ? "audioRecordings" : "audioEvents"
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let colID = obj["colID"] as? String,
+                  let memberID = obj[memberKey] as? String else { respond(json(400, "{}")); return }
+            guard let idx = collectionDocs.firstIndex(where: { $0["_id"] as? String == colID }) else {
+                respond(json(404, #"{"error":"not found"}"#)); return
+            }
+            guard canEditCollection(collectionDocs[idx]) else {
+                respond(json(403, #"{"error":"forbidden"}"#)); return
+            }
+            var members = collectionDocs[idx][listKey] as? [String] ?? []
+            if head.path.hasPrefix("/add") { members.append(memberID) }
+            else { members.removeAll { $0 == memberID } }
+            collectionDocs[idx][listKey] = members
+            respond(json(200, #"{"result":{"acknowledged":true},"result2":{"acknowledged":true}}"#))
 
         case ("GET", "/getAllCollections"):
             // unfiltered, signed in or not

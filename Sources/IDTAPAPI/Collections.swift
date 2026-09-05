@@ -123,6 +123,48 @@ struct CollectionDocument: Decodable, Permissioned {
     }
 }
 
+/// The fields a caller may set when creating or editing a collection. The server owns
+/// `userID`, `userName`, `dateCreated` and `dateModified` — it stamps them from the session
+/// on create and refuses to reassign the owner on update — so they are not here.
+public struct CollectionDraft: Sendable, Equatable {
+    public var title: String?
+    /// 'Pedagogical' | 'Research' | 'Appreciative' | 'Creative' | 'Other'
+    public var purpose: String?
+    public var description: String?
+    public var color: String?
+    /// Collections use the object shape, so `PermissionsUpdate` is the right type here —
+    /// unlike a transcription, where the same field name holds a legacy string.
+    public var permissions: PermissionsUpdate?
+    public var transcriptionIDs: [String]?
+    public var audioRecordingIDs: [String]?
+    public var audioEventIDs: [String]?
+
+    public init(title: String? = nil, purpose: String? = nil, description: String? = nil,
+                color: String? = nil, permissions: PermissionsUpdate? = nil,
+                transcriptionIDs: [String]? = nil, audioRecordingIDs: [String]? = nil,
+                audioEventIDs: [String]? = nil) {
+        self.title = title; self.purpose = purpose; self.description = description
+        self.color = color; self.permissions = permissions
+        self.transcriptionIDs = transcriptionIDs; self.audioRecordingIDs = audioRecordingIDs
+        self.audioEventIDs = audioEventIDs
+    }
+
+    /// Only the fields that were set. `/updateCollection` `$set`s whatever it is given, so
+    /// an unset field must not appear or it would blank the stored value.
+    var wireDictionary: [String: Any] {
+        var body: [String: Any] = [:]
+        if let title { body["title"] = title }
+        if let purpose { body["purpose"] = purpose }
+        if let description { body["description"] = description }
+        if let color { body["color"] = color }
+        if let permissions { body["permissions"] = permissions.wireDictionary }
+        if let transcriptionIDs { body["transcriptions"] = transcriptionIDs }
+        if let audioRecordingIDs { body["audioRecordings"] = audioRecordingIDs }
+        if let audioEventIDs { body["audioEvents"] = audioEventIDs }
+        return body
+    }
+}
+
 extension IDTAPClient {
     /// Every collection in the database — the route applies no permission clause at all
     /// (server.ts:395-403). `canEdit` says which ones the caller can actually change.
@@ -154,6 +196,73 @@ extension IDTAPClient {
         try await transport.postJSON("/removeTranscriptionFromCollection",
                                      body: try JSONSerialization.data(withJSONObject: [
                                         "colID": collectionID, "transcriptionID": transcriptionID]))
+    }
+
+    // MARK: - creating and editing
+
+    /// Create a collection. The server stamps owner, owner name and both dates from the
+    /// session (server.ts:633-655). Returns the new collection's id.
+    ///
+    /// A new collection starts empty unless the draft names members; the arrays default to
+    /// empty rather than being absent, because `$push` on a missing field is fine but
+    /// reading one back as `nil` is a needless special case for the UI.
+    @discardableResult
+    public func createCollection(_ draft: CollectionDraft) async throws -> String {
+        var body = draft.wireDictionary
+        for key in ["transcriptions", "audioRecordings", "audioEvents"] where body[key] == nil {
+            body[key] = [String]()
+        }
+        if body["permissions"] == nil { body["permissions"] = PermissionsUpdate.private.wireDictionary }
+        let data = try await transport.postJSON("/createCollection",
+                                                body: try JSONSerialization.data(withJSONObject: body))
+        return try IDTAPClient.insertedID(from: data, route: "/createCollection")
+    }
+
+    /// Change a collection's fields. Requires EDIT. Only the draft's set fields are sent,
+    /// because the server `$set`s the whole body — an unset field would blank the stored
+    /// value. Owner reassignment is refused server-side and is not expressible here.
+    @discardableResult
+    public func updateCollection(id: String, changes: CollectionDraft) async throws -> WriteResult {
+        var body = changes.wireDictionary
+        body["_id"] = id
+        return try await postWrite("/updateCollection", body)
+    }
+
+    /// Delete a collection. OWNER only — edit rights are not enough (server.ts:658-670).
+    @discardableResult
+    public func deleteCollection(id: String) async throws -> WriteResult {
+        let body = try JSONSerialization.data(withJSONObject: ["_id": id])
+        let data = try await transport.deleteJSON("/deleteCollection", body: body)
+        return try IDTAPJSON.decoder().decode(WriteResult.self, from: data)
+    }
+
+    // MARK: - membership
+    //
+    // All four of these need EDIT on the collection, never on the thing being added, and
+    // the server writes both sides of the link.
+
+    @discardableResult
+    public func addRecording(_ recordingID: String, toCollection collectionID: String) async throws -> Data {
+        try await memberChange("/addRecordingToCollection", ["colID": collectionID, "recordingID": recordingID])
+    }
+
+    @discardableResult
+    public func removeRecording(_ recordingID: String, fromCollection collectionID: String) async throws -> Data {
+        try await memberChange("/removeRecordingFromCollection", ["colID": collectionID, "recordingID": recordingID])
+    }
+
+    @discardableResult
+    public func addAudioEvent(_ audioEventID: String, toCollection collectionID: String) async throws -> Data {
+        try await memberChange("/addAudioEventToCollection", ["colID": collectionID, "audioEventID": audioEventID])
+    }
+
+    @discardableResult
+    public func removeAudioEvent(_ audioEventID: String, fromCollection collectionID: String) async throws -> Data {
+        try await memberChange("/removeAudioEventFromCollection", ["colID": collectionID, "audioEventID": audioEventID])
+    }
+
+    private func memberChange(_ path: String, _ body: [String: Any]) async throws -> Data {
+        try await transport.postJSON(path, body: try JSONSerialization.data(withJSONObject: body))
     }
 
     private func collectionSummaries(from path: String) async throws -> [CollectionSummary] {
