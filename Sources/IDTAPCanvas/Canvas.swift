@@ -61,8 +61,10 @@ public struct DisplayMarker: Equatable, Sendable {
     /// Label placement for sargam labels, as renderSargam chooses it: 0 below, 1 above,
     /// 2 above-left, 3 below-left, 4 above-right, 5 below-right. nil = renderer's default.
     public var position: Int?
-    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0, position: Int? = nil) {
-        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer; self.position = position
+    /// The trajectory this glyph belongs to, when it belongs to one (so selection can colour it).
+    public var trajectoryID: String?
+    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0, position: Int? = nil, trajectoryID: String? = nil) {
+        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer; self.position = position; self.trajectoryID = trajectoryID
     }
 }
 

@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 07:50 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 08:20 (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -52,6 +52,14 @@ Updated: 2026-09-05 07:50 (integrator session `idtap-platform-56`)
   the second string, live audition while dragging.
 
 ## Numbers worth knowing
+
+- Canvas (M4 Max, release, `IDTAP_BENCH=1 swift test -c release --filter DrawingBenchmark`,
+  30-min synthetic piece, 3000 trajectories, 3938 markers, 1600×900): 5-minute window frame
+  6.2 ms (trajectories 3.6, markers 1.3, melograph 1.0); whole piece 22 ms; spectrogram
+  361×120,000 uploads in 9 ms and redraws in 0.2 ms at any zoom. Snapshot test writes
+  `timeline-scene.png` to the scratch dir (`IDTAP_SNAPSHOT_DIR` to choose).
+- iOS: the 26.5 SDK is installed (only the simulator platform is missing), so
+  `bash scripts/typecheck-ios.sh` typechecks the UIKit half of every package.
 
 - Decode path (core PerformanceTests, 37-minute synthetic piece, 3,334 trajectories, 6.7 MB
   JSON), release: parse 31 ms, Piece.fromJSON 19 ms, ScoreBuilder 25 ms, DisplayDescription

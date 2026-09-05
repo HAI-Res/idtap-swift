@@ -27,7 +27,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "IDTAPScore"),
-        .target(name: "IDTAPCore", dependencies: ["IDTAPScore"]),
+        .target(name: "IDTAPCore", dependencies: ["IDTAPScore"], exclude: ["HANDOFF.md"]),
         .target(
             name: "IDTAPDSP",
             path: "Sources/IDTAPDSP",
@@ -35,8 +35,8 @@ let package = Package(
             publicHeadersPath: "include",
             cxxSettings: [.headerSearchPath("src")]
         ),
-        .target(name: "IDTAPAudio", dependencies: ["IDTAPDSP", "IDTAPScore"]),
-        .target(name: "IDTAPCanvas", dependencies: ["IDTAPScore"]),
+        .target(name: "IDTAPAudio", dependencies: ["IDTAPDSP", "IDTAPScore"], exclude: ["HANDOFF.md"]),
+        .target(name: "IDTAPCanvas", dependencies: ["IDTAPScore"], exclude: ["HANDOFF.md"]),
         .target(name: "IDTAPAPI", exclude: ["HANDOFF.md"], linkerSettings: [.linkedLibrary("z")]),
         // Manual smoke against the real swara.studio (needs a human at the browser).
         // Deliberately NOT a package product: nothing depends on it and nothing ships it.

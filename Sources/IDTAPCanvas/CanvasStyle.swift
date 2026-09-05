@@ -59,6 +59,17 @@ public struct CanvasStyle: @unchecked Sendable {
     public var playheadAlpha: CGFloat = 0.5
     public var labelColor: CGColor
     public var labelFontSize: CGFloat = 11
+    /// renderSargam and renderBol use 14 pt, renderVowel and renderEndingConsonant 15 pt.
+    public var sargamLabelFontSize: CGFloat = 14
+    public var phonemeFontSize: CGFloat = 15
+    /// Phoneme labels are stroked as well as filled in the web app; nil means fill only.
+    public var phonemeStrokeColor: CGColor?
+    public var phonemeStrokeWidth: CGFloat = 0
+    /// Krintin arrows are drawn in their own colour (black in the web app), not the track's.
+    public var articulationColor: CGColor
+    /// d3.symbol areas: renderPlucks uses 40 (symbolTriangle), renderChikari 80 (symbolX).
+    public var pluckSymbolArea: CGFloat = 40
+    public var chikariSymbolArea: CGFloat = 80
     public var axisColor: CGColor
     public var axisFontSize: CGFloat = 10
     public var markerSize: CGFloat = 5
@@ -73,7 +84,8 @@ public struct CanvasStyle: @unchecked Sendable {
                 meterPulseColor: CGColor = .idtapHex("#b06020"),
                 playheadColor: CGColor = .idtapHex("#303030"),
                 labelColor: CGColor = .idtapHex("#101010"),
-                axisColor: CGColor = .idtapHex("#404040")) {
+                axisColor: CGColor = .idtapHex("#404040"),
+                articulationColor: CGColor = .idtapHex("#000000")) {
         self.trackColors = trackColors
         self.selectedTrackColors = selectedTrackColors
         self.background = background
@@ -85,6 +97,7 @@ public struct CanvasStyle: @unchecked Sendable {
         self.playheadColor = playheadColor
         self.labelColor = labelColor
         self.axisColor = axisColor
+        self.articulationColor = articulationColor
     }
 
     public static let defaultTrackColors: [CGColor] =
@@ -111,7 +124,8 @@ public struct CanvasStyle: @unchecked Sendable {
                             meterPulseColor: .idtapHex("#ffc080", alpha: 0.7),
                             playheadColor: .idtapHex("#ffffff"),
                             labelColor: .idtapHex("#f0f0f0"),
-                            axisColor: .idtapHex("#c0c0c0"))
+                            axisColor: .idtapHex("#c0c0c0"),
+                            articulationColor: .idtapHex("#ffffff"))
         s.trackColors = ["#6aa0ff", "#ff6a80", "#c88aff", "#9ee06a"].map { CGColor.idtapHex($0) }
         return s
     }
@@ -125,6 +139,9 @@ public struct DisplayOptions: Equatable, Sendable {
     public var sargamLines = true
     public var trajectories = true
     public var sargamLabels = true
+    /// Sargam letters repeated inside the plot at the left edge. Off by default: PitchAxisView
+    /// owns those labels, and drawing both gives every line two names.
+    public var inlineSargamLineLabels = false
     public var phonemes = true
     public var meter = true
     public var phraseDivisions = true
