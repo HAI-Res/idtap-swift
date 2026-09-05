@@ -63,8 +63,11 @@ public struct DisplayMarker: Equatable, Sendable {
     public var position: Int?
     /// The trajectory this glyph belongs to, when it belongs to one (so selection can colour it).
     public var trajectoryID: String?
-    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0, position: Int? = nil, trajectoryID: String? = nil) {
-        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer; self.position = position; self.trajectoryID = trajectoryID
+    /// Phrase the marker belongs to (phrase divisions, section starts, chikaris, labels); nil
+    /// for meter pulses and track-level markers.
+    public var phraseIdx: Int?
+    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0, position: Int? = nil, trajectoryID: String? = nil, phraseIdx: Int? = nil) {
+        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer; self.position = position; self.trajectoryID = trajectoryID; self.phraseIdx = phraseIdx
     }
 }
 
