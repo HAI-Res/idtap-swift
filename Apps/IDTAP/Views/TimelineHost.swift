@@ -1,0 +1,68 @@
+import SwiftUI
+import IDTAPCanvas
+
+/// Hosts the canvas package's timeline with its two axes. Everything positional is quantised
+/// inside `TimelineView`; this wrapper only forwards state.
+struct TimelineHost: View {
+    @Bindable var document: DocumentSession
+
+    private var style: CanvasStyle { CanvasStyle() }
+
+    private var options: DisplayOptions {
+        var o = DisplayOptions()
+        o.spectrogram = document.showSpectrogram
+        o.melograph = document.showMelograph
+        o.sargamLines = document.showSargamLines
+        o.sargamLabels = document.showLabels
+        o.phonemes = document.showPhonemes
+        o.meter = document.showMeter
+        return o
+    }
+
+    private var limits: ViewportLimits? {
+        guard let p = document.piece else { return nil }
+        return ViewportLimits(duration: p.duration)
+    }
+
+    private var configuration: TimelineConfiguration {
+        TimelineConfiguration(
+            displayPiece: document.piece?.display,
+            spectrogram: document.spectrogram,
+            melograph: document.melograph,
+            playheadTime: document.playheadTime,
+            playheadStyle: document.playheadStyle,
+            colormap: Colormap(rawValue: document.colormap) ?? .viridis,
+            intensityPower: document.intensity,
+            style: style,
+            options: options,
+            selection: [],
+            limits: limits,
+            followsPlayhead: document.followPlayhead)
+    }
+
+    var body: some View {
+        let axisWidth: CGFloat = 44
+        let axisHeight: CGFloat = 22
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                PitchAxisRepresentable(viewport: document.viewport, style: style,
+                                       sargamLines: document.piece?.display.sargamLines ?? [])
+                    .frame(width: axisWidth)
+                TimelineRepresentable(
+                    viewport: $document.viewport,
+                    configuration: configuration,
+                    onTrajectoryClick: { traj in
+                        if let t = traj.points.first?.t { document.seek(to: t) }
+                    },
+                    onBackgroundClick: { time, _ in document.seek(to: time) })
+            }
+            HStack(spacing: 0) {
+                Color.clear.frame(width: axisWidth, height: axisHeight)
+                TimeAxisRepresentable(viewport: document.viewport, style: style,
+                                      labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
+                                      onScrub: { t in document.seek(to: t) })
+                    .frame(height: axisHeight)
+            }
+        }
+    }
+}

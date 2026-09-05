@@ -37,7 +37,10 @@ let package = Package(
         ),
         .target(name: "IDTAPAudio", dependencies: ["IDTAPDSP", "IDTAPScore"]),
         .target(name: "IDTAPCanvas", dependencies: ["IDTAPScore"]),
-        .target(name: "IDTAPAPI"),
+        .target(name: "IDTAPAPI", linkerSettings: [.linkedLibrary("z")]),
+        // Manual smoke against the real swara.studio (needs a human at the browser).
+        // Deliberately NOT a package product: nothing depends on it and nothing ships it.
+        .executableTarget(name: "IDTAPAPISmoke", dependencies: ["IDTAPAPI"]),
 
         .testTarget(name: "IDTAPCoreTests", dependencies: ["IDTAPCore"]),
         .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore"]),

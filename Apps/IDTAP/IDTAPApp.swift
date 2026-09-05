@@ -67,5 +67,25 @@ struct RootView: View {
         } message: {
             Text(model.lastError ?? "")
         }
+        .task {
+            // `--demo` (and optional `--play`, `--exit-after N`): open the synthetic piece without
+            // sign-in and report progress on stderr, so the whole path — engine, output device,
+            // timeline view — can be verified from a shell.
+            let args = CommandLine.arguments
+            guard args.contains("--demo") else { return }
+            FileHandle.standardError.write(Data("demo: opening\n".utf8))
+            await model.open(DemoPiece.summary)
+            guard let doc = model.document else {
+                FileHandle.standardError.write(Data("demo: open failed: \(model.lastError ?? "?")\n".utf8))
+                exit(2)
+            }
+            FileHandle.standardError.write(Data("demo: status=\(doc.status) ready=\(doc.isReady)\n".utf8))
+            if args.contains("--play") { doc.togglePlay() }
+            if let i = args.firstIndex(of: "--exit-after"), i + 1 < args.count, let secs = Double(args[i + 1]) {
+                try? await Task.sleep(for: .seconds(secs))
+                FileHandle.standardError.write(Data("demo: t=\(doc.playheadTime) playing=\(doc.isPlaying) viewport=\(doc.viewport.timeStart)-\(doc.viewport.timeEnd)\n".utf8))
+                exit(doc.isReady ? 0 : 3)
+            }
+        }
     }
 }
