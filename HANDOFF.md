@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 08:20 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 09:00 (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -50,6 +50,14 @@ Updated: 2026-09-05 08:20 (integrator session `idtap-platform-56`)
   at the playhead on the editing track. Shift-drag rubber band selects; vibrato popover.
 - Not done: meter editing UI (core is porting the model side now), multi-track drawing on
   the second string, live audition while dragging.
+
+## M3 (library management) — started
+
+- Library rows have a context menu: Open, Clone…, Rename… (editors), Make Publicly Viewable /
+  Make Private and Delete… (owners only, as the server enforces), Add to Collection ▸
+  (editable collections). Meter panel (Meters…) adds a tala at the playhead and edits
+  tempo/start/cycles; meter pulses have a context menu.
+- None of the write routes has been exercised against the real server yet (mock-tested only).
 
 ## Numbers worth knowing
 

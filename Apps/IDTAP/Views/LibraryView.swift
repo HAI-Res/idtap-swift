@@ -3,6 +3,10 @@ import IDTAPAPI
 
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
+    @State private var renameTarget: TranscriptionSummary?
+    @State private var cloneTarget: TranscriptionSummary?
+    @State private var deleteTarget: TranscriptionSummary?
+    @State private var newTitle = ""
 
     var body: some View {
         @Bindable var model = model
@@ -47,6 +51,44 @@ struct LibraryView: View {
         .task {
             if model.user == nil { await model.restoreSession() }
             else if model.library.isEmpty { await model.refreshLibrary() }
+            await model.loadEditableCollections()
+        }
+        .alert("Rename transcription", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+            TextField("Title", text: $newTitle)
+            Button("Rename") { if let t = renameTarget { Task { await model.rename(t, title: newTitle) } }; renameTarget = nil }
+            Button("Cancel", role: .cancel) { renameTarget = nil }
+        }
+        .alert("Clone transcription", isPresented: Binding(get: { cloneTarget != nil }, set: { if !$0 { cloneTarget = nil } })) {
+            TextField("Title of the copy", text: $newTitle)
+            Button("Clone") { if let t = cloneTarget { Task { await model.clone(t, title: newTitle) } }; cloneTarget = nil }
+            Button("Cancel", role: .cancel) { cloneTarget = nil }
+        } message: { Text("The copy is private and owned by you.") }
+        .alert("Delete transcription?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
+            Button("Delete", role: .destructive) { if let t = deleteTarget { Task { await model.delete(t) } }; deleteTarget = nil }
+            Button("Cancel", role: .cancel) { deleteTarget = nil }
+        } message: { Text(deleteTarget.map { "“\($0.title)” will be removed from the server. This cannot be undone." } ?? "") }
+    }
+
+    @ViewBuilder
+    private func rowMenu(_ row: TranscriptionSummary) -> some View {
+        Button("Open") { Task { await model.open(row) } }
+        Button("Clone…") { newTitle = row.title + " (copy)"; cloneTarget = row }
+        if row.canEdit {
+            Button("Rename…") { newTitle = row.title; renameTarget = row }
+        }
+        if model.isOwner(row) {
+            Divider()
+            Button("Make Publicly Viewable") { Task { await model.setPublicView(row, true) } }
+            Button("Make Private") { Task { await model.setPublicView(row, false) } }
+            Button("Delete…", role: .destructive) { deleteTarget = row }
+        }
+        if !model.editableCollections.isEmpty {
+            Divider()
+            Menu("Add to Collection") {
+                ForEach(model.editableCollections) { c in
+                    Button(c.title) { Task { await model.add(row, toCollection: c) } }
+                }
+            }
         }
     }
 
@@ -57,6 +99,7 @@ struct LibraryView: View {
             TableColumn("Title") { row in
                 Button(row.title) { Task { await model.open(row) } }
                     .buttonStyle(.plain)
+                    .contextMenu { rowMenu(row) }
             }
             TableColumn("Raga") { Text($0.ragaName ?? "") }
             TableColumn("Instrumentation") { Text($0.instrumentation.joined(separator: ", ")) }
