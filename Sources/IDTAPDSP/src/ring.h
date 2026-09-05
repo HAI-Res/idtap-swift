@@ -109,6 +109,29 @@ public:
         return filled;
     }
 
+    /// Drops every chunk at the front that cannot serve `position`.
+    ///
+    /// Reader thread. `read` already does this as it goes, but only while playback is running;
+    /// after a seek with the transport stopped the ring stays full of what was buffered for the
+    /// old position, the writer has nowhere to put the new data, and playback then starts with a
+    /// gap while the reader drains the stale chunks one block at a time. Calling this once per
+    /// render callback frees the space immediately, whether or not anything is playing.
+    void dropStale(int64_t position) {
+        while (true) {
+            const int64_t r = readIdx_.load(std::memory_order_relaxed);
+            const int64_t w = writeIdx_.load(std::memory_order_acquire);
+            if (r >= w) return;
+            const size_t slot = static_cast<size_t>(r % kChunks);
+            const int64_t chunkPos = pos_[slot];
+            const int32_t chunkLen = count_[slot];
+            if (chunkPos + chunkLen <= position || chunkPos > position) {
+                readIdx_.store(r + 1, std::memory_order_release);
+                continue;
+            }
+            return;
+        }
+    }
+
     /// Musical frame position of the first frame still held, or -1 when empty. Reader thread.
     int64_t frontPosition() const {
         const int64_t r = readIdx_.load(std::memory_order_relaxed);

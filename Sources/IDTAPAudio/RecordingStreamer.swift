@@ -26,7 +26,7 @@ final class RecordingStreamer {
     private let engineRate: Double
     private let file: AVAudioFile
     private let outputFormat: AVAudioFormat
-    private let converter: AVAudioConverter
+    private var converter: AVAudioConverter
     private let inputBuffer: AVAudioPCMBuffer
     private let outputBuffer: AVAudioPCMBuffer
     /// File frames per engine frame; 1 for the 48 kHz files the server serves.
@@ -117,7 +117,14 @@ final class RecordingStreamer {
     private func seek(to engineFrame: Int64) {
         let fileFrame = Int64((Double(engineFrame + offsetFrames) * rateRatio).rounded())
         file.framePosition = max(0, min(fileFrame, file.length))
-        converter.reset()
+        // Rebuilt rather than reset: once AVAudioConverter has been handed .endOfStream it can
+        // keep reporting it, and then every seek after the first time the file runs out produces
+        // silence. Building one costs microseconds on a thread that is about to do file I/O.
+        if let fresh = AVAudioConverter(from: file.processingFormat, to: outputFormat) {
+            converter = fresh
+        } else {
+            converter.reset()
+        }
         pushPosition = engineFrame
         atEnd = file.framePosition >= file.length || engineFrame >= lengthFrames
     }
