@@ -235,6 +235,18 @@ struct RootView: View {
                 }
                 let pulses1 = doc.piece?.score.meterPulses.count ?? -1
                 let tempo1 = doc.meters.first?.tempo ?? -1
+                if let m = doc.meters.first, m.allPulses.count > 2 {
+                    doc.editMode = .meter
+                    doc.playheadTime = m.startTime + 0.01
+                    let h = doc.dragHandles[1]
+                    doc.endHandleDrag(h, time: h.time + 0.05, logFreq: h.logFreq)
+                    let moved = doc.meters.first?.allPulses[1].realTime ?? -1
+                    log("demo: pulse drag from \(h.time) to \(moved) msg=\(doc.lastEditMessage ?? "-")")
+                    doc.editMode = .select
+                }
+                var qo = QueryOptions(); qo.category = .trajectoryID; qo.trajectoryID = 1; qo.segmentation = .phrase
+                doc.runQuery(qo)
+                log("demo: query bends by phrase → \(doc.queryAnswers.map { $0.title })  \(doc.queryMessage ?? "")")
                 if let id = doc.meters.first?.uniqueId { doc.removeMeter(id: id) }
                 log("demo: meters before=\(m0) afterAdd pulses=\(pulses0) afterTempo+Grow tempo=\(tempo1) pulses=\(pulses1) afterRemove=\(doc.meters.count) msg=\(doc.lastEditMessage ?? "-")")
                 doc.editMode = .chikaris

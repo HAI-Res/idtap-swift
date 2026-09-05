@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 09:20 — main at 413 tests (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 10:15 — main at 482 tests (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -52,8 +52,11 @@ Updated: 2026-09-05 09:20 — main at 413 tests (integrator session `idtap-platf
   loop points (drawn as a translucent band); hover fills a fixed-corner tooltip (time, Hz,
   cents from Sa, trajectory name/duration/phonemes/sargam); Display panel can label the axis
   in recording time for excerpts.
-- Not done: drawing on the second string, live audition while dragging, region edge handles
-  (canvas is adding them).
+- Meter mode: the pulses of the meter under the playhead are drag handles on the Sa line
+  (release calls offsetPulse); Analyze… runs Core's Query (category / designator /
+  segmentation) and lists matches with Go and Loop buttons. Region edges are draggable.
+- Not done: drawing on the second string, live audition while dragging, the Analyzer's
+  pitch-sequence categories (need a pitch picker), multi-piece queries.
 
 ## M3 (library management) — started
 

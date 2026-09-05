@@ -47,7 +47,7 @@ final class DocumentSession {
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
-    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", region = "Loop region", phraseDivisions = "Phrase divisions", chikaris = "Chikaris" }
+    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", region = "Loop region", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
     /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
     var tooltipText: String?
     /// Pinned legend in the opposite corner: mode, selection, loop.
@@ -214,6 +214,14 @@ final class DocumentSession {
 
     /// Control points of the single selected trajectory, for the canvas to draw.
     var dragHandles: [DragHandle] {
+        if editMode == .meter, let p = piece {
+            // Pulses of the meter under the playhead (else the first meter), drawn on the Sa line.
+            guard let m = meter(at: playheadTime) ?? meters.first else { return [] }
+            let row = log2(max(p.fundamental, 20))
+            return m.allPulses.enumerated().map { i, pulse in
+                DragHandle(trajectoryID: "meter:\(m.uniqueId):\(pulse.uniqueId)", index: i, time: pulse.realTime, logFreq: row)
+            }
+        }
         if editMode == .draw {
             return pendingPoints.enumerated().map { DragHandle(trajectoryID: "pending", index: $0.offset, time: $0.element.time, logFreq: $0.element.logFreq) }
         }
@@ -230,6 +238,13 @@ final class DocumentSession {
     }
 
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        if handle.trajectoryID.hasPrefix("meter:") {
+            let parts = handle.trajectoryID.split(separator: ":").map(String.init)
+            guard parts.count == 3 else { return }
+            let delta = time - handle.time
+            editMeter(id: parts[1], "Move pulse") { try $0.offsetPulse(parts[2], by: delta) }
+            return
+        }
         if handle.trajectoryID == "pending" {
             guard pendingPoints.indices.contains(handle.index) else { return }
             pendingPoints[handle.index] = TrajectoryPoint(time: time, logFreq: logFreq)
@@ -244,6 +259,7 @@ final class DocumentSession {
     }
 
     func clickHandle(_ handle: DragHandle) {
+        if handle.trajectoryID.hasPrefix("meter:") { seek(to: handle.time); return }
         if handle.trajectoryID == "pending" {
             pendingPoints.remove(at: handle.index)   // click a pending point to drop it
             return
@@ -308,7 +324,7 @@ final class DocumentSession {
             insertPhraseDivision(at: time)
         case .chikaris:
             insertChikari(at: time)
-        case .region:
+        case .region, .meter:
             break   // the canvas draws the region and reports it through onRegionChange
         case .draw:
             pendingPoints.append(TrajectoryPoint(time: time, logFreq: logFreq))
@@ -447,6 +463,25 @@ final class DocumentSession {
               pIdx > 0, abs((phrases[pIdx].startTime ?? 0) - time) < 0.05 else { return }
         let track = editingTrack
         applyEdit("Nudge phrase division") { try $0.nudgePhraseDivision(track: track, phraseIdx: pIdx, by: amount) }
+    }
+
+    // MARK: Analysis
+
+    var queryAnswers: [QueryAnswer] = []
+    var queryMessage: String?
+
+    func runQuery(_ options: QueryOptions) {
+        guard let model = piece?.model else { return }
+        var o = options
+        o.instrumentIdx = min(editingTrack, max(0, model.phraseGrid.count - 1))
+        do {
+            let q = try Query(piece: model, options: o)
+            queryAnswers = q.queryAnswers
+            queryMessage = "\(queryAnswers.count) matches"
+        } catch {
+            queryAnswers = []
+            queryMessage = "\(error)"
+        }
     }
 
     // MARK: Meters
