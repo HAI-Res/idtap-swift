@@ -1,10 +1,10 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, fourth pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, fifth pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
-M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **145 tests, 0 failures**.
+M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **156 tests, 0 failures**.
 Every idtap-contract fixture file passes (62 files under `fixtures/`: pitch 23, raga 6,
 trajectory 19, phrase 2, piece 5, articulation 1, automation 1, chikari 2, group 1, meter 2).
 The conformance harness skips with a message when the checkout is absent and hard-fails under
@@ -164,6 +164,11 @@ the index into `trajectoryGrid[stringIdx]`; `piece.location(ofTrajectory: unique
 | `nudgeDragDot(at:dot:_:alted:sargamMagnet:options:)` | :6054 | 10 ms / 0.0025 log2 per step, ×5 alted; magnet steps through `raga.swaraObjects` with octave wrap |
 | `nudgeSlope(at:_:)`, `setSlope(at:_:)` | :6035, EditorComponent `alterSlope` | 0.1 log2 steps, clamped to slope 1…8; only ids 2…5 |
 | `createGroup(track:phraseIdx:stringIdx:trajIdxs:)`, `addTrajectory(at:toGroup:)` | :3924, group.ts | members sorted by num, must be contiguous; sets `groupId` on members |
+| `insertChikari(track:phraseIdx:at:)` → key, `removeChikari(track:phraseIdx:key:)` / `removeChikari(uniqueId:)`, `nudgeChikari(track:phraseIdx:key:by:)` → key, `allDisplayChikaris(track:)` | :7574, :5497, :5921, piece.ts:1176 | keys are phrase-relative seconds rounded to 10 ms in JavaScript spelling (`Piece.chikariKey`) |
+| `nudgePhraseDivision(track:phraseIdx:by: ±1)` | :5805 | delete + re-insert one trajectory over, carrying the phrase's categorisation, ad-hoc categories and section status with its categorisation; no-op when it would empty a phrase |
+| `retypeTrajectory(at:to:)`, `setVibrato(at:_:)`, `setDampen(at:_:)` | :7878 mutateTraj, EditorComponent alterVibObj / dampenEmit | round-trips the trajectory through its JSON with the new id (same uniqueId); shape defaults re-derived; see divergence 10 |
+| `setVowel(at:_:)`, `setStartConsonant(at:_:)`, `setEndConsonant(at:_:)` and `Trajectory.updateVowel / addConsonant / changeConsonant / removeConsonant` | trajectory.ts:854/644/671/622, EditorComponent vowelEmit / start-/endConsonantEmit | nil removes, absent adds, present changes; unknown spellings throw |
+| `setSectionStart(track:phraseIdx:_:)`, `sectionIndex(track:phraseIdx:)`, `setSectionTopLevel(track:sectionIdx:_:)`, `setSectionChoice(track:sectionIdx:group:choice:)`, `setAdHocSectionField(track:sectionIdx:index:_:)`, `removeLastAdHocSectionField(track:sectionIdx:)` | TrajSelectPanel updatePhraseDivType, SectionLabelEditor | the three section grids stay index-aligned; a choice is exclusive within its group (`Piece.sectionChoiceGroups`); phrase 0 always starts a section |
 | `Trajectory.updateKrintinArticulations()` | :4646 | re-keys hammer/slide articulations to the segment boundaries; run after every duration change on ids 7…11 |
 | `Phrase.trajIdxFromTime(_:stringIdx:)`, `consolidateContinuousTrajectories()` | phrase.ts | ported |
 
@@ -179,9 +184,15 @@ operation creates, which is what makes the snapshot the right undo primitive (an
 operation would mint different ids). A failed operation (throws) leaves the piece unchanged —
 validation happens before mutation.
 
-**Not ported (M4 later):** meter editing (grow/offset/tempo/trim), `nudgePhraseDiv`,
-`insertNewChikari`, trajectory type changes, vowel/consonant editing, section editing, the
-selection model itself.
+**Consonant tables (known-wrong-but-faithful).** `Trajectory.cIsos/cIpas/cHindis/cEngTrans`
+are trajectory.ts:368-380 byte for byte, so three faults carry over on purpose, for parity of
+what a document says: (1) the retroflex ṇa / ण / ɳ is missing; (2) 'na' appears twice, at
+index 14 (न, IPA n) and 19 (न, IPA n̪), so a "na" consonant always resolves to index 14; (3)
+index 21 'pha' is spelled with the nukta फ़ instead of फ. `PhonemeEditTests` pins all three.
+Fix them in both implementations at once, never here alone.
+
+**Not ported (M4 later):** meter editing (grow/offset/tempo/trim), the selection model, copy/
+paste of trajectories, new-trajectory creation from clicked points (`newTrajEmit`).
 
 ## Ported / stubbed / not ported
 
@@ -238,6 +249,13 @@ selection model itself.
    pitches); the second-string split reads the pitches before truncating them (the web's
    inline copy in insertNewPhraseDiv did not; its `handleString2TrajectoryNudging` does);
    zero-length trajectories are dropped on settle.
+10. **Re-typing** (`retypeTrajectory`): the web keeps the old `durArray` whatever the new
+    shape (a bend re-typed as a krintin gets one segment and no hammer); here a `durArray`
+    whose length does not fit the new shape yields to the shape's defaults, a re-type to
+    silence drops the pitches and merges with an adjacent silence (the loader would do both on
+    the next reload anyway). `changeConsonant` without an existing consonant articulation acts
+    as `addConsonant` (the web faults). Section choices clear the other keys of their group on
+    the piece's grid too (the web clears them on its Section copy only).
 
 ## Test data
 
