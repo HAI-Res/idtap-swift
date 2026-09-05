@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 06:10 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 07:25 (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -56,6 +56,17 @@ Updated: 2026-09-05 06:10 (integrator session `idtap-platform-56`)
 - Possible web bug found on the way: SpectrogramLayer.vue applies no excerpt offset, so for
   excerpt pieces the web shows the whole recording's spectrogram against excerpt-relative
   transcription times. The native app slices the columns. Worth a platform issue; not filed.
+
+## 07:20 resume
+
+All four workers are running again (work-account trio resumed on their own at 07:20; core on
+the personal account). Each was told to merge main first. In flight: core = insertTrajectory
+from clicked points + clipboard (uncommitted files in its worktree); audio = CPU numbers,
+Klatt vowel check, articulation parity, HANDOFF; canvas = marker glyph rendering incl.
+`position`, snapshot PNG, timings, touch equivalents, HANDOFF; api = offline list cache,
+display settings routes, recordings list, HANDOFF.
+
+Since 06:10 on main: shift-drag rubber-band selection (⌘ to add), vibrato editor popover.
 
 ## Session limits tonight
 
