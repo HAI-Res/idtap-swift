@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 03:55 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 04:35 (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -27,6 +27,15 @@ Updated: 2026-09-05 03:55 (integrator session `idtap-platform-56`)
   advances musical time 2.03 s with the 205 s WAV streaming.
 - **Spike results**: AVAudioFile opens Ogg Opus natively (no libopus); RT render allocates
   zero times (audio test); Metal R8 tiling verified against a CPU reference (canvas test).
+
+## Numbers worth knowing
+
+- Decode path (core PerformanceTests, 37-minute synthetic piece, 3,334 trajectories, 6.7 MB
+  JSON), release: parse 31 ms, Piece.fromJSON 19 ms, ScoreBuilder 25 ms, DisplayDescription
+  17 ms, encode 120 ms. Debug is 4–8× slower and still under a second end to end.
+- Possible web bug found on the way: SpectrogramLayer.vue applies no excerpt offset, so for
+  excerpt pieces the web shows the whole recording's spectrogram against excerpt-relative
+  transcription times. The native app slices the columns. Worth a platform issue; not filed.
 
 ## Session limits tonight
 
