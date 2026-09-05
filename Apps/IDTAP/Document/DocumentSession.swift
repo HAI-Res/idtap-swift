@@ -297,6 +297,17 @@ final class DocumentSession {
         applyEdit("Change type") { try $0.retypeTrajectory(at: loc, to: id) }
     }
 
+    /// The single selected trajectory's model value, if any.
+    var selectedTrajectory: Trajectory? {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return nil }
+        return piece?.model?.trajectory(at: loc)
+    }
+
+    func setVibratoSelected(_ v: VibratoObject) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Vibrato") { try $0.setVibrato(at: loc, v) }
+    }
+
     func setDampenSelected(_ on: Bool) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
         applyEdit("Dampen") { try $0.setDampen(at: loc, on) }
