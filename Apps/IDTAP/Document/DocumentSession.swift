@@ -119,6 +119,14 @@ final class DocumentSession {
         }
     }
 
+    /// Attach a local audio file as the recording (demo/testing path; the normal path goes
+    /// through the media cache in `load()`).
+    var recordingDuration: Double? { engine?.recordingDuration }
+    func attachRecording(url: URL) async throws {
+        guard let engine else { throw AudioEngineError.notImplemented("engine not started") }
+        try await engine.loadRecording(url: url)
+    }
+
     func close() {
         timer?.invalidate()
         timer = nil

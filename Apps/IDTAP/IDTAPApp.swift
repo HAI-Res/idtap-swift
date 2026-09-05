@@ -85,6 +85,15 @@ struct RootView: View {
                 exit(2)
             }
             FileHandle.standardError.write(Data("demo: status=\(doc.status) ready=\(doc.isReady)\n".utf8))
+            if let i = args.firstIndex(of: "--recording"), i + 1 < args.count {
+                do {
+                    try await doc.attachRecording(url: URL(fileURLWithPath: args[i + 1]))
+                    FileHandle.standardError.write(Data("demo: recording attached, \(doc.recordingDuration ?? -1) s\n".utf8))
+                } catch {
+                    FileHandle.standardError.write(Data("demo: recording failed: \(error)\n".utf8))
+                }
+            }
+            if let i = args.firstIndex(of: "--speed"), i + 1 < args.count, let sp = Double(args[i + 1]) { doc.speed = sp }
             if args.contains("--play") { doc.togglePlay() }
             if let i = args.firstIndex(of: "--exit-after"), i + 1 < args.count, let secs = Double(args[i + 1]) {
                 try? await Task.sleep(for: .seconds(secs))
