@@ -129,7 +129,14 @@ public extension Piece {
     mutating func settleAfterEdit(track: Int? = nil) {
         let tracks = track.map { [$0] } ?? Array(phraseGrid.indices)
         for t in tracks where phraseGrid.indices.contains(t) {
-            for p in phraseGrid[t].indices { phraseGrid[t][p].reset() }
+            for p in phraseGrid[t].indices {
+                // A boundary dragged onto a silence's far end leaves a zero-length silence
+                // behind (the web keeps it); nothing can be heard or drawn for it, so drop it.
+                for s in phraseGrid[t][p].trajectoryGrid.indices {
+                    phraseGrid[t][p].trajectoryGrid[s].removeAll { $0.durTot <= 1e-9 }
+                }
+                phraseGrid[t][p].reset()
+            }
         }
         durArrayFromPhrases()
         ensureStringSynchronization()
