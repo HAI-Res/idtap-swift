@@ -79,6 +79,11 @@ public final class TimelineView: TimelinePlatformView {
     private var draggingHandle: DragHandle?
     private var dragStart: CGPoint?
     private var dragGhost: CGPoint?
+    /// Rubber-band selection: shift-drag on the background. Reports the ids of trajectories
+    /// with any point inside the rectangle.
+    public var onSelectionRect: (([String], Bool) -> Void)?
+    private var selectionRectStart: CGPoint?
+    private var selectionRect: CGRect?
 
     // MARK: - Viewport
 
@@ -320,6 +325,7 @@ public final class TimelineView: TimelinePlatformView {
         r.draw(in: ctx, rect: bounds, viewport: viewport, cache: cache,
                melograph: options.melograph ? melograph : nil, selection: selection)
         drawHandles(in: ctx)
+        drawSelectionRect(in: ctx)
     }
 
     private func drawHandles(in ctx: CGContext) {
@@ -344,6 +350,29 @@ public final class TimelineView: TimelinePlatformView {
             ctx.strokeEllipse(in: rect)
         }
         ctx.restoreGState()
+    }
+
+    private func drawSelectionRect(in ctx: CGContext) {
+        guard let r = selectionRect else { return }
+        ctx.saveGState()
+        ctx.setFillColor(style.playheadColor.idtapWithAlpha(0.12))
+        ctx.fill(r)
+        ctx.setStrokeColor(style.playheadColor)
+        ctx.setLineWidth(1)
+        ctx.stroke(r)
+        ctx.restoreGState()
+    }
+
+    /// Trajectory ids with at least one point inside the rectangle (view coordinates).
+    public func trajectoryIDs(in rect: CGRect) -> [String] {
+        guard let piece = displayPiece else { return [] }
+        let t0 = viewport.time(forX: rect.minX, in: bounds), t1 = viewport.time(forX: rect.maxX, in: bounds)
+        let lfTop = viewport.logFreq(forY: rect.minY, in: bounds), lfBottom = viewport.logFreq(forY: rect.maxY, in: bounds)
+        let lfLo = min(lfTop, lfBottom), lfHi = max(lfTop, lfBottom)
+        return piece.trajectories.filter { traj in
+            !traj.isSilent && !options.hiddenTracks.contains(traj.track) &&
+            traj.points.contains { $0.t >= t0 && $0.t <= t1 && $0.lf >= lfLo && $0.lf <= lfHi }
+        }.map(\.id)
     }
 
     /// The handle under a view point, if any (within `handleRadius + 3`).
@@ -560,12 +589,23 @@ public final class TimelineView: TimelinePlatformView {
             dragGhost = p
             return
         }
+        if event.modifierFlags.contains(.shift), trajectory(at: p) == nil, onSelectionRect != nil {
+            selectionRectStart = p
+            selectionRect = CGRect(origin: p, size: .zero)
+            return
+        }
         handleClick(at: p)
     }
 
     public override func mouseDragged(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if let s0 = selectionRectStart {
+            selectionRect = CGRect(x: min(s0.x, p.x), y: min(s0.y, p.y), width: abs(p.x - s0.x), height: abs(p.y - s0.y))
+            withoutImplicitAnimations { setNeedsDisplay(bounds); displayIfNeeded() }
+            return
+        }
         guard draggingHandle != nil else { return }
-        dragGhost = convert(event.locationInWindow, from: nil)
+        dragGhost = p
         withoutImplicitAnimations {
             setNeedsDisplay(bounds)
             displayIfNeeded()
@@ -573,6 +613,15 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        if selectionRectStart != nil {
+            let r = selectionRect ?? .zero
+            selectionRectStart = nil
+            selectionRect = nil
+            let ids = trajectoryIDs(in: r)
+            onSelectionRect?(ids, event.modifierFlags.contains(.command))
+            redraw()
+            return
+        }
         guard let h = draggingHandle else { return }
         let p = convert(event.locationInWindow, from: nil)
         let start = dragStart

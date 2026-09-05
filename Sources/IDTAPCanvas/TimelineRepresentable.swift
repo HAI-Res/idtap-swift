@@ -80,6 +80,7 @@ public struct TimelineRepresentable {
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
     public var onHandleClick: ((DragHandle) -> Void)?
     public var onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])?
+    public var onSelectionRect: (([String], Bool) -> Void)?
 
     public init(viewport: Binding<Viewport>,
                 configuration: TimelineConfiguration,
@@ -89,7 +90,8 @@ public struct TimelineRepresentable {
                 onHover: ((Double, Double, DisplayTrajectory?) -> Void)? = nil,
                 onHandleDragEnd: ((DragHandle, Double, Double) -> Void)? = nil,
                 onHandleClick: ((DragHandle) -> Void)? = nil,
-                onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])? = nil) {
+                onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])? = nil,
+                onSelectionRect: (([String], Bool) -> Void)? = nil) {
         self._viewport = viewport
         self.configuration = configuration
         self.onTrajectoryClick = onTrajectoryClick
@@ -99,6 +101,7 @@ public struct TimelineRepresentable {
         self.onHandleDragEnd = onHandleDragEnd
         self.onHandleClick = onHandleClick
         self.onContextMenu = onContextMenu
+        self.onSelectionRect = onSelectionRect
     }
 
     fileprivate func makeView() -> TimelineView {
@@ -116,7 +119,9 @@ public struct TimelineRepresentable {
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
+        view.onSelectionRect = onSelectionRect
         view.onContextMenu = onContextMenu
+        view.onSelectionRect = onSelectionRect
         apply(to: view)
         return view
     }
@@ -143,6 +148,7 @@ public struct TimelineRepresentable {
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
+        view.onSelectionRect = onSelectionRect
         if view.options != c.options { view.options = c.options }
         if view.colormap != c.colormap { view.colormap = c.colormap }
         if view.intensityPower != c.intensityPower { view.intensityPower = c.intensityPower }
@@ -166,7 +172,9 @@ extension TimelineRepresentable: NSViewRepresentable {
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
+        view.onSelectionRect = onSelectionRect
         view.onContextMenu = onContextMenu
+        view.onSelectionRect = onSelectionRect
         apply(to: view)
     }
 }
@@ -182,7 +190,9 @@ extension TimelineRepresentable: UIViewRepresentable {
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
+        view.onSelectionRect = onSelectionRect
         view.onContextMenu = onContextMenu
+        view.onSelectionRect = onSelectionRect
         apply(to: view)
     }
 }

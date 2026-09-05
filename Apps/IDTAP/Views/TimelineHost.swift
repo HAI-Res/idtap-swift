@@ -69,7 +69,10 @@ struct TimelineHost: View {
                     onBackgroundClick: { time, lf in document.backgroundClick(time: time, logFreq: lf) },
                     onHandleDragEnd: { h, t, lf in document.endHandleDrag(h, time: t, logFreq: lf) },
                     onHandleClick: { h in document.clickHandle(h) },
-                    onContextMenu: { t, m, time, lf in document.contextMenu(trajectory: t, marker: m, time: time, logFreq: lf) })
+                    onContextMenu: { t, m, time, lf in document.contextMenu(trajectory: t, marker: m, time: time, logFreq: lf) },
+                    onSelectionRect: { ids, extend in
+                        if extend { document.selection.formUnion(ids) } else { document.selection = Set(ids) }
+                    })
             }
             HStack(spacing: 0) {
                 Color.clear.frame(width: axisWidth, height: axisHeight)
