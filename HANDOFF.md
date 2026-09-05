@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 11:00 — main at 491 tests (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 11:30 — main at 498 tests (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -57,9 +57,12 @@ Updated: 2026-09-05 11:00 — main at 491 tests (integrator session `idtap-platf
   segmentation) and lists matches with Go and Loop buttons. Region edges are draggable.
 - Labels…: phrase category checkboxes (five groups) and ad-hoc labels for the phrase under
   the playhead; section top level and the four choice groups for its section.
-- Not done: drawing on the second string, live audition while dragging, the Analyzer's
-  pitch-sequence categories (need a pitch picker), multi-piece queries, assemblage editor UI
-  (model ops exist), raga/tuning editor UI (core is porting the model side).
+- Mix panel tuning: Sa frequency field and per-degree cents steppers (Core's setSaFrequency /
+  setRagaCentsDeviation realign every pitch; drones, sargam lines and tuning tones follow).
+  Assemblages… and Labels… panels cover assemblage and phrase/section editing.
+- Not done: drawing on the second string (core is porting the string-1 paths), live audition
+  while dragging, the Analyzer's pitch-sequence categories (need a pitch picker), multi-piece
+  queries, raga rule toggles UI (Core has setRagaRule).
 
 ## M3 (library management) — started
 
