@@ -1,8 +1,11 @@
-// AudioEngine — Swift facade over the C engine. STUB SURFACE.
+// AudioEngine — Swift facade over the C engine.
 //
-// The public API below is what the app builds against. The IDTAPAudio worker fills in the
-// implementation (AVAudioEngine host, AVAudioFile streaming into the engine's ring, offline
-// render). Do not change public signatures without telling the integrator; add, don't rename.
+// Swift's share of the work is small and deliberately so: hand the device's render callback
+// straight to idtap_engine_render, decode the recording on a thread of its own into the
+// engine's ring, and marshal a Score across the ABI. Everything with a sample clock in it is on
+// the other side of that boundary.
+//
+// The public surface is what the app builds against. Add, don't rename.
 
 import AVFoundation
 import Foundation
@@ -44,8 +47,11 @@ public final class AudioEngine {
 
     // MARK: Recording
 
-    /// Open the recording and start streaming it into the engine. Implemented by the worker
-    /// (AVAudioFile on an I/O thread; Opus support to be verified — see PLAN.md spike 1).
+    /// Open the recording and start streaming it into the engine's ring from a dedicated
+    /// thread. Ogg Opus, mp3 and wav all open through AVAudioFile — verified against real
+    /// .opus transcriptions, so no codec is vendored. Throws `.unsupportedFile` when
+    /// AVAudioFile cannot read it.
+    ///
     /// `offsetSeconds`/`lengthSeconds` map the piece's excerpt onto the file: musical time 0 is
     /// `offsetSeconds` into the recording, and playback stops after `lengthSeconds`.
     public func loadRecording(url: URL, offsetSeconds: Double = 0, lengthSeconds: Double? = nil) async throws {
@@ -58,11 +64,18 @@ public final class AudioEngine {
         streamer = s
     }
 
+    /// Stop streaming and forget the recording. The synths keep playing.
     public func unloadRecording() {
         streamer?.stop()
         streamer = nil
         recordingDuration = nil
     }
+
+    /// Length of the loaded recording in engine frames, or nil when none is loaded.
+    public var recordingLengthFrames: Int64? { streamer?.lengthFrames }
+
+    /// The recording's own format, for the UI to report. Nil when none is loaded.
+    public var recordingSourceFormat: AVAudioFormat? { streamer?.sourceFormat }
 
     // MARK: Transport
 
@@ -105,8 +118,11 @@ public final class AudioEngine {
 
     // MARK: Device output
 
-    /// Attach to the default output device and start the audio thread. Worker implements with
-    /// AVAudioEngine + AVAudioSourceNode.
+    /// Attach to the default output device and start the audio thread.
+    ///
+    /// AVAudioEngine supplies the device and nothing else: the source node's render block calls
+    /// straight into the C engine and captures only the opaque handle, so nothing on the audio
+    /// thread touches a Swift object or its reference count.
     public func startOutput() throws {
         if avEngine != nil { return }
         #if os(iOS)
@@ -120,8 +136,8 @@ public final class AudioEngine {
             throw AudioEngineError.creationFailed
         }
         let handle = self.handle
-        // Render block: de-interleaved Float32 planes straight from the engine. No Swift
-        // allocation here — the ABL pointers are the destination.
+        // De-interleaved Float32 planes straight from the engine; the ABL pointers are the
+        // destination, so there is nothing to copy and nothing to allocate.
         let node = AVAudioSourceNode(format: format) { _, _, frameCount, abl -> OSStatus in
             let buffers = UnsafeMutableAudioBufferListPointer(abl)
             guard buffers.count >= 2,

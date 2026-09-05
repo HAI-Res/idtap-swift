@@ -43,7 +43,10 @@ struct TimelineHost: View {
             limits: limits,
             followsPlayhead: document.followPlayhead,
             dragHandles: document.dragHandles,
-            selectedHandleIndex: document.selectedDot)
+            selectedHandleIndex: document.selectedDot,
+            region: document.loopRegion,
+            regionMode: document.editMode == .region,
+            tooltipText: document.tooltipText)
     }
 
     var body: some View {
@@ -67,18 +70,23 @@ struct TimelineHost: View {
                     },
                     onMarkerClick: { m in document.markerClick(m) },
                     onBackgroundClick: { time, lf in document.backgroundClick(time: time, logFreq: lf) },
+                    onHover: { t, lf, traj in document.hover(time: t, logFreq: lf, trajectory: traj) },
                     onHandleDragEnd: { h, t, lf in document.endHandleDrag(h, time: t, logFreq: lf) },
                     onHandleClick: { h in document.clickHandle(h) },
                     onContextMenu: { t, m, time, lf in document.contextMenu(trajectory: t, marker: m, time: time, logFreq: lf) },
                     onSelectionRect: { ids, extend in
                         if extend { document.selection.formUnion(ids) } else { document.selection = Set(ids) }
-                    })
+                    },
+                    onRegionChange: { r in document.regionChanged(r) })
             }
             HStack(spacing: 0) {
                 Color.clear.frame(width: axisWidth, height: axisHeight)
                 TimeAxisRepresentable(viewport: document.viewport, style: style,
                                       labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
-                                      onScrub: { t in document.seek(to: t) })
+                                      timeOffset: document.showRealTime ? (document.piece?.excerpt?.start ?? 0) : 0,
+                                      region: document.loopRegion,
+                                      onScrub: { t in document.seek(to: t) },
+                                      onRegionChange: { r in document.regionChanged(r) })
                     .frame(height: axisHeight)
             }
         }

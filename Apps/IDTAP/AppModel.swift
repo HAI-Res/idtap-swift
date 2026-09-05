@@ -90,6 +90,53 @@ final class AppModel {
         }
     }
 
+    // MARK: Library management (owner/editor rules mirror the server; see IDTAPAPI HANDOFF)
+
+    var editableCollections: [CollectionSummary] = []
+    private var realClient: IDTAPClient? { (client as? DemoAwareClient)?.inner as? IDTAPClient }
+
+    func isOwner(_ s: TranscriptionSummary) -> Bool { user != nil && s.userID == user?.uid }
+
+    func loadEditableCollections() async {
+        guard let real = realClient else { return }
+        editableCollections = (try? await real.editableCollections()) ?? []
+    }
+
+    func clone(_ s: TranscriptionSummary, title: String) async {
+        guard let real = realClient else { return }
+        do {
+            let newID = try await real.cloneTranscription(id: s.id, title: title)
+            await refreshLibrary()
+            if let made = library.first(where: { $0.id == newID }) { await open(made) }
+        } catch { lastError = "Clone failed: \(error)" }
+    }
+
+    func rename(_ s: TranscriptionSummary, title: String) async {
+        guard let real = realClient else { return }
+        do { _ = try await real.updateTranscriptionTitle(id: s.id, title: title); await refreshLibrary() }
+        catch { lastError = "Rename failed: \(error)" }
+    }
+
+    func setPublicView(_ s: TranscriptionSummary, _ publicView: Bool) async {
+        guard let real = realClient else { return }
+        do {
+            _ = try await real.updateTranscriptionVisibility(id: s.id, permissions: publicView ? .publiclyViewable : .private)
+            await refreshLibrary()
+        } catch { lastError = "Visibility change failed: \(error)" }
+    }
+
+    func delete(_ s: TranscriptionSummary) async {
+        guard let real = realClient else { return }
+        do { _ = try await real.deleteTranscription(id: s.id); await refreshLibrary() }
+        catch { lastError = "Delete failed: \(error)" }
+    }
+
+    func add(_ s: TranscriptionSummary, toCollection c: CollectionSummary) async {
+        guard let real = realClient else { return }
+        do { _ = try await real.addTranscription(s.id, toCollection: c.id) }
+        catch { lastError = "Add to collection failed: \(error)" }
+    }
+
     func closeDocument() {
         document?.close()
         document = nil

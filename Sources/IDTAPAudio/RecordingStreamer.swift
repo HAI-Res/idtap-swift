@@ -15,6 +15,7 @@
 import AVFoundation
 import Foundation
 import IDTAPDSP
+import os
 
 final class RecordingStreamer {
     /// Frames per push. The ring's chunk is 1024; pushing that much at a time keeps the ring's
@@ -25,7 +26,7 @@ final class RecordingStreamer {
     private let engineRate: Double
     private let file: AVAudioFile
     private let outputFormat: AVAudioFormat
-    private let converter: AVAudioConverter
+    private var converter: AVAudioConverter
     private let inputBuffer: AVAudioPCMBuffer
     private let outputBuffer: AVAudioPCMBuffer
     /// File frames per engine frame; 1 for the 48 kHz files the server serves.
@@ -97,13 +98,17 @@ final class RecordingStreamer {
             if wanted >= 0 { seek(to: wanted) }
 
             var pushedAnything = false
-            while !stopped.isSet,
-                  idtap_engine_recording_writable(handle) >= Int32(Self.chunkFrames),
-                  !atEnd {
+            while !stopped.isSet, !atEnd, pushPosition < lengthFrames,
+                  idtap_engine_recording_writable(handle) >= Int32(Self.chunkFrames) {
                 if !pushNextChunk() { break }
                 pushedAnything = true
-                // A fresh seek outranks reading ahead.
-                if idtap_engine_recording_wanted_position(handle) >= 0 { break }
+                // The position is consumed by reading it, so it has to be acted on here and not
+                // left for the next turn of the outer loop, or a seek would be dropped.
+                let next = idtap_engine_recording_wanted_position(handle)
+                if next >= 0 {
+                    seek(to: next)
+                    break
+                }
             }
             if !pushedAnything { Thread.sleep(forTimeInterval: 0.004) }
         }
@@ -112,9 +117,16 @@ final class RecordingStreamer {
     private func seek(to engineFrame: Int64) {
         let fileFrame = Int64((Double(engineFrame + offsetFrames) * rateRatio).rounded())
         file.framePosition = max(0, min(fileFrame, file.length))
-        converter.reset()
+        // Rebuilt rather than reset: once AVAudioConverter has been handed .endOfStream it can
+        // keep reporting it, and then every seek after the first time the file runs out produces
+        // silence. Building one costs microseconds on a thread that is about to do file I/O.
+        if let fresh = AVAudioConverter(from: file.processingFormat, to: outputFormat) {
+            converter = fresh
+        } else {
+            converter.reset()
+        }
         pushPosition = engineFrame
-        atEnd = file.framePosition >= file.length
+        atEnd = file.framePosition >= file.length || engineFrame >= lengthFrames
     }
 
     /// Returns false when there is nothing more to read.
@@ -144,9 +156,22 @@ final class RecordingStreamer {
         }
         let frames = Int32(outputBuffer.frameLength)
         if frames > 0, let data = outputBuffer.floatChannelData?[0] {
-            let accepted = idtap_engine_recording_push(handle, data, frames, pushPosition)
-            pushPosition += Int64(accepted)
-            if accepted < frames { return false }   // the ring filled; try again next round
+            // The converter has already consumed the input for these frames, so they cannot be
+            // handed back: push until the ring takes all of them. The caller only gets here with
+            // a whole chunk free, so the retry is a safety net rather than the usual path.
+            var offset: Int32 = 0
+            var attempts = 0
+            while offset < frames, !stopped.isSet, attempts < 500 {
+                let accepted = idtap_engine_recording_push(handle, data + Int(offset) * 2,
+                                                           frames - offset, pushPosition)
+                if accepted <= 0 {
+                    attempts += 1
+                    Thread.sleep(forTimeInterval: 0.002)
+                    continue
+                }
+                offset += accepted
+                pushPosition += Int64(accepted)
+            }
         }
         if status == .endOfStream || frames == 0 {
             atEnd = true
@@ -156,19 +181,20 @@ final class RecordingStreamer {
     }
 }
 
-/// A one-shot flag. `Thread` gives no cancellation, and pulling in swift-atomics for one bit is
-/// not worth it; an os_unfair_lock-free flag over a class-held Bool with acquire/release is.
+/// A one-shot stop flag for the streaming thread. `Thread` offers no cancellation of its own.
+/// Only the control thread and the streaming thread touch it — never the audio thread — so a
+/// lock is the right tool and there is no reason to pull in swift-atomics for one bit.
 final class ManagedAtomicFlag {
-    private let storage = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
-    init() { storage.initialize(to: 0) }
-    deinit { storage.deinitialize(count: 1); storage.deallocate() }
-    func set() { OSAtomicishStore(storage, 1) }
-    var isSet: Bool { OSAtomicishLoad(storage) != 0 }
-}
-
-@inline(__always) private func OSAtomicishStore(_ p: UnsafeMutablePointer<Int32>, _ v: Int32) {
-    p.withMemoryRebound(to: Int32.self, capacity: 1) { $0.pointee = v }
-}
-@inline(__always) private func OSAtomicishLoad(_ p: UnsafeMutablePointer<Int32>) -> Int32 {
-    p.withMemoryRebound(to: Int32.self, capacity: 1) { $0.pointee }
+    private var lock = os_unfair_lock_s()
+    private var value = false
+    func set() {
+        os_unfair_lock_lock(&lock)
+        value = true
+        os_unfair_lock_unlock(&lock)
+    }
+    var isSet: Bool {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return value
+    }
 }

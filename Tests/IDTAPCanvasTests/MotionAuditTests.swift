@@ -111,6 +111,27 @@ final class MotionAuditTests: XCTestCase {
         assertNoAnimations(view, allowingOpacity: true)
     }
 
+    /// A region drag and a tooltip are pure CoreGraphics; neither may introduce a layer that
+    /// animates, and the tooltip must not move with the pointer.
+    func testRegionDragAndTooltipAnimateNothing() {
+        let view = makeView()
+        view.regionMode = true
+        view.onRegionChange = { _ in }
+        view.beginRegionDrag(at: CGPoint(x: 100, y: 100))
+        for x in stride(from: 110.0, through: 500.0, by: 10) {
+            view.updateRegionDrag(to: CGPoint(x: x, y: 100))
+        }
+        view.endRegionDrag(at: CGPoint(x: 500, y: 100))
+        assertNoAnimations(view)
+        for text in ["S", "Ma (komal)\ntrack 2", nil] {
+            view.tooltipText = text
+        }
+        assertNoAnimations(view)
+        view.region = (10, 20)
+        view.tooltipText = "still nothing moves"
+        assertNoAnimations(view)
+    }
+
     func testViewIsNotInsideAScrollView() {
         // Structural: the view must never be given a scroll-view ancestor by anything in this
         // package. (The integrator is told the same in the brief; this is the reminder.)

@@ -80,11 +80,13 @@ final class SnapshotTests: XCTestCase {
             case 0:
                 out.append(DisplayMarker(kind: .sargamLabel, time: mid.t, logFreq: mid.lf,
                                          text: sargam[i % sargam.count], layer: traj.track,
-                                         position: i % 6))
-                out.append(DisplayMarker(kind: .pluck, time: first.t, logFreq: first.lf, layer: traj.track))
+                                         position: i % 6, trajectoryID: traj.id))
+                out.append(DisplayMarker(kind: .pluck, time: first.t, logFreq: first.lf,
+                                         layer: traj.track, trajectoryID: traj.id))
             case 1:
                 out.append(DisplayMarker(kind: .vowel, time: mid.t, logFreq: mid.lf,
-                                         text: phonemes[i % phonemes.count], layer: traj.track))
+                                         text: phonemes[i % phonemes.count], layer: traj.track,
+                                         trajectoryID: traj.id))
             case 2:
                 out.append(DisplayMarker(kind: .bol, time: mid.t, logFreq: mid.lf,
                                          text: bols[i % bols.count], layer: traj.track))
@@ -140,12 +142,21 @@ final class SnapshotTests: XCTestCase {
                       melograph: makeSyntheticMelograph(duration: duration, chunks: 60),
                       selection: [piece.trajectories[70].id, piece.trajectories[71].id])
 
-        // 3. block playhead
+        // 3. loop region, block playhead and a hover tooltip
+        renderer.drawRegion(in: ctx, rect: plot, viewport: viewport, region: 44...58)
         renderer.drawBlockPlayhead(in: ctx, rect: plot, viewport: viewport, time: 52.4)
+        let tooltip = "G (shuddh) · track 1\n0:47.2 · 293 Hz"
+        let size = renderer.tooltipSize(tooltip)
+        renderer.drawTooltip(tooltip, in: ctx,
+                             rect: CGRect(x: plot.maxX - 8 - size.width,
+                                          y: plot.maxY - 8 - size.height,   // the view's .topTrailing
+                                          width: size.width, height: size.height))
 
         // 4. axes, drawn in the same pass from the same viewport
         let timeAxis = TimeAxisView(frame: CGRect(x: 0, y: 0, width: plot.width, height: axisHeight))
         timeAxis.style = style
+        timeAxis.region = (44, 58)
+        timeAxis.timeOffset = 512          // an excerpt starting 8:32 into the recording
         timeAxis.viewport = viewport
         timeAxis.drawAxis(in: ctx, flipped: false,
                           rect: CGRect(x: axisWidth, y: 0, width: plot.width, height: axisHeight))

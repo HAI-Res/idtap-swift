@@ -1,35 +1,363 @@
 # HANDOFF — IDTAPDSP + IDTAPAudio
 
-Written by the integrator (2026-09-05 04:20) from the merged code and its tests; the audio
-worker's own notes were never written because its session hit the account limit.
+Owner: the `swift-audio` worker, branch `pkg/audio`. Updated 2026-09-05 after the merge of
+`origin/main` at `a2decfa`. `swift test --filter IDTAPAudioTests` is green: 42 tests.
 
-## What is real
+Read this next to `docs/briefs/audio.md`, which says what was asked for, and `PLAN.md`, which
+says why the engine is shaped this way.
 
-- `idtap_dsp.h` C ABI, implemented in `src/engine.cpp`: one render callback, 32-musical-frame
-  sub-blocks anchored to musical time (render is bit-identical regardless of buffer size),
-  SPSC command queue control→audio, retired-program queue audio→control, relaxed atomics for
-  gains/speed/transposition. Zero allocations in `render` (RealtimeSafetyTests).
-- Voices under `src/voices/`: Karplus-Strong with fractional delay (`ks`), 4-string chikari,
-  bowed sarangi waveguide, Klatt vocal with the web's vowel formant table (`vowels.cpp`),
-  woodblock metronome, sine tuning drones; pink-noise exciter (`exciter.h`); audition voices.
-- Recording: `RecordingRing` (64 × 1024-frame chunks, positions carried per chunk) fed by
-  `RecordingStreamer.swift` (AVAudioFile → AVAudioConverter to 48 kHz interleaved stereo on an
-  I/O thread, honouring `wanted_position` after seeks; excerpt offset/length supported).
-  AVAudioFile opens Ogg Opus natively on macOS 26.
-- Time-stretch/pitch-shift: Signalsmith Stretch vendored in `src/stretch` (MIT; licenses in
-  `../licenses`), `presetCheaper` with split computation, primed with `outputSeek` on every
-  seek/loop wrap; bypassed at unity speed and zero transposition. StretchTests pin behaviour.
-- `AudioEngine.swift`: facade + AVAudioEngine/AVAudioSourceNode device output, `loadRecording`,
-  `renderOffline`, `renderRaw` for tests.
+---
 
-## Not done / worth doing
+## The shape of it
 
-- CPU per voice was never measured; the render is comfortably real-time on M-series in debug
-  builds but no numbers exist.
-- Klatt: only f1–f3/b1–b3 and flutter are driven; the 300 ms formant ramp at note start is
-  implemented per Synths.vue but unverified by ear.
-- Dampen handling (cutoff dip) exists for KS; hammer-on/off and slide use burst amplitudes
-  only, as the web does.
-- `idtap_engine_recording_clear` while stretched leaves `stretchActive` stale until the next
-  seek; harmless because `recordingLength == 0` short-circuits.
-- No synth-conformance harness against the web's OfflineAudioContext yet (PLAN.md idea).
+One render callback, one musical-time position, no node graph and no parameter timeline.
+`idtap_engine_render` is handed a block by AVAudioEngine's source node and produces everything
+the app hears: the synthesised parts of the score, the metronome, the tuning drones, auditions
+and the streamed recording, all advanced against the same clock. A voice is asked for a
+frequency and a gain once per sub-block and interpolates between.
+
+**Sub-blocks are anchored to musical time, not to the output block.** A sub-block ends at the
+next multiple of 32 *musical* frames, so a render is bit-identical however the caller carves it
+up. Two things follow that are worth more than they cost: the offline renderer in the tests
+produces exactly what the device produces (`testRenderIsIndependentOfBlockSize` pins this at
+1e-6 across buffer sizes of 512 and 337), and — with the loop points snapped to whole musical
+frames — every pass of a loop reproduces the one before it exactly.
+
+**Noise is a function of musical time, not of state.** Every stochastic source — the pluck
+burst, the sarangi's bow, the Klatt breathiness and aspiration — is drawn from a counter-based
+hash keyed on the absolute musical sample index (`dsp_util.h`, `hashNoise`). Nothing is a
+stateful generator whose sequence depends on how many samples have been asked for. That is
+what makes the block-size independence above hold for noisy voices too, and what makes a loop
+pass reproducible.
+
+**Threading.** `render` runs on the audio thread and allocates nothing, locks nothing and frees
+nothing. Everything else runs on one control thread. Things that must land in order at a block
+boundary (score swaps, seeks, auditions) go through an SPSC command queue; things that are just
+values (gains, speed, transposition) are relaxed atomics. A replaced `Program` — the score plus
+the voices sized for it, built together on the control thread — is handed *back* through a
+second SPSC queue and deleted there on the next control call.
+
+---
+
+## Layout
+
+```
+Sources/IDTAPDSP/
+  include/idtap_dsp.h     the C ABI (owned here; additions are fine, renames need a message)
+  src/engine.cpp          transport, score cursors, mixing, recording, the render loop
+  src/score.{h,cpp}       the engine's owned copy of a Score
+  src/dsp_util.h          hash noise, one-pole, biquads, Klatt resonator, fractional delay
+  src/exciter.h           the pink-noise excitation burst
+  src/ring.h              the SPSC recording ring (chunked, positions carried per chunk)
+  src/commands.h          the SPSC command queue
+  src/vowels.{h,cpp}      the Klatt formant table
+  src/debug_alloc.cpp     the malloc counter the real-time-safety test uses
+  src/voices/             ks, chikari, sarangi, klatt, woodblock, sine
+  src/stretch/            Signalsmith Stretch + signalsmith-linear, vendored
+  licenses/               MIT licences for both vendored libraries
+Sources/IDTAPAudio/
+  AudioEngine.swift       the facade: device output, transport, mix, offline render
+  RecordingStreamer.swift AVAudioFile decode on an I/O thread into the ring
+  ScoreMarshal.swift      Score (Swift) → idtap_score (C)
+```
+
+---
+
+## What the voices are, and where they differ from the web
+
+The web app's worklets are the reference sound. The port keeps their topology and fixes the
+defects the brief called out. Every divergence below is deliberate and tested.
+
+### Sitar — `voices/ks.{h,cpp}`
+
+Karplus-Strong exactly as `karplusStrong2.worklet.js` has it — `x = excitation +
+onePole(delayOut, cutoff)`, output ×8, then a 5 Hz DC blocker and a low-pass tracking the piece
+fundamental × 8 — with two corrections:
+
+- **the delay line is read with cubic Lagrange interpolation**, so its length is continuous
+  rather than truncated to whole samples;
+- **the loop filter's own phase delay is subtracted from that length.** The one-pole contributes
+  about a sample of delay at `Cutoff = 0.5`, which the web ignores.
+
+Together those are worth up to ~30 cents near 900 Hz. Measured, on the offline render path:
+
+| nominal | measured | error |
+|---|---|---|
+| 110 Hz | 110.011 Hz | +0.17 cents |
+| 220 Hz | 220.019 Hz | +0.15 cents |
+| 440 Hz | 440.019 Hz | +0.07 cents |
+| 880 Hz | 880.002 Hz | +0.004 cents |
+
+A glide from 220 to 440 measures 311.5 Hz at its midpoint against a geometric 311.13 (0.13 %).
+
+The piece fundamental for the tracking low-pass comes from `Score.tuningTones[0]`; with no
+tuning tones it defaults to 220 Hz, so the corner sits at 1760 Hz.
+
+### Chikari — `voices/chikari.{h,cpp}`
+
+Four Karplus-Strong loops sharing one excitation, `Cutoff` 0.7, output ×4 ÷ 4, then the mixer's
+DC blocker. The web staggers a strum twice over — `sendChikariStrum` delays each burst by
+`strumDelay` in string-index order, and the worklet's `initDelay` lines stagger the shared
+excitation by ~2 ms in frequency order. **The port does it once**, in frequency order, using the
+Score's `strumDelay`, which is what `docs/briefs/audio.md` asks for and removes a bank of delay
+lines.
+
+### Sarangi — `voices/sarangi.{h,cpp}`
+
+The bowed waveguide from `sarangi.worklet.js`, unchanged in structure: bandpassed white noise
+bow at 800 Hz Q 1, two half-period delay lines, feedback 0.98, a 0.4 one-pole in the loop, five
+parallel body resonators at 185/275/405/460/530 Hz summed ×0.2, a 10 kHz notch. Same two
+tuning corrections as the sitar. `BowGain` is the silence-edge envelope (0 → 0.5 over 10 ms out
+of silence, back over the last 10 ms into silence); `Gain` is the Score's automation.
+
+### Voice — `voices/klatt.{h,cpp}`
+
+A cascade Klatt synthesiser. The web runs a minified build of `chdh/klatt-syn`, which is
+pitch-synchronous: it rounds the period to `round(sr / f0)` samples and rebuilds every
+per-period parameter there, quantising the rendered pitch to a staircase — about 6 cents at
+150 Hz and 24 cents at 600 Hz. For a transcription player whose whole job is to reproduce a
+pitch contour that is not acceptable, so **the glottal source runs on accumulated phase**, using
+the closed form of KLGLOTT88 derived in the Python port at
+`~/Documents/2026/idtap_project/autotranscribe-synth-loss/src/atsl/synth/source.py`:
+
+```
+g(x) = (5/3)x − (5/2)x² − (5/2)x/L      on x = frac/ρ ∈ [0, 1), zero on the closed phase
+```
+
+Downstream it follows klatt-syn's coefficients exactly: flutter from three incommensurate
+sinusoids at level 0.15, breathiness at −25 dB inside the open phase, low-passed aspiration at
+−25 dB attenuated by 0.5 over the second half of each period, six cascade resonators, the
+`Resonator.set(0, sr/2)` output low-pass. F1–F3 and B1–B3 come from the vowel table with the
+300 ms onglide; F4–F6 stay at the worklet's own defaults (3168/4135/5020 Hz, bandwidths
+102/816/596), because the app never varies them.
+
+The vowel table is verified against `Synths.vue:104-120` through `vpIdxs`, all eleven vowels,
+F1 F2 and F3:
+
+```
+a   627/1214/2554  (table 620/1220/2550)     ū   322/ 881/2190  (320/ 900/2200)
+ā   642/1012/2606  (630/1040/2600)           ē   325/2026/2595  (330/2020/2600)
+i   414/1807/2571  (400/1800/2570)           ai  513/1681/2491  (530/1680/2500)
+ī   307/2084/3132  (290/2070/2960)           ō   466/ 885/2299  (450/ 900/2300)
+u   491/1165/2385  (500/1180/2390)           au  716/1210/2608  (700/1220/2600)
+                                             _   627/1214/2554  (620/1220/2550)
+```
+
+Worst error 5.9 % (ī F1, the lowest formant in the table); everything else inside 4 %.
+`VowelTests` also pins the onglide — ē moves F2 from 1720 to 2020 over the first 300 ms of a
+note, while i and ai, the two rows the web deliberately holds, do not move.
+
+**One thing is not ported: klatt-syn's AGC.** It normalises the whole synthesised signal to
+0.18 RMS offline, which a real-time engine cannot do. `KlattVoice::kTrim` is a fixed constant
+in its place, calibrated so a sustained vowel lands near that level. The consequence is that
+vowels differ from one another in loudness by a few dB where the web would have flattened them.
+If that turns out to matter by ear, the fix is a slow RMS tracker with a long time constant, not
+a per-note normalisation — the latter would pump on every onset.
+
+### Metronome and drones — `voices/woodblock.h`, `voices/sine.h`
+
+`woodblock.ts` as written: sines at f and 2.7 f through one envelope (1 ms linear attack, then
+an exponential decay to 0.0001 by 120 ms), with a 15 ms burst of noise frequency-modulating the
+upper sine. Vibhag 600 Hz at 0.6, matra 900 Hz at 0.4. Clicks land within 2 ms of their pulse
+times. Drones are one sine per sargam degree with a 10 ms gain ramp so toggling one does not
+click, and the web's 0.25 master on the tuning bus.
+
+### Articulations
+
+`playSitarArticulations` (Synths.vue:710-752) sends the same excitation burst for pluck,
+hammer-off, hammer-on and slide, differing only in amplitude (0.5 / 0.5 / 0.3 / 0.1), which Core
+has already resolved into the Score. That matched. Two things did not:
+
+- **A consonant used to pluck the string.** `IDTAP_ART_CONSONANT` fell through to the default
+  branch. The web sends nothing for it — it is a vocal boundary — and now neither do we.
+- **Dampen restores the base cutoff, not the live one.** The web reads `to.cutoff.value` at the
+  moment the dampen fires and ramps back to that, so a dampen landing inside another one reads
+  zero, restores zero, and the string is dead for the rest of the piece. Deliberate divergence,
+  tested by `testOverlappingDampensDoNotKillTheString`.
+
+The dampen envelope itself matches exactly: cutoff → 0 over 25 ms, held 25 ms, back over 5 ms.
+Measured decay of a damped string: down 10× by 60 ms, 200× by 200 ms. (It takes longer than the
+envelope because the delay line still has to drain what is circulating in it — with `Cutoff` at
+zero the one-pole becomes a sample-and-hold that keeps re-injecting its last value. The web has
+the same behaviour; the DC blocker on the output is what makes it inaudible.)
+
+### Instrument trims
+
+The web's mixer applies `outGain × 0.707` and a set of per-track "ext" gains that live in the
+UI and never reach the Score. `kSitarTrim`, `kChikariTrim`, `kSarangiTrim` and `kVocalTrim` in
+`engine.cpp` stand in for that chain. They were set by measurement, not by ear: at the original
+values the sitar's RMS was seven times below the sarangi's. If the mix wants adjusting, those
+four constants are the place.
+
+---
+
+## Transport, loops and seeking
+
+`musicalFrames` is the position in musical samples and may be fractional when the speed is not
+1. Loop points are snapped to whole musical frames on `set_loop`, so a loop is an exact number
+of samples long.
+
+**A loop wrap resets the voices, exactly as a seek does.** That is also what the web does — it
+reschedules every synth when a loop restarts — and it is what makes pass N reproduce pass N−1
+sample for sample. `testLoopPassesAreIdentical` measures a maximum difference of 0 against a
+1e-4 budget.
+
+Seeking binary-searches the segment cursors, resets every voice, publishes the recording
+position the streaming thread should re-seek to, and frees the ring (see below).
+
+Speed is clamped to 0.25 … 2.0. Transposition is cents, applied to the synths as a frequency
+multiplier and to the recording through the stretcher's pitch shift.
+
+---
+
+## The recording path
+
+Swift decodes; the engine never touches the filesystem.
+
+`RecordingStreamer` opens the file with `AVAudioFile`, converts to interleaved stereo float at
+the engine's sample rate with `AVAudioConverter`, and pushes 1024-frame chunks into
+`RecordingRing` from a dedicated thread. **Each chunk carries the musical frame position of its
+first frame**, which is what lets the two sides resynchronise after a seek without either taking
+a lock: the reader drops chunks that are behind the position it wants, and — the case that took
+a fix — chunks that are *ahead* of it, which only a backwards seek can produce.
+
+`offsetSeconds` / `lengthSeconds` map the piece's excerpt onto the file: musical time 0 is
+`offsetSeconds` in, and both the decoder and `recordingLength` stop after `lengthSeconds`.
+
+Two bugs worth knowing about, both now fixed and both found by the same test:
+
+- **`AVAudioConverter` latches end-of-stream.** Once the streaming thread reached the end of the
+  file, `reset()` did not reliably clear that, and every seek afterwards produced silence — the
+  recording was dead for the rest of the session. The converter is rebuilt on each seek instead.
+- **A seek used to leave the ring full of what had been buffered for the old position**, so the
+  streaming thread had nowhere to put the new data and playback resumed with a gap.
+  `RecordingRing::dropStale` frees it at the moment of the seek. It is called **only** from the
+  seek and loop-wrap paths, never per render: the stretcher legitimately reads ahead of the
+  transport, so a call from the render path throws away exactly the frames it is about to need.
+
+### Opus
+
+**`AVAudioFile` opens Ogg Opus natively. libopus does not need vendoring.** Verified against two
+real transcriptions: a 16 MB, 30-minute mono file (88,031,303 frames at 48 kHz) and a stereo
+excerpt, both decoding to Float32 at 48 kHz through the normal `processingFormat` path. mp3 and
+wav open the same way. This was reported to the integrator early because it affects what the API
+worker chooses to download.
+
+Caveat: verified on macOS only. The codec comes from AudioToolbox, which is the same framework
+on iOS, so it is very likely fine there, but nobody has run it on a device yet.
+
+### Time-stretch
+
+Signalsmith Stretch (MIT) is vendored in `src/stretch` together with the `signalsmith-linear`
+headers it needs; licences are in `Sources/IDTAPDSP/licenses/`. It is configured with
+`presetCheaper` and split computation, primed with `outputSeek` on every seek and loop wrap, and
+**bypassed entirely when the speed is 1 and the transposition is 0** — which is the common case
+and, given what it costs, worth the branch. `StretchTests` pin that half speed and double speed
+keep the recording's pitch while varispeed would not.
+
+---
+
+## Measured cost
+
+Best of five batches of 400 256-frame blocks (5333 µs of audio each), on an M-series machine.
+Release in the left column; the debug build the test suite actually runs in on the right.
+`swift test --filter PerformanceTests` reprints these; there is no assertion, because a
+threshold would either never fire or fire for nothing.
+
+| | release | debug |
+|---|---|---|
+| empty engine (transport only) | 0.25 µs | 1.30 µs |
+| sitar, 1 string | 5.24 | 10.86 |
+| sitar, 2 strings + chikari | 7.93 | 49.86 |
+| sarangi, 1 string | 3.15 | 21.66 |
+| vocal (Klatt), 1 string | 4.67 | 22.05 |
+| metronome, 4 pulses a second | 2.01 | 4.41 |
+| 7 tuning drones | 5.60 | 12.13 |
+| recording, unity speed (bypassed) | 0.58 | 4.12 |
+| recording, 0.75 speed (stretched) | 19.86 | 399.84 |
+| 4-track score + metronome + drones | 33.46 | 167.14 |
+| the same, with the recording at 0.75 | 52.23 | 564.89 |
+
+A full piece — four tracks of two strings, two chikaris, the metronome, seven drones and a
+time-stretched recording — is **1 % of one core in release**, about 100× real time. The
+stretcher is the single largest item by a wide margin.
+
+### Allocations
+
+Zero, over 937 render calls (10 s) of a score with two sitar strings plucking and dampening, a
+chikari strumming, a bowed string, a voice with gain automation, the metronome, two drones and
+an audition all sounding at once.
+
+The counter is libmalloc's own `malloc_logger` hook, filtered to the rendering thread, exposed
+as `idtap_debug_alloc_watch_begin` / `_end`. The render loop had to move into C
+(`idtap_debug_render_blocks`) because a Swift `for` loop in a debug build allocates twice per
+iteration by itself, which is what the first version of that test was actually measuring. A
+companion test allocates on purpose and asserts the hook sees it, so a zero cannot be a silent
+no-op.
+
+---
+
+## ABI additions
+
+Three debug-only functions, no changes to any existing signature:
+
+```c
+void    idtap_debug_alloc_watch_begin(void);
+int64_t idtap_debug_alloc_watch_end(void);
+int64_t idtap_debug_render_blocks(idtap_engine*, float* l, float* r, int32_t frames, int32_t blocks);
+```
+
+On the Swift side: `AudioEngine.rawHandle`, `renderRaw`, `render(left:right:frames:)`,
+`renderOffline(duration:blockFrames:restart:)`, `unloadRecording`, `recordingLengthFrames`,
+`recordingSourceFormat`, and `AudioEngine.vowelIndex(for:)` — which is how Core should fill
+`ScoreSegment.vowel`, since the table lives in IDTAPDSP.
+
+---
+
+## Tests — 42 in `Tests/IDTAPAudioTests`
+
+| file | what it holds |
+|---|---|
+| `SitarTests` (5) | tuning at 220 and 880, glide midpoint, pluck onset within 1 ms, silence before the pluck |
+| `VoiceTests` (8) | sarangi and all eleven vowels finite / non-silent / unclipped, sarangi glide, chikari strum, metronome timing, drone pitch, vowel lookup |
+| `VowelTests` (3) | every vowel's F1 F2 F3 against the table, the 300 ms onglide, the two held rows |
+| `ArticulationTests` (5) | burst amplitudes, dampen mute and release, overlapping dampens, consonant, dampen decay profile |
+| `TransportTests` (7) | loop containment, loop determinism, block-size independence, half speed, seek, transposition, pause |
+| `RecordingTests` (3) | playback and seeking around a banded fixture, gain and muting, the excerpt window |
+| `StretchTests` (5) | unity bypass, half and double speed keep pitch, transposition, musical time under stretch |
+| `RealtimeSafetyTests` (3) | zero allocations in render, the hook's own self-check, score swaps while playing |
+| `PerformanceTests` (1) | the table above; prints, never asserts |
+| `SmokeTests` (2) | from M0 |
+
+`TestSupport.swift` carries the analysis: a radix-2 FFT with parabolic peak interpolation, a
+normalised-autocorrelation pitch estimator for glides (a spectral peak smears when the pitch
+moves across the window), a formant reader, onset detection and score builders.
+
+Reading formants off a synthesised voice was the awkward part and the approach is worth knowing
+before anyone changes it: the spectrum peaks at harmonics of f0, so a bare peak-pick is
+quantised to the fundamental — 18 % of F1 at 110 Hz. Cepstral liftering left ringing artefacts.
+What works is fixing it on the *synthesis* side: render each vowel over a 90 → 200 Hz glide,
+wide enough that every harmonic band from the second upwards overlaps its neighbour, so the comb
+fills in while the fixed formant envelope stays put.
+
+---
+
+## Not done
+
+- **No conformance harness against the web.** Everything here is checked against the reference
+  *source* and against measurements, not against the web app's own output. Rendering the same
+  Score through an `OfflineAudioContext` and diffing would catch a class of mistake that none of
+  these tests can. It is the single most valuable thing left.
+- **Klatt AGC**, as above — a fixed trim in place of klatt-syn's offline normalisation.
+- **iOS is untested.** The code paths are there (`AVAudioSession .playback`, the same
+  AudioToolbox codecs) but nothing has run on a device or a simulator.
+- **`idtap_engine_recording_clear` while stretched** leaves `stretchActive` set until the next
+  seek. Harmless — `recordingLength == 0` short-circuits the recording path before it is read —
+  but it is a stale flag and would confuse the next person to touch that function.
+- **The jor string has no separate voice.** `strings[1]` on a sitar track runs the same
+  `KSVoice` as `strings[0]`, where the web bypasses the DC blocker and tracking low-pass for the
+  jor. Nobody has said whether that difference is audible.
+- **Consonants do nothing at all.** `IDTAP_ART_CONSONANT` is now correctly ignored on strings,
+  but the brief's idea of a short aspiration burst on the voice is not implemented.
+- **`renderOffline` mixes to mono.** Fine for tests; a stereo offline bounce would need a new
+  entry point.

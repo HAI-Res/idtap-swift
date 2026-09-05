@@ -86,7 +86,13 @@ public:
                 readIdx_.store(r + 1, std::memory_order_release);
                 continue;
             }
-            if (chunkPos > want) break;                     // the data we want has not arrived
+            if (chunkPos > want) {
+                // Only a seek can leave the ring holding data from ahead of where we now are —
+                // in normal running the writer trails the reader — so this chunk belongs to the
+                // position we jumped away from. Drop it and wait for the writer to re-seek.
+                readIdx_.store(r + 1, std::memory_order_release);
+                continue;
+            }
             const int32_t offset = static_cast<int32_t>(want - chunkPos);
             int32_t n = chunkLen - offset;
             if (n > frames - filled) n = frames - filled;
@@ -101,6 +107,29 @@ public:
             else break;                                     // partially consumed; keep the chunk
         }
         return filled;
+    }
+
+    /// Drops every chunk at the front that cannot serve `position`.
+    ///
+    /// Reader thread. `read` already does this as it goes, but only while playback is running;
+    /// after a seek with the transport stopped the ring stays full of what was buffered for the
+    /// old position, the writer has nowhere to put the new data, and playback then starts with a
+    /// gap while the reader drains the stale chunks one block at a time. Calling this once per
+    /// render callback frees the space immediately, whether or not anything is playing.
+    void dropStale(int64_t position) {
+        while (true) {
+            const int64_t r = readIdx_.load(std::memory_order_relaxed);
+            const int64_t w = writeIdx_.load(std::memory_order_acquire);
+            if (r >= w) return;
+            const size_t slot = static_cast<size_t>(r % kChunks);
+            const int64_t chunkPos = pos_[slot];
+            const int32_t chunkLen = count_[slot];
+            if (chunkPos + chunkLen <= position || chunkPos > position) {
+                readIdx_.store(r + 1, std::memory_order_release);
+                continue;
+            }
+            return;
+        }
     }
 
     /// Musical frame position of the first frame still held, or -1 when empty. Reader thread.

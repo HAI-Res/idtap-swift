@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 08:20 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 09:20 — main at 413 tests (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -48,10 +48,29 @@ Updated: 2026-09-05 08:20 (integrator session `idtap-platform-56`)
 - Draw mode: clicks place points (shown as handles, draggable, click to drop), Return commits
   them as the chosen shape via Core's insertTrajectory; ⌘C/⌘V copy the selection and paste
   at the playhead on the editing track. Shift-drag rubber band selects; vibrato popover.
-- Not done: meter editing UI (core is porting the model side now), multi-track drawing on
-  the second string, live audition while dragging.
+- Loop region: drag on the time axis, or on the timeline in the "Loop region" mode, sets the
+  loop points (drawn as a translucent band); hover fills a fixed-corner tooltip (time, Hz,
+  cents from Sa, trajectory name/duration/phonemes/sargam); Display panel can label the axis
+  in recording time for excerpts.
+- Not done: drawing on the second string, live audition while dragging, region edge handles
+  (canvas is adding them).
+
+## M3 (library management) — started
+
+- Library rows have a context menu: Open, Clone…, Rename… (editors), Make Publicly Viewable /
+  Make Private and Delete… (owners only, as the server enforces), Add to Collection ▸
+  (editable collections). Meter panel (Meters…) adds a tala at the playhead and edits
+  tempo/start/cycles; meter pulses have a context menu.
+- None of the write routes has been exercised against the real server yet (mock-tested only).
 
 ## Numbers worth knowing
+
+- Audio (release, 256-frame blocks, µs per block): sitar string 5.2, sitar + jor + chikari
+  7.9, sarangi 3.2, Klatt 4.7, metronome 2.0, seven drones 5.6, recording at unity 0.6,
+  recording stretched 19.9, full 4-track score + metronome + drones 33 (52 with a stretched
+  recording) — about 1 % of one core. All eleven Klatt vowels land within 6 % of the table.
+  Two recording-seek bugs (converter EOF latch, stale ring after seek) fixed with end-to-end
+  tests.
 
 - Canvas (M4 Max, release, `IDTAP_BENCH=1 swift test -c release --filter DrawingBenchmark`,
   30-min synthetic piece, 3000 trajectories, 3938 markers, 1600×900): 5-minute window frame
