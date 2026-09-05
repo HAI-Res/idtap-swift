@@ -58,8 +58,11 @@ public struct DisplayMarker: Equatable, Sendable {
     public var logFreq: Double?      // nil = spans full height (phrase divisions, meter)
     public var text: String?
     public var layer: Int            // meter layer or track index
-    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0) {
-        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer
+    /// Label placement for sargam labels, as renderSargam chooses it: 0 below, 1 above,
+    /// 2 above-left, 3 below-left, 4 above-right, 5 below-right. nil = renderer's default.
+    public var position: Int?
+    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0, position: Int? = nil) {
+        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer; self.position = position
     }
 }
 

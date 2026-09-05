@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 03:10 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 03:55 (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -10,14 +10,16 @@ Updated: 2026-09-05 03:10 (integrator session `idtap-platform-56`)
   render; RecordingStreamer; device output + loadRecording added by the integrator),
   `pkg/canvas` (viewport, Metal spectrogram, CoreGraphics transcription layer, hit testing,
   TimelineView + representables + axes, motion audit green).
-- **Not merged yet**: `pkg/core` — Pitch, Raga, Trajectory, Phrase, Meter ported and
-  committed; `Piece.swift` uncommitted; ScoreBuilder and DisplayDescription not started.
-  The core worker was relaunched on the personal account at 02:58 with
-  `scratchpad/brief-core-continue.md`.
-- **Verified from a shell**: `IDTAP-macOS --demo --play --exit-after 6` opens the synthetic
-  piece, starts the device, and musical time advances 6.005 s in 6 s. `--render path.wav`
-  writes an offline render of the demo score (24 s, peak 0.91) to
-  `~/Documents/2026/idtap_project/idtap-swift-demo.wav`.
+- **Merged `pkg/core`** (107 tests): full model, Piece.fromJSON healing, all 72 contract
+  fixtures, ScoreBuilder, DisplayDescription with the web's marker semantics. The app's
+  `DefaultPieceProvider` runs the real pipeline; every contract piece fixture loads and plays
+  (`IDTAP_PIECE=<fixture.json> IDTAP_PLAY=1 IDTAP_EXIT_AFTER=2 IDTAP-macOS`).
+- **Verified from a shell** (controls are ENVIRONMENT variables because AppKit swallows some
+  argv combinations): `IDTAP_DEMO=1 IDTAP_PLAY=1 IDTAP_EXIT_AFTER=6 IDTAP-macOS` plays the
+  synthetic piece; `IDTAP_RECORDING=<wav> IDTAP_SPEED=0.5` streams a real file at half speed;
+  `IDTAP_RENDER=out.wav` writes an offline render of the demo score
+  (`~/Documents/2026/idtap_project/idtap-swift-demo.wav`). Run the binary directly with output
+  redirected to a file, not through a pipe.
 - **Time-stretch**: Signalsmith Stretch (MIT) vendored under `Sources/IDTAPDSP/src/stretch`
   (licenses in `Sources/IDTAPDSP/licenses`); engaged only when speed ≠ 1 or transposition ≠ 0,
   primed with `outputSeek` on every seek/loop wrap so output aligns to musical time. Five
