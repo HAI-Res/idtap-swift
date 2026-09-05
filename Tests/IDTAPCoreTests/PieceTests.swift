@@ -279,4 +279,28 @@ final class PieceTests: XCTestCase {
         XCTAssertNil(out["sectionStarts"])
         XCTAssertNil(out["phrases"])
     }
+
+    func testExcerptRangeTypedAccessor() {
+        var json = Piece(phrases: [], raga: Raga()).toJSON().objectValue!
+        json["excerptRange"] = .null
+        XCTAssertNil(Piece.fromJSON(.object(json)).excerptRange)
+        XCTAssertEqual(Piece.fromJSON(.object(json)).toJSON().objectValue?["excerptRange"], .null, "null round-trips as null")
+        json["excerptRange"] = .object(["start": .number(12.5), "end": .number(90)])
+        var piece = Piece.fromJSON(.object(json))
+        XCTAssertEqual(piece.excerptRange?.start, 12.5)
+        XCTAssertEqual(piece.excerptRange?.end, 90)
+        XCTAssertEqual(piece.toJSON()["excerptRange"]?["start"]?.doubleValue, 12.5)
+        piece.excerptRange = (start: 1, end: 2)
+        XCTAssertEqual(piece.toJSON()["excerptRange"], .object(["start": .number(1), "end": .number(2)]))
+        piece.excerptRange = nil
+        XCTAssertNil(piece.toJSON().objectValue?["excerptRange"], "cleared: absent, like the web's undefined")
+        // Malformed reads as nil but is preserved on the wire.
+        json["excerptRange"] = .object(["start": .number(1)])
+        let odd = Piece.fromJSON(.object(json))
+        XCTAssertNil(odd.excerptRange)
+        XCTAssertEqual(odd.toJSON()["excerptRange"], .object(["start": .number(1)]))
+        // Absent stays absent.
+        json.removeValue(forKey: "excerptRange")
+        XCTAssertNil(Piece.fromJSON(.object(json)).toJSON()["excerptRange"])
+    }
 }

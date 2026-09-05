@@ -80,7 +80,9 @@ public struct Piece: Equatable, Sendable {
     public var explicitPermissions: ExplicitPermissions
     public var soloist: String?
     public var soloInstrument: String?
-    public var excerptRange: JSONValue?
+    /// The raw `excerptRange` document field, kept verbatim for round-tripping. Read and write
+    /// it through `excerptRange`.
+    public var excerptRangeJSON: JSONValue?
     public var assemblageDescriptors: [JSONValue]
     public var extra: [String: JSONValue]
 
@@ -114,7 +116,7 @@ public struct Piece: Equatable, Sendable {
                 durArrayGrid: [[Double]]? = nil,
                 sectionStartsGrid: [[Int]]? = nil,
                 sectionCatGrid: [[JSONValue]]? = nil,
-                excerptRange: JSONValue? = nil,
+                excerptRangeJSON: JSONValue? = nil,
                 adHocSectionCatGrid: [[[String]]]? = nil,
                 assemblageDescriptors: [JSONValue]? = nil,
                 extra: [String: JSONValue] = [:]) {
@@ -135,7 +137,7 @@ public struct Piece: Equatable, Sendable {
         self.soloist = soloist
         self.soloInstrument = soloInstrument
         self.instrumentation = instrumentation
-        self.excerptRange = excerptRange
+        self.excerptRangeJSON = excerptRangeJSON
         self.assemblageDescriptors = assemblageDescriptors ?? []
         self.explicitPermissions = explicitPermissions ?? ExplicitPermissions()
         self.extra = extra
@@ -218,6 +220,27 @@ public struct Piece: Equatable, Sendable {
         }
 
         ensureStringSynchronization()
+    }
+
+    // MARK: - Excerpt
+
+    /// When set, the transcription covers only `[start, end]` seconds of the audio recording,
+    /// and every time in this piece (phrases, meters, the Score, the DisplayDescription) is
+    /// relative to `start`. The web app slices the decoded audio to this range before playing it,
+    /// offsets the melograph chunk starts by `-start`, shows `time + start` on the axis in
+    /// "real time" mode, and takes `end - start` as the timeline duration
+    /// (EditorComponent.vue:943, EditorAudioPlayer.vue:1936, MelographLayer.vue:109, XAxis.vue:113).
+    /// Written as `{"start": s, "end": e}`; `null` or a malformed object reads as nil (and is
+    /// re-emitted as it came); setting nil drops the key, as the web's `undefined` does.
+    public var excerptRange: (start: Double, end: Double)? {
+        get {
+            guard let obj = excerptRangeJSON, let start = obj.double("start"),
+                  let end = obj.double("end") else { return nil }
+            return (start, end)
+        }
+        set {
+            excerptRangeJSON = newValue.map { .object(["start": .number($0.start), "end": .number($0.end)]) }
+        }
     }
 
     // MARK: - Track-0 shorthands
@@ -517,7 +540,7 @@ public struct Piece: Equatable, Sendable {
             durArrayGrid: obj.array("durArrayGrid")?.map { ($0.arrayValue ?? []).compactMap(\.doubleValue) },
             sectionStartsGrid: nil,  // already applied to the phrases above
             sectionCatGrid: obj.array("sectionCatGrid")?.map { $0.arrayValue ?? [] },
-            excerptRange: obj["excerptRange"],
+            excerptRangeJSON: obj.objectValue?["excerptRange"],  // a wire null stays a null
             adHocSectionCatGrid: obj.array("adHocSectionCatGrid")?.map { track in
                 (track.arrayValue ?? []).map { ($0.arrayValue ?? []).compactMap(\.stringValue) }
             },
@@ -603,7 +626,7 @@ public struct Piece: Equatable, Sendable {
             ("phraseGrid", .array(phraseGrid.map { row in .array(row.map { $0.toJSON() }) })),
             ("durArrayGrid", .array(durArrayGrid.map { JSONValue.numbers($0) })),
             ("sectionCatGrid", .array(sectionCatGrid.map { JSONValue.array($0) })),
-            ("excerptRange", excerptRange),
+            ("excerptRange", excerptRangeJSON),
             ("adHocSectionCatGrid", .array(adHocSectionCatGrid.map { track in
                 .array(track.map { JSONValue.strings($0) })
             })),
