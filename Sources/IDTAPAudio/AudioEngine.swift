@@ -90,26 +90,39 @@ public final class AudioEngine {
 
     /// Render `duration` seconds of the score (no recording) to mono samples. Used by tests and
     /// by the synth-conformance harness. Runs the same render path as the device.
-    public func renderOffline(duration: Double, blockFrames: Int = 512) -> [Float] {
+    ///
+    /// `restart` seeks to zero and starts the transport first, which is what a one-shot render
+    /// wants; pass false to continue from wherever the transport already is.
+    public func renderOffline(duration: Double, blockFrames: Int = 512, restart: Bool = true) -> [Float] {
         let total = Int(duration * sampleRate)
         var out = [Float](repeating: 0, count: total)
         var l = [Float](repeating: 0, count: blockFrames)
         var r = [Float](repeating: 0, count: blockFrames)
-        idtap_engine_seek(handle, 0)
-        idtap_engine_play(handle)
+        if restart {
+            idtap_engine_seek(handle, 0)
+            idtap_engine_play(handle)
+        }
         var written = 0
         while written < total {
             let n = min(blockFrames, total - written)
-            l.withUnsafeMutableBufferPointer { lp in
-                r.withUnsafeMutableBufferPointer { rp in
-                    idtap_engine_render(handle, lp.baseAddress, rp.baseAddress, Int32(n))
-                }
-            }
+            render(left: &l, right: &r, frames: n)
             for i in 0..<n { out[written + i] = 0.5 * (l[i] + r[i]) }
             written += n
         }
-        idtap_engine_pause(handle)
+        if restart { idtap_engine_pause(handle) }
         return out
+    }
+
+    /// One render call into caller-owned buffers, with the transport left alone. This is exactly
+    /// what the device callback does; the offline renderer above is a loop around it. Allocates
+    /// nothing, so it is also what the real-time-safety test measures.
+    public func render(left: inout [Float], right: inout [Float], frames: Int) {
+        precondition(left.count >= frames && right.count >= frames)
+        left.withUnsafeMutableBufferPointer { lp in
+            right.withUnsafeMutableBufferPointer { rp in
+                idtap_engine_render(handle, lp.baseAddress, rp.baseAddress, Int32(frames))
+            }
+        }
     }
 }
 
