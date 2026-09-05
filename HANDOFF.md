@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 11:50 — main at 510 tests (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 12:10 — main at 515 tests (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -65,6 +65,15 @@ Updated: 2026-09-05 11:50 — main at 510 tests (integrator session `idtap-platf
   opened, refuses once with a difference summary (Save again overwrites).
 - Not done: live audition while dragging, the Analyzer's pitch-sequence categories (need a pitch picker), multi-piece
   queries, raga rule toggles UI (Core has setRagaRule).
+
+## Contract
+
+- PROP-5 (edit round-trip fixtures + RAGA-2 mismatch fixtures) proposed from this repo:
+  https://github.com/HAI-Res/idtap-contract/pull/2 (branch `prop5/edit-and-ruleset-fixtures`,
+  worktree `../idtap-swift-wt/contract-prop5`). The Swift suite replays them
+  (`ContractProposalTests`); the contract's validator does not know the new entities yet.
+- Drafts: every edit writes the piece JSON to Application Support; the header offers
+  Restore/Discard when a draft exists for the opened transcription; Save discards it.
 
 ## M3 (library management) — started
 

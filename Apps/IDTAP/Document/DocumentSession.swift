@@ -160,7 +160,35 @@ final class DocumentSession {
         lastEditMessage = nil
     }
 
+    // MARK: Drafts (crash safety): every edit writes the model to Application Support; opening a
+    // document with a newer draft than the server copy offers to restore it.
+
+    private static var draftsDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("studio.swara.idtap/drafts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    private var draftURL: URL { Self.draftsDir.appendingPathComponent(summary.id.replacingOccurrences(of: "/", with: "_") + ".json") }
+    var hasDraft: Bool { FileManager.default.fileExists(atPath: draftURL.path) }
+
+    private func writeDraft(_ model: Piece) {
+        let data = model.toJSON().serializedData()
+        let url = draftURL
+        DispatchQueue.global(qos: .utility).async { try? data.write(to: url, options: .atomic) }
+    }
+
+    func discardDraft() { try? FileManager.default.removeItem(at: draftURL) }
+
+    /// Replace the model with the on-disk draft (kept as an undoable step).
+    func restoreDraft() {
+        guard let data = try? Data(contentsOf: draftURL), let obj = try? JSONValue.parse(data) else { return }
+        let draft = Piece.fromJSON(obj)
+        applyEdit("Restore draft") { $0 = draft }
+    }
+
     private func replaceModel(_ model: Piece) {
+        writeDraft(model)
         let t = playheadTime
         var rebuilt = LoadedPiece.make(from: model)
         if let d = engine?.recordingDuration, d > rebuilt.duration { rebuilt.duration = d }
@@ -728,6 +756,7 @@ final class DocumentSession {
             }
             isDirty = false
             conflictSummary = []
+            discardDraft()
             lastEditMessage = "Saved"
         } catch {
             lastEditMessage = "Save failed: \(error)"

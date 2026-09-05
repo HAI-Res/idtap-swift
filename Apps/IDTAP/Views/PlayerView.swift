@@ -75,6 +75,10 @@ struct PlayerView: View {
                     .popover(isPresented: $showAnalyze) { AnalyzePanel(document: document).padding().frame(width: 460) }
                 Button("Meters…") { showMeters.toggle() }
                     .popover(isPresented: $showMeters) { MeterPanel(document: document).padding().frame(width: 520) }
+                if document.hasDraft && !document.isDirty {
+                    Button("Restore draft") { document.restoreDraft() }.help("An unsaved draft from an earlier session exists for this transcription")
+                    Button("Discard draft") { document.discardDraft() }
+                }
                 if document.isDirty { Text("edited").foregroundStyle(.secondary) }
                 if let msg = document.lastEditMessage { Text(msg).foregroundStyle(.secondary).lineLimit(1) }
             }
