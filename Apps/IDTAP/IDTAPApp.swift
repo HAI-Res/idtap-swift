@@ -72,6 +72,11 @@ struct RootView: View {
             // sign-in and report progress on stderr, so the whole path — engine, output device,
             // timeline view — can be verified from a shell.
             let args = CommandLine.arguments
+            if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
+                // Offline render of the demo score to a WAV, no device involved.
+                DemoRender.write(to: URL(fileURLWithPath: args[i + 1]), seconds: 24)
+                exit(0)
+            }
             guard args.contains("--demo") else { return }
             FileHandle.standardError.write(Data("demo: opening\n".utf8))
             await model.open(DemoPiece.summary)

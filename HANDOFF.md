@@ -1,37 +1,46 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 00:50 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 03:10 (integrator session `idtap-platform-56`)
 
-## State
+## State of main
 
-- main: skeleton + macOS/iOS SwiftUI shell build (`Apps/project.yml` → `xcodegen generate`,
-  then `xcodebuild -project Apps/IDTAP.xcodeproj -scheme IDTAP-macOS build`). The shell runs
-  against the stub packages and can open a synthetic demo piece from the sign-in screen.
-- Personal-account workers hit the session limit at 00:35 (resets 02:20); relaunched at 01:25
-  on the WORK account (`fleet open --account work`) with the same names and briefs.
-- Four worker sessions are live on branches `pkg/core`, `pkg/audio`, `pkg/canvas`, `pkg/api`
-  in `~/Documents/2026/idtap_project/idtap-swift-wt/<name>` (fleet names `swift-<name>`).
-  Briefs in `docs/briefs/`. The integrator is subscribed to their idle notices.
-- Folder trust for the worktrees was pre-seeded in `~/.claude.json` AND
-  `~/.claude-work/.claude.json` (work account uses its own config dir; backups alongside);
-  without it new sessions block on the trust prompt and never register with fleet.
-- iOS platform (26.5) is NOT installed in Xcode; the iOS target cannot be built until it is
-  downloaded (Xcode › Settings › Components, or `xcodebuild -downloadPlatform iOS`).
+- 143 tests green (`swift test`). macOS app builds (`Apps/`, xcodegen) and runs.
+- **Merged**: `pkg/api` (complete, 70 tests), `pkg/audio` (engine complete: KS with fractional
+  delay, chikari, sarangi, Klatt, woodblock, tuning sines, loop determinism, zero-allocation
+  render; RecordingStreamer; device output + loadRecording added by the integrator),
+  `pkg/canvas` (viewport, Metal spectrogram, CoreGraphics transcription layer, hit testing,
+  TimelineView + representables + axes, motion audit green).
+- **Not merged yet**: `pkg/core` — Pitch, Raga, Trajectory, Phrase, Meter ported and
+  committed; `Piece.swift` uncommitted; ScoreBuilder and DisplayDescription not started.
+  The core worker was relaunched on the personal account at 02:58 with
+  `scratchpad/brief-core-continue.md`.
+- **Verified from a shell**: `IDTAP-macOS --demo --play --exit-after 6` opens the synthetic
+  piece, starts the device, and musical time advances 6.005 s in 6 s. `--render path.wav`
+  writes an offline render of the demo score (24 s, peak 0.91) to
+  `~/Documents/2026/idtap_project/idtap-swift-demo.wav`.
+- **Spike results**: AVAudioFile opens Ogg Opus natively (no libopus); RT render allocates
+  zero times (audio test); Metal R8 tiling verified against a CPU reference (canvas test).
+
+## Session limits tonight
+
+Personal account limit hit 00:35 (reset 02:20); work account limit hit ~01:45 (reset 07:20).
+Workers `swift-audio`, `swift-canvas`, `swift-api` are idle on the work account until 07:20;
+their remaining brief items are small (package HANDOFF.md files, CPU measurements, canvas
+snapshot PNG, API offline list cache).
 
 ## Blocked on Jon
 
-- `bash scripts/pull-fixtures.sh` from an interactive shell (1Password ssh agent).
-- Browser sign-in when the app first runs against swara.studio.
-- Installing the iOS platform if the iPad target should build tonight.
+- `bash scripts/pull-fixtures.sh` (ssh agent). A 205 s WAV of the Begum Akhtar recording
+  already exists locally at `idtap-platform/direct_download_645fee31deeaf2d1e33b3c41.wav`.
+- Browser sign-in for the first run against swara.studio (`Sign in with Google` in the app,
+  or `swift run IDTAPAPISmoke --signin`).
+- iOS 26.5 platform install if the iPad target should build.
+- Listen to `idtap-swift-demo.wav` and say whether the sitar/chikari/metronome sound right.
 
-## Integration plan when branches land
+## Integration steps remaining (integrator)
 
-1. Merge each green branch into main (`git merge --no-ff pkg/<name>`), run `swift test`.
-2. Replace `DefaultPieceProvider` (Apps/IDTAP/Document/PieceProvider.swift) with the Core
-   adapter: `Piece.fromJSON(json, ragaRules:)` → `ScoreBuilder` → `DisplayDescription` →
-   `DisplayPiece`.
-3. Replace `TimelinePlaceholder` (Apps/IDTAP/Views/PlayerView.swift) with the canvas package's
-   `TimelineRepresentable`, binding viewport, playhead, colormap, intensity, visibility.
-4. `AppModel` already uses `IDTAPClient()`; nothing to change for the API unless the media
-   format needs switching to mp3 (see audio worker's Opus finding).
-5. First real run with Jon at the browser; then `git tag m2`.
+1. When `pkg/core` lands: merge; implement `DefaultPieceProvider` in
+   `Apps/IDTAP/Document/PieceProvider.swift` (graft rules → `Piece.fromJSON` → `ScoreBuilder`
+   → display description → `DisplayPiece`), and `LoadedTrack` mapping.
+2. Run against a real transcription with Jon signed in; fix what breaks.
+3. Tag `m2`.
