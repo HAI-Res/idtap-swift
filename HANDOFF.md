@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 09:00 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 09:20 — main at 413 tests (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -48,8 +48,12 @@ Updated: 2026-09-05 09:00 (integrator session `idtap-platform-56`)
 - Draw mode: clicks place points (shown as handles, draggable, click to drop), Return commits
   them as the chosen shape via Core's insertTrajectory; ⌘C/⌘V copy the selection and paste
   at the playhead on the editing track. Shift-drag rubber band selects; vibrato popover.
-- Not done: meter editing UI (core is porting the model side now), multi-track drawing on
-  the second string, live audition while dragging.
+- Loop region: drag on the time axis, or on the timeline in the "Loop region" mode, sets the
+  loop points (drawn as a translucent band); hover fills a fixed-corner tooltip (time, Hz,
+  cents from Sa, trajectory name/duration/phonemes/sargam); Display panel can label the axis
+  in recording time for excerpts.
+- Not done: drawing on the second string, live audition while dragging, region edge handles
+  (canvas is adding them).
 
 ## M3 (library management) — started
 
