@@ -230,9 +230,20 @@ public struct TimelineRenderer {
                 drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time,
                                  color: style.phraseDivisionColor, width: 1, dash: [4, 3])
             case .sectionStart:
+                // A section boundary is not a phrase division: heavier, solid, and named.
                 guard options.phraseDivisions else { continue }
                 drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time,
-                                 color: style.sectionStartColor, width: 2, dash: [])
+                                 color: style.sectionStartColor, width: style.sectionStartWidth, dash: [])
+                if let text = m.text, !text.isEmpty {
+                    let x = viewport.x(forTime: m.time, in: rect)
+                    let width = textWidth(text, size: style.sectionLabelFontSize)
+                    // Sits to the right of its line, or flips to the left at the edge of the view.
+                    let flip = x + width + 8 > rect.maxX
+                    drawText(text, in: ctx,
+                             at: CGPoint(x: flip ? x - 4 : x + 4, y: rect.minY + style.sectionLabelFontSize + 2),
+                             size: style.sectionLabelFontSize, color: style.sectionStartColor,
+                             anchor: flip ? .rightBaseline : .leftBaseline)
+                }
             case .meterPulse:
                 guard options.meter else { continue }
                 drawMeterPulse(in: ctx, rect: rect, viewport: viewport, marker: m)
@@ -268,6 +279,7 @@ public struct TimelineRenderer {
                          size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
                          strokeColor: stroke, strokeWidth: strokeWidth)
             default:
+                guard options.glyphMarkers else { continue }
                 drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m,
                                 selected: m.isSelected(in: selection))
             }
@@ -465,6 +477,21 @@ public struct TimelineRenderer {
         ctx.move(to: CGPoint(x: x, y: rect.minY))
         ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
         ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    /// The dashed outline a whole region leaves while it is being dragged by its middle.
+    public func drawRegionGhostOutline(in ctx: CGContext, rect: CGRect, viewport: Viewport,
+                                       region: ClosedRange<Double>) {
+        guard viewport.intersectsTimeRange(region.lowerBound, region.upperBound) else { return }
+        ctx.saveGState()
+        ctx.setStrokeColor(style.previewColor)
+        ctx.setLineWidth(style.previewWidth)
+        ctx.setLineDash(phase: 0, lengths: style.previewDash)
+        let x0 = viewport.x(forTime: region.lowerBound, in: rect)
+        let x1 = viewport.x(forTime: region.upperBound, in: rect)
+        ctx.stroke(CGRect(x: min(x0, x1), y: rect.minY + 1,
+                          width: abs(x1 - x0), height: rect.height - 2))
         ctx.restoreGState()
     }
 

@@ -53,6 +53,9 @@ public struct CanvasStyle: @unchecked Sendable {
     public var melographWidth: CGFloat = 1.5
     public var phraseDivisionColor: CGColor
     public var sectionStartColor: CGColor
+    /// Section starts are heavier than phrase divisions and carry a name.
+    public var sectionStartWidth: CGFloat = 3
+    public var sectionLabelFontSize: CGFloat = 11
     public var meterPulseColor: CGColor
     public var playheadColor: CGColor
     /// The loop region: a translucent wash with solid edges (the web app's region borders).
@@ -172,6 +175,9 @@ public struct DisplayOptions: Equatable, Sendable {
     public var meter = true
     public var phraseDivisions = true
     public var markers = true
+    /// Per-note glyphs (plucks, dampens, krintins, chikaris). Off in the overview strip, where
+    /// a whole piece of them would be noise.
+    public var glyphMarkers = true
     /// Tracks that are hidden entirely (the web app's `track.displaying`).
     public var hiddenTracks: Set<Int> = []
     public init() {}
