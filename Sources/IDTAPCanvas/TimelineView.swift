@@ -102,9 +102,43 @@ public final class TimelineView: TimelinePlatformView {
     public var tooltipText: String? {
         didSet { if tooltipText != oldValue { redrawContentsPublic() } }
     }
-    public enum TooltipCorner: Sendable { case topLeading, topTrailing, bottomLeading, bottomTrailing }
+    public enum TooltipCorner: Sendable {
+        case topLeading, topTrailing, bottomLeading, bottomTrailing
+        /// The diagonally opposite corner — where the pinned legend goes by default, so it can
+        /// never collide with the hover plate.
+        public var opposite: TooltipCorner {
+            switch self {
+            case .topLeading: return .bottomTrailing
+            case .topTrailing: return .bottomLeading
+            case .bottomLeading: return .topTrailing
+            case .bottomTrailing: return .topLeading
+            }
+        }
+    }
     public var tooltipCorner: TooltipCorner = .topTrailing
     public var tooltipMargin: CGFloat = 8
+    /// A second, pinned plate: a legend, the region's length, whatever should stay put while the
+    /// hover string comes and goes. Defaults to the corner opposite `tooltipCorner`.
+    public var legendText: String? {
+        didSet { if legendText != oldValue { redrawContentsPublic() } }
+    }
+    public var legendCorner: TooltipCorner?
+    /// Draw-mode preview: the shape the user is building, drawn as a static dashed polyline.
+    /// Set it as the points change; it never follows the pointer on its own.
+    public var pendingPoints: [SIMDPoint] = [] {
+        didSet { if pendingPoints != oldValue { redrawContentsPublic() } }
+    }
+    /// Hit radius for a drag handle on a touch screen — at least half a 44 pt target.
+    public var touchHandleRadius: CGFloat = 22
+    /// Trajectory hit width on a touch screen (the pointer width is `style.hitWidth`).
+    public var touchHitWidth: CGFloat = 22
+    /// How close to a region edge counts as grabbing it.
+    public var regionEdgeGrabWidth: CGFloat = 8
+    public var touchRegionEdgeGrabWidth: CGFloat = 22
+    /// Which region edge a drag is moving, if any.
+    public enum RegionEdge: Sendable { case lower, upper }
+    private var draggingRegionEdge: RegionEdge?
+    private var regionEdgeGhost: Double?
     #if canImport(UIKit)
     private var editMenuInteraction: UIEditMenuInteraction?
     fileprivate var pendingContextMenuItems: [ContextMenuItem] = []
@@ -384,10 +418,20 @@ public final class TimelineView: TimelinePlatformView {
                region: shownRegion.map { min($0.0, $0.1)...max($0.0, $0.1) })
         // The handles, the rubber band and the tooltip are drawn in view coordinates, so in an
         // unflipped context they need the same flip the renderer applies to itself.
+        if !pendingPoints.isEmpty {
+            r.drawPendingPolyline(in: ctx, rect: bounds, viewport: viewport, points: pendingPoints)
+        }
         ctx.saveGState()
         if !flipped {
             ctx.translateBy(x: 0, y: bounds.maxY + bounds.minY)
             ctx.scaleBy(x: 1, y: -1)
+        }
+        if let shown = shownRegion, onRegionChange != nil {
+            r.drawRegionGrips(in: ctx, rect: bounds, viewport: viewport,
+                              region: min(shown.0, shown.1)...max(shown.0, shown.1))
+        }
+        if let ghost = regionEdgeGhost {
+            r.drawRegionEdgeGhost(in: ctx, rect: bounds, viewport: viewport, time: ghost)
         }
         drawHandles(in: ctx)
         drawSelectionRect(in: ctx)
@@ -420,17 +464,28 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     private func drawTooltip(in ctx: CGContext, renderer r: TimelineRenderer) {
-        guard let text = tooltipText, !text.isEmpty else { return }
+        if let text = tooltipText, !text.isEmpty {
+            r.drawTooltip(text, in: ctx, rect: plateRect(for: text, corner: tooltipCorner, renderer: r))
+        }
+        if let text = legendText, !text.isEmpty {
+            let corner = legendCorner ?? tooltipCorner.opposite
+            r.drawTooltip(text, in: ctx, rect: plateRect(for: text, corner: corner, renderer: r))
+        }
+    }
+
+    /// Where a plate sits: pinned to its corner, growing inward. Public so a caller can put the
+    /// same plate in an offscreen render.
+    public func plateRect(for text: String, corner: TooltipCorner, renderer r: TimelineRenderer) -> CGRect {
         let size = r.tooltipSize(text)
         let m = tooltipMargin
         let origin: CGPoint
-        switch tooltipCorner {
+        switch corner {
         case .topLeading: origin = CGPoint(x: bounds.minX + m, y: bounds.minY + m)
         case .topTrailing: origin = CGPoint(x: bounds.maxX - m - size.width, y: bounds.minY + m)
         case .bottomLeading: origin = CGPoint(x: bounds.minX + m, y: bounds.maxY - m - size.height)
         case .bottomTrailing: origin = CGPoint(x: bounds.maxX - m - size.width, y: bounds.maxY - m - size.height)
         }
-        r.drawTooltip(text, in: ctx, rect: CGRect(origin: origin, size: size))
+        return CGRect(origin: origin, size: size)
     }
 
     /// Repaints the CoreGraphics content without touching the spectrogram or the playhead —
@@ -469,14 +524,31 @@ public final class TimelineView: TimelinePlatformView {
         }.map(\.id)
     }
 
-    /// The handle under a view point, if any (within `handleRadius + 3`).
+    /// The handle under a view point: the NEAREST one within `effectiveHandleHitRadius`.
+    /// Nearest matters on a touch screen, where a 22 pt radius makes neighbouring dots overlap
+    /// and "first in the array" would grab the wrong one.
     public func handle(at point: CGPoint) -> DragHandle? {
-        let r = handleRadius + 3
+        let r = effectiveHandleHitRadius
+        var best: (DragHandle, CGFloat)?
         for h in dragHandles {
-            let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds), y: viewport.y(forLogFreq: h.logFreq, in: bounds))
-            if abs(p.x - point.x) <= r, abs(p.y - point.y) <= r { return h }
+            let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds),
+                            y: viewport.y(forLogFreq: h.logFreq, in: bounds))
+            let d = hypot(p.x - point.x, p.y - point.y)
+            if d <= r, best == nil || d < best!.1 { best = (h, d) }
         }
-        return nil
+        return best?.0
+    }
+
+    /// The region edge under a view point, if a region is showing and the press is within
+    /// `effectiveRegionEdgeGrab` of one. The nearer edge wins when they are close together.
+    public func regionEdge(at point: CGPoint) -> RegionEdge? {
+        guard let region, onRegionChange != nil else { return nil }
+        let grab = effectiveRegionEdgeGrab
+        let lowerX = viewport.x(forTime: min(region.0, region.1), in: bounds)
+        let upperX = viewport.x(forTime: max(region.0, region.1), in: bounds)
+        let dLower = abs(point.x - lowerX), dUpper = abs(point.x - upperX)
+        guard min(dLower, dUpper) <= grab else { return nil }
+        return dLower <= dUpper ? .lower : .upper
     }
 
     // MARK: - Playhead
@@ -600,16 +672,42 @@ public final class TimelineView: TimelinePlatformView {
 
     // MARK: - Hit testing
 
+    /// True on iPadOS: everything the finger has to find is sized from the 44 pt target instead
+    /// of from what looks right under a mouse.
+    public var usesTouchTargets: Bool {
+        #if canImport(UIKit)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public var effectiveHandleHitRadius: CGFloat {
+        idtapHandleHitRadius(handleRadius: handleRadius, touchRadius: touchHandleRadius,
+                             isTouch: usesTouchTargets)
+    }
+
+    public var effectiveTrajectoryHitWidth: CGFloat {
+        idtapTrajectoryHitWidth(pointerWidth: style.hitWidth, touchWidth: touchHitWidth,
+                                isTouch: usesTouchTargets)
+    }
+
+    public var effectiveRegionEdgeGrab: CGFloat {
+        idtapRegionEdgeGrab(pointerWidth: regionEdgeGrabWidth, touchWidth: touchRegionEdgeGrabWidth,
+                            isTouch: usesTouchTargets)
+    }
+
     public func trajectory(at point: CGPoint) -> DisplayTrajectory? {
         guard let cache else { return nil }
-        var tester = TimelineHitTester(hitWidth: style.hitWidth)
+        var tester = TimelineHitTester(hitWidth: effectiveTrajectoryHitWidth)
         tester.hiddenTracks = options.hiddenTracks
         return tester.trajectory(at: point, in: bounds, viewport: viewport, cache: cache)
     }
 
     public func marker(at point: CGPoint) -> DisplayMarker? {
         guard let cache else { return nil }
-        var tester = TimelineHitTester(hitWidth: style.hitWidth)
+        var tester = TimelineHitTester(hitWidth: effectiveTrajectoryHitWidth,
+                                       markerRadius: usesTouchTargets ? touchHandleRadius : 8)
         tester.hiddenTracks = options.hiddenTracks
         return tester.marker(at: point, in: bounds, viewport: viewport, cache: cache)
     }
@@ -625,6 +723,37 @@ public final class TimelineView: TimelinePlatformView {
     /// and ask this first, exactly as the event handlers do).
     func shouldStartRegionDragForTesting(at point: CGPoint) -> Bool {
         shouldStartRegionDrag(at: point, shiftHeld: false) && trajectory(at: point) == nil
+    }
+
+    /// Starts dragging one edge of the existing region. The region itself does not move until
+    /// release; a dashed ghost line shows where the edge would land.
+    public func beginRegionEdgeDrag(_ edge: RegionEdge, at point: CGPoint) {
+        draggingRegionEdge = edge
+        regionEdgeGhost = viewport.time(forX: point.x, in: bounds)
+        redrawContentsPublic()
+    }
+
+    public func updateRegionEdgeDrag(to point: CGPoint) {
+        guard draggingRegionEdge != nil else { return }
+        regionEdgeGhost = viewport.time(forX: point.x, in: bounds)
+        redrawContentsPublic()
+    }
+
+    /// Applies the edge move on release. Dragging one edge past the other swaps them rather
+    /// than collapsing the region; a release closer than 3 pt to where it started is a no-op.
+    public func endRegionEdgeDrag(at point: CGPoint, cancelled: Bool = false) {
+        guard let edge = draggingRegionEdge, let current = region else { return }
+        draggingRegionEdge = nil
+        regionEdgeGhost = nil
+        defer { redraw() }
+        guard !cancelled else { return }
+        let lower = min(current.0, current.1), upper = max(current.0, current.1)
+        let t = viewport.time(forX: point.x, in: bounds)
+        let moved = edge == .lower ? (t, upper) : (lower, t)
+        let normalised = (min(moved.0, moved.1), max(moved.0, moved.1))
+        guard abs(normalised.0 - lower) > 1e-9 || abs(normalised.1 - upper) > 1e-9 else { return }
+        region = normalised
+        onRegionChange?(normalised)
     }
 
     /// True when a press at `point` should start a region drag rather than a click.
@@ -735,6 +864,10 @@ public final class TimelineView: TimelinePlatformView {
             dragGhost = p
             return
         }
+        if let edge = regionEdge(at: p), !event.modifierFlags.contains(.shift) {
+            beginRegionEdgeDrag(edge, at: p)
+            return
+        }
         if event.modifierFlags.contains(.shift), trajectory(at: p) == nil, onSelectionRect != nil {
             selectionRectStart = p
             selectionRect = CGRect(origin: p, size: .zero)
@@ -750,6 +883,10 @@ public final class TimelineView: TimelinePlatformView {
 
     public override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if draggingRegionEdge != nil {
+            updateRegionEdgeDrag(to: p)
+            return
+        }
         if regionDragStart != nil {
             updateRegionDrag(to: p)
             return
@@ -768,6 +905,10 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        if draggingRegionEdge != nil {
+            endRegionEdgeDrag(at: convert(event.locationInWindow, from: nil))
+            return
+        }
         if regionDragStart != nil {
             endRegionDrag(at: convert(event.locationInWindow, from: nil))
             return
@@ -860,6 +1001,8 @@ public final class TimelineView: TimelinePlatformView {
                 dragStart = p
                 dragGhost = p
                 redrawContents()
+            } else if let edge = regionEdge(at: p) {
+                beginRegionEdgeDrag(edge, at: p)
             } else if shouldStartRegionDrag(at: p, shiftHeld: false) {
                 beginRegionDrag(at: p)
             }
@@ -867,6 +1010,10 @@ public final class TimelineView: TimelinePlatformView {
             if draggingHandle != nil {
                 dragGhost = p
                 redrawContents()
+                return
+            }
+            if draggingRegionEdge != nil {
+                updateRegionEdgeDrag(to: p)
                 return
             }
             if regionDragStart != nil {
@@ -877,6 +1024,12 @@ public final class TimelineView: TimelinePlatformView {
             accumulateScroll(dx: -(t.x - lastPanTranslation.x), dy: -(t.y - lastPanTranslation.y))
             lastPanTranslation = t
         case .ended, .cancelled, .failed:
+            if draggingRegionEdge != nil {
+                endRegionEdgeDrag(at: p, cancelled: g.state != .ended)
+                resetGestureAccumulators()
+                lastPanTranslation = .zero
+                return
+            }
             if regionDragStart != nil {
                 endRegionDrag(at: p, cancelled: g.state != .ended)
                 resetGestureAccumulators()
