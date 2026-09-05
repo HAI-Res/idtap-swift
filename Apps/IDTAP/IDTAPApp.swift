@@ -30,6 +30,12 @@ struct IDTAPApp: App {
                 Button("Forward 15 s") { model.document?.nudge(by: 15) }
                     .keyboardShortcut(.rightArrow, modifiers: [.command])
                     .disabled(model.document == nil)
+                Button("Previous Phrase") { model.document?.goToPreviousPhrase() }
+                    .keyboardShortcut(.upArrow, modifiers: [.command])
+                    .disabled(model.document == nil)
+                Button("Next Phrase") { model.document?.goToNextPhrase() }
+                    .keyboardShortcut(.downArrow, modifiers: [.command])
+                    .disabled(model.document == nil)
                 Divider()
                 Button("Scroll Left") { model.document?.stepScroll(-1) }
                     .keyboardShortcut(.leftArrow, modifiers: [])

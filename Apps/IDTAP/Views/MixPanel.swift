@@ -12,7 +12,15 @@ struct MixPanel: View {
             Divider()
             ForEach(document.piece?.tracks ?? []) { track in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("\(track.id + 1). \(track.name)").font(.subheadline.weight(.medium))
+                    HStack {
+                        Text("\(track.id + 1). \(track.name)").font(.subheadline.weight(.medium))
+                        Spacer()
+                        Toggle("Show", isOn: Binding(get: { !document.hiddenTracks.contains(track.id) },
+                                                     set: { if $0 { document.hiddenTracks.remove(track.id) } else { document.hiddenTracks.insert(track.id) } }))
+                        Toggle("Sound", isOn: Binding(get: { !document.mutedTracks.contains(track.id) },
+                                                      set: { if $0 { document.mutedTracks.remove(track.id) } else { document.mutedTracks.insert(track.id) } }))
+                    }
+                    .toggleStyle(.checkbox)
                     gainRow("Main", value: Binding(get: { document.trackGains[track.id] ?? 1 }, set: { document.setTrackGain(track.id, $0) }))
                     if track.hasSecondString {
                         gainRow("Second string", value: Binding(get: { document.secondStringGains[track.id] ?? 1 }, set: { document.setSecondStringGain(track.id, $0) }))

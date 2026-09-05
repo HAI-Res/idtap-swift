@@ -26,19 +26,23 @@ final class DocumentSession {
     var spectrogram: SpectrogramData?
     var melograph: MelographData?
 
-    // View state
+    // View state (display prefs persist per user in UserDefaults; see DisplayPrefs)
     var viewport = Viewport(timeStart: 0, timeEnd: 30, logFreqMin: 6.5, logFreqMax: 10.5)
-    var playheadStyle: PlayheadStyle = .block
+    var playheadStyle: PlayheadStyle = .block { didSet { savePrefs() } }
     var playheadTime: Double = 0
-    var colormap = "viridis"
-    var intensity: Double = 1
-    var showSpectrogram = true
-    var showMelograph = true
-    var showSargamLines = true
-    var showLabels = true
-    var showPhonemes = true
-    var showMeter = true
-    var followPlayhead = true
+    var colormap = "viridis" { didSet { savePrefs() } }
+    var intensity: Double = 1 { didSet { savePrefs() } }
+    var showSpectrogram = true { didSet { savePrefs() } }
+    var showMelograph = true { didSet { savePrefs() } }
+    var showSargamLines = true { didSet { savePrefs() } }
+    var showLabels = true { didSet { savePrefs() } }
+    var showPhonemes = true { didSet { savePrefs() } }
+    var showMeter = true { didSet { savePrefs() } }
+    var followPlayhead = true { didSet { savePrefs() } }
+    /// Tracks hidden from the timeline (the web's `track.displaying`).
+    var hiddenTracks: Set<Int> = []
+    /// Tracks muted in the mix (the web's `track.sounding`).
+    var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
     // Transport
     var isPlaying = false
@@ -62,6 +66,57 @@ final class DocumentSession {
         self.summary = summary
         self.client = client
         self.pieces = pieces
+        loadPrefs()
+    }
+
+    // MARK: Display prefs
+
+    private struct DisplayPrefs: Codable {
+        var playhead: String, colormap: String, intensity: Double
+        var spectrogram: Bool, melograph: Bool, sargamLines: Bool, labels: Bool, phonemes: Bool, meter: Bool, follow: Bool
+    }
+    @ObservationIgnored private var prefsLoaded = false
+    private static let prefsKey = "studio.swara.idtap.displayPrefs"
+
+    private func loadPrefs() {
+        defer { prefsLoaded = true }
+        guard let data = UserDefaults.standard.data(forKey: Self.prefsKey),
+              let p = try? JSONDecoder().decode(DisplayPrefs.self, from: data) else { return }
+        playheadStyle = p.playhead == "dotted" ? .dotted : (p.playhead == "none" ? .none : .block)
+        colormap = p.colormap; intensity = p.intensity
+        showSpectrogram = p.spectrogram; showMelograph = p.melograph; showSargamLines = p.sargamLines
+        showLabels = p.labels; showPhonemes = p.phonemes; showMeter = p.meter; followPlayhead = p.follow
+    }
+
+    private func savePrefs() {
+        guard prefsLoaded else { return }
+        let style: String
+        switch playheadStyle { case .block: style = "block"; case .dotted: style = "dotted"; case .none: style = "none" }
+        let p = DisplayPrefs(playhead: style, colormap: colormap, intensity: intensity,
+                             spectrogram: showSpectrogram, melograph: showMelograph, sargamLines: showSargamLines,
+                             labels: showLabels, phonemes: showPhonemes, meter: showMeter, follow: followPlayhead)
+        if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: Self.prefsKey) }
+    }
+
+    // MARK: Phrase navigation
+
+    /// Phrase start times from the display markers (the first phrase starts at 0).
+    var phraseStarts: [Double] {
+        guard let p = piece else { return [] }
+        var starts = p.display.markers.filter { $0.kind == .phraseDivision }.map(\.time)
+        starts.append(0)
+        return Array(Set(starts)).sorted()
+    }
+
+    func goToNextPhrase() {
+        let t = playheadTime
+        if let next = phraseStarts.first(where: { $0 > t + 0.01 }) { seek(to: next) }
+    }
+
+    func goToPreviousPhrase() {
+        let t = playheadTime
+        let prev = phraseStarts.filter { $0 < t - 0.5 }.last ?? 0
+        seek(to: prev)
     }
 
     // MARK: Loading
@@ -173,9 +228,15 @@ final class DocumentSession {
         engine?.setLoop(enabled: loopEnabled && loopEnd > loopStart, start: loopStart, end: loopEnd)
     }
 
-    func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; engine?.setTrackGain(track: track, string: 0, gain: g) }
-    func setSecondStringGain(_ track: Int, _ g: Float) { secondStringGains[track] = g; engine?.setTrackGain(track: track, string: 1, gain: g) }
-    func setChikariGain(_ track: Int, _ g: Float) { chikariGains[track] = g; engine?.setChikariGain(track: track, gain: g) }
+    func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; pushTrackGains(track) }
+    func setSecondStringGain(_ track: Int, _ g: Float) { secondStringGains[track] = g; pushTrackGains(track) }
+    func setChikariGain(_ track: Int, _ g: Float) { chikariGains[track] = g; pushTrackGains(track) }
+    private func pushTrackGains(_ track: Int) {
+        let mute: Float = mutedTracks.contains(track) ? 0 : 1
+        engine?.setTrackGain(track: track, string: 0, gain: (trackGains[track] ?? 1) * mute)
+        engine?.setTrackGain(track: track, string: 1, gain: (secondStringGains[track] ?? 1) * mute)
+        engine?.setChikariGain(track: track, gain: (chikariGains[track] ?? 1) * mute)
+    }
     func setTuningGain(_ degree: Int, _ g: Float) {
         guard degree < tuningGains.count else { return }
         tuningGains[degree] = g
