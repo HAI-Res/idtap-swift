@@ -3,6 +3,7 @@ import Observation
 import IDTAPAPI
 import IDTAPAudio
 import IDTAPCanvas
+import IDTAPCore
 import IDTAPScore
 
 /// One open transcription: its piece, media, engine, viewport and transport state.
@@ -43,6 +44,17 @@ final class DocumentSession {
     var hiddenTracks: Set<Int> = []
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
+
+    // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
+    var selection: Set<String> = []
+    var isDirty = false
+    var lastEditMessage: String?
+    @ObservationIgnored private var undoStack: [Piece] = []
+    @ObservationIgnored private var redoStack: [Piece] = []
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var isEditable: Bool { piece?.model != nil }
+    var canSave: Bool { isEditable && summary.canEdit && !summary.id.hasPrefix("local:") && summary.id != DemoPiece.summary.id }
 
     // Transport
     var isPlaying = false
@@ -96,6 +108,104 @@ final class DocumentSession {
                              spectrogram: showSpectrogram, melograph: showMelograph, sargamLines: showSargamLines,
                              labels: showLabels, phonemes: showPhonemes, meter: showMeter, follow: followPlayhead)
         if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: Self.prefsKey) }
+    }
+
+    // MARK: Editing
+
+    /// Runs one model operation with snapshot undo, then rebuilds score and display and hands
+    /// the engine the new score at the same musical position.
+    func applyEdit(_ label: String, _ op: (inout Piece) throws -> Void) {
+        guard var model = piece?.model else { return }
+        let before = model
+        do {
+            try op(&model)
+        } catch {
+            lastEditMessage = "\(label): \(error)"
+            return
+        }
+        undoStack.append(before)
+        redoStack.removeAll()
+        replaceModel(model)
+        isDirty = true
+        lastEditMessage = nil
+    }
+
+    private func replaceModel(_ model: Piece) {
+        let t = playheadTime
+        var rebuilt = LoadedPiece.make(from: model)
+        if let d = engine?.recordingDuration, d > rebuilt.duration { rebuilt.duration = d }
+        piece = rebuilt
+        engine?.load(score: rebuilt.score)
+        let ids = Set(rebuilt.display.trajectories.map(\.id))
+        selection = selection.intersection(ids)
+        if playheadTime != t { playheadTime = t }
+    }
+
+    func undo() {
+        guard let current = piece?.model, let prev = undoStack.popLast() else { return }
+        redoStack.append(current)
+        replaceModel(prev)
+        isDirty = true
+    }
+
+    func redo() {
+        guard let current = piece?.model, let next = redoStack.popLast() else { return }
+        undoStack.append(current)
+        replaceModel(next)
+        isDirty = true
+    }
+
+    private var selectedLocations: [TrajectoryLocation] {
+        guard let model = piece?.model else { return [] }
+        return selection.compactMap { model.location(ofTrajectory: $0) }
+    }
+
+    func deleteSelection() {
+        let locs = selectedLocations
+        guard !locs.isEmpty else { return }
+        applyEdit("Delete") { try $0.deleteTrajectories(at: locs) }
+        selection = []
+    }
+
+    func insertSilent(left: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit(left ? "Insert silence left" : "Insert silence right") {
+            if left { try $0.insertSilentTrajectoryLeft(at: loc) } else { try $0.insertSilentTrajectoryRight(at: loc) }
+        }
+    }
+
+    func insertFixed(left: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit(left ? "Insert fixed left" : "Insert fixed right") {
+            if left { try $0.insertFixedTrajectoryLeft(at: loc) } else { try $0.insertFixedTrajectoryRight(at: loc) }
+        }
+    }
+
+    func nudgeSelectedSlope(up: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Slope") { try $0.nudgeSlope(at: loc, up ? .up : .down) }
+    }
+
+    func selectTrajectory(_ id: String, extend: Bool) {
+        if extend {
+            if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+        } else {
+            selection = [id]
+        }
+    }
+
+    /// POST the current model back as the web's `updateTranscription` does.
+    func save() async {
+        guard canSave, let model = piece?.model else { return }
+        let json = model.toJSON().serializedData()
+        do {
+            guard let real = (client as? DemoAwareClient)?.inner as? IDTAPClient else { throw IDTAPAPIError.notSignedIn }
+            _ = try await real.updateTranscription(pieceJSON: json)
+            isDirty = false
+            lastEditMessage = "Saved"
+        } catch {
+            lastEditMessage = "Save failed: \(error)"
+        }
     }
 
     // MARK: Phrase navigation

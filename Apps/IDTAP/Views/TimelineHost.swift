@@ -1,5 +1,8 @@
 import SwiftUI
 import IDTAPCanvas
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Hosts the canvas package's timeline with its two axes. Everything positional is quantised
 /// inside `TimelineView`; this wrapper only forwards state.
@@ -36,7 +39,7 @@ struct TimelineHost: View {
             intensityPower: document.intensity,
             style: style,
             options: options,
-            selection: [],
+            selection: document.selection,
             limits: limits,
             followsPlayhead: document.followPlayhead)
     }
@@ -53,7 +56,12 @@ struct TimelineHost: View {
                     viewport: $document.viewport,
                     configuration: configuration,
                     onTrajectoryClick: { traj in
-                        if let t = traj.points.first?.t { document.seek(to: t) }
+                        #if canImport(AppKit)
+                        let shift = NSEvent.modifierFlags.contains(.shift)
+                        #else
+                        let shift = false
+                        #endif
+                        document.selectTrajectory(traj.id, extend: shift)
                     },
                     onBackgroundClick: { time, _ in document.seek(to: time) })
             }

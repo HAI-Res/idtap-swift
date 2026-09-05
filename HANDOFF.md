@@ -1,6 +1,6 @@
 # HANDOFF — idtap-swift
 
-Updated: 2026-09-05 04:35 (integrator session `idtap-platform-56`)
+Updated: 2026-09-05 05:05 (integrator session `idtap-platform-56`)
 
 ## State of main
 
@@ -27,6 +27,19 @@ Updated: 2026-09-05 04:35 (integrator session `idtap-platform-56`)
   advances musical time 2.03 s with the 205 s WAV streaming.
 - **Spike results**: AVAudioFile opens Ogg Opus natively (no libopus); RT render allocates
   zero times (audio test); Metal R8 tiling verified against a CPU reference (canvas test).
+
+## M4 (editing) — started
+
+- Core has the editing operations as pure model ops with tests (`Sources/IDTAPCore/Edit/`):
+  insert silent/fixed left/right, delete, phrase division insert/delete, drag-dot move/nudge,
+  slope, groups. Chikari, phrase-div nudge, re-typing, vowels/consonants and sections are in
+  progress on `pkg/core`.
+- App: click selects a trajectory (shift extends), Delete removes, Edit Transcription menu
+  inserts silence/fixed and nudges slope (`[`/`]`), Undo/Redo are value snapshots of the
+  Core piece, Save (⌘S) posts `piece.toJSON()` to `/updateTranscription` when the summary
+  says the user may edit. Verified from the shell with `IDTAP_EDIT_TEST=1`.
+- Not done: drag-dot editing with the mouse (needs canvas drag callbacks), context menus,
+  meter editing, the selection box, keyboard nudges of pitch/time.
 
 ## Numbers worth knowing
 

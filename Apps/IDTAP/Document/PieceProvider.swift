@@ -17,6 +17,9 @@ struct LoadedPiece {
     /// The piece covers only this range of the recording (seconds into the file). Musical time
     /// 0 is `start`; the spectrogram and melograph are cropped and shifted to match.
     var excerpt: (start: Double, end: Double)?
+    /// The Core model behind this piece (nil for the synthetic demo). Edits mutate it and call
+    /// `LoadedPiece.make(from:)` again.
+    var model: Piece?
 }
 
 struct LoadedTrack: Identifiable {
@@ -43,6 +46,13 @@ struct DefaultPieceProvider: PieceProvider {
         }
         let rules: JSONValue? = ragaRules.flatMap { try? JSONValue.parse($0) }
         let piece = Piece.fromJSON(obj, ragaRules: rules)
+        return LoadedPiece.make(from: piece)
+    }
+}
+
+extension LoadedPiece {
+    /// Derive everything the app shows and plays from a Core piece.
+    static func make(from piece: Piece) -> LoadedPiece {
         let score = ScoreBuilder.build(piece)
         let description = DisplayDescription.build(piece)
         let fundamental = piece.raga.fundamental
@@ -61,7 +71,7 @@ struct DefaultPieceProvider: PieceProvider {
         return LoadedPiece(title: piece.title, duration: duration, fundamental: fundamental,
                            tracks: tracks, score: score,
                            display: DisplayAdapter.displayPiece(from: description),
-                           initialLogFreqRange: (lf - 1)...(lf + 2), excerpt: excerpt)
+                           initialLogFreqRange: (lf - 1)...(lf + 2), excerpt: excerpt, model: piece)
     }
 }
 

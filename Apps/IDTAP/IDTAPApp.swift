@@ -20,6 +20,37 @@ struct IDTAPApp: App {
         .windowStyle(.titleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .saveItem) {
+                Button("Save") { Task { await model.document?.save() } }
+                    .keyboardShortcut("s", modifiers: [.command])
+                    .disabled(!(model.document?.canSave ?? false))
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo") { model.document?.undo() }
+                    .keyboardShortcut("z", modifiers: [.command])
+                    .disabled(!(model.document?.canUndo ?? false))
+                Button("Redo") { model.document?.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!(model.document?.canRedo ?? false))
+            }
+            CommandMenu("Edit Transcription") {
+                Button("Delete Selected") { model.document?.deleteSelection() }
+                    .keyboardShortcut(.delete, modifiers: [])
+                    .disabled(model.document?.selection.isEmpty ?? true)
+                Divider()
+                Button("Insert Silence Left") { model.document?.insertSilent(left: true) }
+                Button("Insert Silence Right") { model.document?.insertSilent(left: false) }
+                Button("Insert Fixed Left") { model.document?.insertFixed(left: true) }
+                Button("Insert Fixed Right") { model.document?.insertFixed(left: false) }
+                Divider()
+                Button("Slope Up") { model.document?.nudgeSelectedSlope(up: true) }
+                    .keyboardShortcut("]", modifiers: [])
+                Button("Slope Down") { model.document?.nudgeSelectedSlope(up: false) }
+                    .keyboardShortcut("[", modifiers: [])
+                Divider()
+                Button("Clear Selection") { model.document?.selection = [] }
+                    .keyboardShortcut(.escape, modifiers: [])
+            }
             CommandMenu("Transport") {
                 Button(model.document?.isPlaying == true ? "Pause" : "Play") { model.document?.togglePlay() }
                     .keyboardShortcut(.space, modifiers: [])
@@ -110,6 +141,24 @@ struct RootView: View {
                     try await doc.attachRecording(url: URL(fileURLWithPath: rec))
                     log("demo: recording attached, \(doc.recordingDuration ?? -1) s")
                 } catch { log("demo: recording failed: \(error)") }
+            }
+            if env["IDTAP_EDIT_TEST"] != nil, let first = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                @MainActor func sounding() -> Int { doc.piece?.display.trajectories.filter { !$0.isSilent }.count ?? 0 }
+                let n0 = sounding()
+                doc.selectTrajectory(first.id, extend: false)
+                doc.deleteSelection()
+                let n1 = sounding()
+                doc.undo()
+                let n2 = sounding()
+                doc.redo()
+                let n3 = sounding()
+                doc.undo()
+                if let second = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                    doc.selectTrajectory(second.id, extend: false)
+                    doc.insertSilent(left: false)
+                }
+                let n4 = sounding()
+                log("demo: edit trajs before=\(n0) afterDelete=\(n1) afterUndo=\(n2) afterRedo=\(n3) afterInsertSilent(total=\(doc.piece?.display.trajectories.count ?? 0))=\(n4) msg=\(doc.lastEditMessage ?? "-") dirty=\(doc.isDirty)")
             }
             if let sp = env["IDTAP_SPEED"].flatMap(Double.init) { doc.speed = sp }
             if env["IDTAP_PLAY"] != nil { doc.togglePlay() }
