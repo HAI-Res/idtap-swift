@@ -9,3 +9,7 @@ Fixtures/media/
 *.wav
 *.gz
 .DS_Store
+
+# Scratch clones used while porting the synths (not vendored yet)
+/KlattSyn.ts
+/signalsmith-stretch/
