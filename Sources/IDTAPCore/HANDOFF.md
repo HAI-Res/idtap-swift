@@ -1,6 +1,6 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, ninth pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, tenth pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
@@ -251,6 +251,38 @@ occurrence. `NoteViewPhrase` is not needed by any query and stays unported.
 
 Divergence 14: the reference's Backspace removal of a phrase from an assemblage does not
 write the descriptor back (the change is lost on save); `removePhrase(fromAssemblage:)` does.
+
+### Raga and tuning editing (tenth pass; EditorAudioPlayer.vue tuning panel, EditorComponent updateSaFreq)
+
+| API | Notes |
+|---|---|
+| `Raga.hasRule(swara:lowered:)`, `setRule(swara:lowered:present:)` | toggles a variant (sa/pa are single-valued: omit `lowered`); the flat `ratios` are regenerated from `tuning` so the count always matches the rule set and every other degree keeps its tuning |
+| `Raga.equalTemperedRatios`, `setRatio(at:_:)`, `setCentsDeviation(at:cents:)`, `centsDeviation(at:)`, `resetTunings()`, `regenerateRatiosFromTuning()` | the panel's slider is a deviation in cents from the equal-tempered degree; `setRatio` writes both `ratios[i]` and the matching `tuning` entry (`updateTuning`) |
+| `Phrase.realignPitches()`, `Piece.realignPitches()` | every pitch takes the raga's current `stratifiedRatios` (`instantiateTuning`) |
+| `Piece.setSaFrequency(_:)` (= `updateFundamental`), `setRagaRule(swara:lowered:present:)`, `setRagaCentsDeviation(at:cents:)`, `setRagaRatio(at:_:)`, `resetRagaTunings()` | the Piece forms realign every pitch afterwards; `chikariPitches`, sargam lines and tuning tones follow the raga automatically |
+
+The `updateFundamental` chain is the web's: `pitch.fundamental` changes, ratio/oct/offset stay,
+so every frequency scales by the ratio of fundamentals; a reload reproduces the frequencies
+exactly because `ratios` and `tuning` are on the wire (PROP-1). Divergence 15: the reference
+regenerates ratios from equal temperament only at construction and otherwise leaves them
+misaligned after a rule change (the count-mismatch guard then serves `tuning`); regenerating
+from `tuning` yields the same frequencies with aligned ratios.
+
+### Incremental display (tenth pass)
+
+`DisplayDescription.update(_ previous:for:track:changedPhrases:)` rebuilds only the named
+phrases (plus any phrase of that track whose start time moved, and the whole track when its
+phrase count changed), the track's label pass (sargam labels, bols, chikaris: no sampling) and
+the meter pulses; `update(_:for:changedTracks:)` is the coarse form. To support it, `Polyline`
+gained `phraseIdx`, `Marker` gained `phraseIdx?` (nil for track-level labels and meter pulses)
+and the description records `phraseStarts` per track — all additive with defaults. Every test
+checks the update equals a full rebuild. On the 37-minute synthetic piece (400 phrases,
+one phrase edited):
+
+| | full build | incremental update |
+|---|---|---|
+| debug | 142 ms | 25 ms |
+| release | 16 ms | 3 ms |
 
 **Not ported (M4 later):** the selection model (app-side by decision).
 
