@@ -52,6 +52,12 @@ final class MockServer: @unchecked Sendable {
     var raagRuleJSON = #"{"rules":{},"updatedDate":"2024-01-01T00:00:00.000Z"}"#
     var audioRecordingJSON = #"{"_id":"rec","duration":1234.5,"title":"a recording"}"#
     var recordingMetadataJSON = "[]"
+    /// The transcriptions collection, as documents, so the library routes can be round
+    /// trips: ownership and edit rights actually decide who gets a 403.
+    var transcriptionDocs: [[String: Any]] = []
+    var collectionDocs: [[String: Any]] = []
+    /// Ids handed out by inserts, in order, so a test can predict them.
+    var nextInsertedID = "000000000000000000000001"
     /// Keyed by the audioID the route is asked for.
     var transcriptionsOfAudioFile: [String: String] = [:]
     /// server path → bytes, for the static media routes.
@@ -93,6 +99,61 @@ final class MockServer: @unchecked Sendable {
 
     func stop() { listener?.cancel(); listener = nil }
 
+    // MARK: - helpers
+
+    /// The uid the mock's session belongs to.
+    var meUID: String { (meDocument["_id"] as? String) ?? "" }
+
+    private func mintID() -> String {
+        let id = nextInsertedID
+        // increment the hex string so successive inserts differ
+        if let n = UInt64(id.suffix(8), radix: 16) {
+            nextInsertedID = String(id.prefix(16)) + String(format: "%08llx", n + 1)
+        }
+        return id
+    }
+
+    private func canView(_ doc: [String: Any]) -> Bool {
+        if doc["userID"] as? String == meUID { return true }
+        let ep = doc["explicitPermissions"] as? [String: Any]
+        if ep?["publicView"] as? Bool == true { return true }
+        if (ep?["edit"] as? [String])?.contains(meUID) == true { return true }
+        if (ep?["view"] as? [String])?.contains(meUID) == true { return true }
+        if let p = doc["permissions"] as? String { return p == "Public" || p == "Publicly Editable" }
+        return false
+    }
+
+    private func canEditDoc(_ doc: [String: Any]) -> Bool {
+        if doc["userID"] as? String == meUID { return true }
+        if ((doc["explicitPermissions"] as? [String: Any])?["edit"] as? [String])?.contains(meUID) == true { return true }
+        if let p = doc["permissions"] as? String { return p == "Publicly Editable" }
+        return false
+    }
+
+    /// The shared shape of the four transcription-metadata mutations: find by an
+    /// id field whose NAME differs per route, check 404 then 403, then apply.
+    private func mutateTranscription(head: HTTPRequestHead, body: Data, idKey: String,
+                                     ownerOnly: Bool, authed: Bool, extra: [String: String],
+                                     respond: @escaping (Data) -> Void,
+                                     apply: (inout [String: Any], [String: Any]) -> Void) {
+        func json(_ status: Int, _ text: String) -> Data {
+            HTTPResponseBuilder.json(status: status, Data(text.utf8), extraHeaders: extra)
+        }
+        guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+        guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let id = obj[idKey] as? String else { respond(json(400, "{}")); return }
+        guard let idx = transcriptionDocs.firstIndex(where: { $0["_id"] as? String == id }) else {
+            respond(json(404, #"{"error":"not found"}"#)); return
+        }
+        let allowed = ownerOnly ? (transcriptionDocs[idx]["userID"] as? String == meUID)
+                                : canEditDoc(transcriptionDocs[idx])
+        guard allowed else { respond(json(403, #"{"error":"forbidden"}"#)); return }
+        var doc = transcriptionDocs[idx]
+        apply(&doc, obj)
+        transcriptionDocs[idx] = doc
+        respond(json(200, #"{"acknowledged":true,"matchedCount":1,"modifiedCount":1}"#))
+    }
+
     // MARK: - routing
 
     private func route(head: HTTPRequestHead, body: Data, connection: NWConnection,
@@ -120,7 +181,12 @@ final class MockServer: @unchecked Sendable {
 
         // requireCsrfHeader (server.ts:246-252) on mutations.
         let isMutation = ["/updateTranscription", "/session/logout", "/saveDisplaySettings",
-                          "/updateDisplaySettings", "/setDefaultSettings"].contains(head.path)
+                          "/updateDisplaySettings", "/setDefaultSettings",
+                          "/insertNewTranscription", "/cloneTranscription", "/oneTranscription",
+                          "/updateTranscriptionTitle", "/updateTranscriptionPermissions",
+                          "/updateTranscriptionOwner", "/updateVisibility",
+                          "/deleteDisplaySettings", "/addTranscriptionToCollection",
+                          "/removeTranscriptionFromCollection"].contains(head.path)
         if isMutation && head.headers["x-idtap-client"] != "web" {
             respond(json(403, #"{"error":"missing client header"}"#)); return
         }
@@ -240,6 +306,133 @@ final class MockServer: @unchecked Sendable {
                   let id = obj["settingsID"] as? String else { respond(json(400, "{}")); return }
             defaultSettingsID = id
             respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
+
+        // --- library management ---
+        //
+        // These carry real state, because the point of testing them is the 403/404 the
+        // server gives back: ownership vs. edit rights is the whole difference between
+        // /updateTranscriptionTitle and /oneTranscription.
+
+        case ("POST", "/insertNewTranscription"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard var doc = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                respond(json(400, "{}")); return
+            }
+            let id = mintID()
+            doc["_id"] = id
+            doc["userID"] = meUID          // the server stamps the owner from the session
+            transcriptionDocs.append(doc)
+            respond(json(200, #"{"acknowledged":true,"insertedId":"\#(id)"}"#))
+
+        case ("POST", "/cloneTranscription"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let source = obj["id"] as? String else { respond(json(400, "{}")); return }
+            guard var copy = transcriptionDocs.first(where: { $0["_id"] as? String == source }) else {
+                respond(HTTPResponseBuilder.response(status: 404, headers: extra,
+                                                     body: Data("Transcription not found".utf8)))
+                return
+            }
+            guard canView(copy) else { respond(json(403, #"{"error":"forbidden"}"#)); return }
+            let newID = mintID()
+            copy["_id"] = newID
+            copy["userID"] = meUID          // the cloner owns the copy
+            copy["title"] = obj["title"]
+            copy["permissions"] = obj["permissions"]
+            copy["name"] = obj["name"]
+            copy["family_name"] = obj["family_name"]
+            copy["given_name"] = obj["given_name"]
+            if let ep = obj["explicitPermissions"] { copy["explicitPermissions"] = ep }
+            transcriptionDocs.append(copy)
+            respond(json(200, #"{"acknowledged":true,"insertedId":"\#(newID)"}"#))
+
+        case ("DELETE", "/oneTranscription"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let id = obj["_id"] as? String else { respond(json(400, "{}")); return }
+            guard let idx = transcriptionDocs.firstIndex(where: { $0["_id"] as? String == id }) else {
+                respond(json(404, #"{"error":"not found"}"#)); return
+            }
+            // OWNER only — edit rights are not enough.
+            guard transcriptionDocs[idx]["userID"] as? String == meUID else {
+                respond(json(403, #"{"error":"forbidden"}"#)); return
+            }
+            transcriptionDocs.remove(at: idx)
+            respond(json(200, #"{"acknowledged":true,"deletedCount":1}"#))
+
+        case ("POST", "/updateTranscriptionTitle"):
+            mutateTranscription(head: head, body: body, idKey: "id", ownerOnly: false,
+                                authed: authed, extra: extra, respond: respond) { doc, obj in
+                doc["title"] = obj["title"]
+            }
+
+        case ("POST", "/updateTranscriptionPermissions"):
+            mutateTranscription(head: head, body: body, idKey: "id", ownerOnly: true,
+                                authed: authed, extra: extra, respond: respond) { doc, obj in
+                // the LEGACY string field
+                doc["permissions"] = obj["permissions"]
+            }
+
+        case ("POST", "/updateVisibility"):
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  obj["artifactType"] as? String == "transcription" else {
+                respond(json(400, "{}")); return
+            }
+            mutateTranscription(head: head, body: body, idKey: "_id", ownerOnly: true,
+                                authed: authed, extra: extra, respond: respond) { doc, obj in
+                doc["explicitPermissions"] = obj["explicitPermissions"]
+            }
+
+        case ("POST", "/updateTranscriptionOwner"):
+            mutateTranscription(head: head, body: body, idKey: "transcriptionID", ownerOnly: true,
+                                authed: authed, extra: extra, respond: respond) { doc, obj in
+                doc["userID"] = obj["userID"]
+                doc["name"] = obj["name"]
+                doc["family_name"] = obj["family_name"]
+                doc["given_name"] = obj["given_name"]
+            }
+
+        case ("DELETE", "/deleteDisplaySettings"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let uniqueId = obj["uniqueId"] as? String else { respond(json(400, "{}")); return }
+            let before = savedSettings.count
+            savedSettings.removeAll { $0["uniqueId"] as? String == uniqueId }
+            respond(json(200, #"{"acknowledged":true,"modifiedCount":\#(before == savedSettings.count ? 0 : 1)}"#))
+
+        // --- collections ---
+
+        case ("GET", "/getAllCollections"):
+            // unfiltered, signed in or not
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: collectionDocs), encoding: .utf8)!))
+
+        case ("GET", "/getEditableCollections"):
+            guard authed else { respond(json(200, "[]")); return }
+            let mine = collectionDocs.filter { doc in
+                if doc["userID"] as? String == meUID { return true }
+                let perms = doc["permissions"] as? [String: Any]
+                return (perms?["edit"] as? [String])?.contains(meUID) ?? false
+            }
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: mine), encoding: .utf8)!))
+
+        case ("POST", "/addTranscriptionToCollection"), ("POST", "/removeTranscriptionFromCollection"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let colID = obj["colID"] as? String,
+                  let tID = obj["transcriptionID"] as? String else { respond(json(400, "{}")); return }
+            guard let idx = collectionDocs.firstIndex(where: { $0["_id"] as? String == colID }) else {
+                respond(json(404, #"{"error":"not found"}"#)); return
+            }
+            // edit on the COLLECTION, not on the transcription
+            let perms = collectionDocs[idx]["permissions"] as? [String: Any]
+            let mayEdit = collectionDocs[idx]["userID"] as? String == meUID
+                || ((perms?["edit"] as? [String])?.contains(meUID) ?? false)
+            guard mayEdit else { respond(json(403, #"{"error":"forbidden"}"#)); return }
+            var list = collectionDocs[idx]["transcriptions"] as? [String] ?? []
+            if head.path == "/addTranscriptionToCollection" { list.append(tID) }
+            else { list.removeAll { $0 == tID } }
+            collectionDocs[idx]["transcriptions"] = list
+            respond(json(200, #"{"result":{"acknowledged":true},"result2":{"acknowledged":true}}"#))
 
         case ("POST", "/updateTranscription"):
             guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
