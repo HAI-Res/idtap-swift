@@ -6,6 +6,7 @@ struct PlayerView: View {
     @Bindable var document: DocumentSession
     @State private var showMix = false
     @State private var showDisplay = false
+    @State private var showVibrato = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,6 +41,10 @@ struct PlayerView: View {
                         ForEach(document.piece?.tracks ?? []) { Text($0.name).tag($0.id) }
                     }
                     .frame(width: 160)
+                }
+                if document.selectedTrajectory?.id == 13 {
+                    Button("Vibrato…") { showVibrato.toggle() }
+                        .popover(isPresented: $showVibrato) { VibratoPanel(document: document).padding().frame(width: 300) }
                 }
                 if document.isDirty { Text("edited").foregroundStyle(.secondary) }
                 if let msg = document.lastEditMessage { Text(msg).foregroundStyle(.secondary).lineLimit(1) }

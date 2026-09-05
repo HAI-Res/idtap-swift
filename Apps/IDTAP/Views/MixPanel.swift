@@ -90,3 +90,32 @@ struct DisplayPanel: View {
 extension Array {
     subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }
+
+
+import IDTAPCore
+
+/// Vibrato parameters of the selected trajectory (id 13). Each change is one undoable edit.
+struct VibratoPanel: View {
+    @Bindable var document: DocumentSession
+
+    var body: some View {
+        let v = document.selectedTrajectory?.vibObj ?? VibratoObject()
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Vibrato").font(.headline)
+            row("Periods", value: v.periods, range: 1...40, step: 1) { document.setVibratoSelected(VibratoObject(periods: $0, vertOffset: v.vertOffset, initUp: v.initUp, extent: v.extent)) }
+            row("Extent (log2)", value: v.extent, range: 0...0.5, step: 0.005) { document.setVibratoSelected(VibratoObject(periods: v.periods, vertOffset: v.vertOffset, initUp: v.initUp, extent: $0)) }
+            row("Offset (log2)", value: v.vertOffset, range: -0.25...0.25, step: 0.005) { document.setVibratoSelected(VibratoObject(periods: v.periods, vertOffset: $0, initUp: v.initUp, extent: v.extent)) }
+            Toggle("Starts upward", isOn: Binding(get: { v.initUp }, set: { document.setVibratoSelected(VibratoObject(periods: v.periods, vertOffset: v.vertOffset, initUp: $0, extent: v.extent)) }))
+                .toggleStyle(.checkbox)
+        }
+    }
+
+    private func row(_ label: String, value: Double, range: ClosedRange<Double>, step: Double, set: @escaping (Double) -> Void) -> some View {
+        HStack {
+            Text(label).frame(width: 100, alignment: .leading)
+            Stepper(value: Binding(get: { value }, set: set), in: range, step: step) {
+                Text(String(format: step >= 1 ? "%.0f" : "%.3f", value)).font(.caption.monospaced()).frame(width: 60, alignment: .trailing)
+            }
+        }
+    }
+}
