@@ -34,7 +34,19 @@ struct IDTAPApp: App {
                     .keyboardShortcut("z", modifiers: [.command, .shift])
                     .disabled(!(model.document?.canRedo ?? false))
             }
+            CommandGroup(replacing: .pasteboard) {
+                Button("Copy") { model.document?.copySelection() }
+                    .keyboardShortcut("c", modifiers: [.command])
+                    .disabled(model.document?.selection.isEmpty ?? true)
+                Button("Paste at Playhead") { model.document?.pasteAtPlayhead() }
+                    .keyboardShortcut("v", modifiers: [.command])
+                    .disabled(model.document?.clipboard == nil)
+            }
             CommandMenu("Edit Transcription") {
+                Button("Commit Drawn Points") { model.document?.commitPendingPoints() }
+                    .keyboardShortcut(.return, modifiers: [])
+                    .disabled((model.document?.pendingPoints.count ?? 0) < 2)
+                Divider()
                 Button("Delete Selected") { model.document?.deleteSelection() }
                     .keyboardShortcut(.delete, modifiers: [])
                     .disabled(model.document?.selection.isEmpty ?? true)
@@ -49,7 +61,7 @@ struct IDTAPApp: App {
                 Button("Slope Down") { model.document?.nudgeSelectedSlope(up: false) }
                     .keyboardShortcut("[", modifiers: [])
                 Divider()
-                Button("Clear Selection") { model.document?.selection = [] }
+                Button("Clear Selection / Points") { model.document?.selection = []; model.document?.clearPendingPoints() }
                     .keyboardShortcut(.escape, modifiers: [])
             }
             CommandMenu("Transport") {
@@ -182,6 +194,38 @@ struct RootView: View {
                     doc.markerClick(m)
                 }
                 let p2 = doc.piece?.model?.phraseGrid.first?.count ?? 0
+                if let victim = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                    doc.selectTrajectory(victim.id, extend: false)
+                    doc.deleteSelection()   // leaves a silence of its length to draw into
+                }
+                if let m = doc.piece?.model {
+                    // find a silence on track 0 and draw a bend inside it, then copy the new one and paste it into another silence
+                    var silences: [(Double, Double)] = []
+                    for (pi, ph) in m.phraseGrid[0].enumerated() {
+                        for (ti, tr) in ph.trajectoryGrid[0].enumerated() where tr.id == 12 {
+                            let st = m.absoluteStart(of: TrajectoryLocation(track: 0, phraseIdx: pi, stringIdx: 0, trajIdx: ti))
+                            silences.append((st, st + tr.durTot))
+                        }
+                    }
+                    if let sil = silences.first(where: { $0.1 - $0.0 > 0.3 }) {
+                        doc.editMode = .draw
+                        doc.drawShapeID = 1
+                        doc.backgroundClick(time: sil.0 + 0.05, logFreq: log2(246.0))
+                        doc.backgroundClick(time: sil.1 - 0.05, logFreq: log2(246.0 * 1.5))
+                        let before = sounding()
+                        doc.commitPendingPoints()
+                        let after = sounding()
+                        doc.copySelection()
+                        var pasteResult = "n/a"
+                        if let other = silences.first(where: { $0.1 - $0.0 > 0.3 && $0 != sil }) {
+                            doc.playheadTime = other.0 + 0.02
+                            doc.pasteAtPlayhead()
+                            pasteResult = "\(sounding())"
+                        }
+                        log("demo: draw silence=\(sil) sounding before=\(before) after=\(after) msg=\(doc.lastEditMessage ?? "-") pasteSounding=\(pasteResult)")
+                        doc.editMode = .select
+                    } else { log("demo: draw skipped, no silence ≥ 0.3 s (\(silences))") }
+                }
                 doc.editMode = .chikaris
                 doc.backgroundClick(time: mid, logFreq: 8)
                 let ch1 = doc.piece?.model?.allDisplayChikaris(track: 0).count ?? -1

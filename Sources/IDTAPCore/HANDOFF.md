@@ -1,10 +1,10 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, fifth pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, sixth pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
-M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **156 tests, 0 failures**.
+M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **164 tests, 0 failures**.
 Every idtap-contract fixture file passes (62 files under `fixtures/`: pitch 23, raga 6,
 trajectory 19, phrase 2, piece 5, articulation 1, automation 1, chikari 2, group 1, meter 2).
 The conformance harness skips with a message when the checkout is absent and hard-fails under
@@ -169,6 +169,8 @@ the index into `trajectoryGrid[stringIdx]`; `piece.location(ofTrajectory: unique
 | `retypeTrajectory(at:to:)`, `setVibrato(at:_:)`, `setDampen(at:_:)` | :7878 mutateTraj, EditorComponent alterVibObj / dampenEmit | round-trips the trajectory through its JSON with the new id (same uniqueId); shape defaults re-derived; see divergence 10 |
 | `setVowel(at:_:)`, `setStartConsonant(at:_:)`, `setEndConsonant(at:_:)` and `Trajectory.updateVowel / addConsonant / changeConsonant / removeConsonant` | trajectory.ts:854/644/671/622, EditorComponent vowelEmit / start-/endConsonantEmit | nil removes, absent adds, present changes; unknown spellings throw |
 | `setSectionStart(track:phraseIdx:_:)`, `sectionIndex(track:phraseIdx:)`, `setSectionTopLevel(track:sectionIdx:_:)`, `setSectionChoice(track:sectionIdx:group:choice:)`, `setAdHocSectionField(track:sectionIdx:index:_:)`, `removeLastAdHocSectionField(track:sectionIdx:)` | TrajSelectPanel updatePhraseDivType, SectionLabelEditor | the three section grids stay index-aligned; a choice is exclusive within its group (`Piece.sectionChoiceGroups`); phrase 0 always starts a section |
+| `insertTrajectory(track:points:id:options:)` → location, `TrajectoryPoint`, `NewTrajectoryOptions`, `phraseIdxFromTime(_:track:)` | insertNewTrajDot :6941 + EditorComponent newTrajEmit :1796 | points sorted, ≥ minTrajDur apart, all inside one silence of one phrase (a start exactly at a sounding trajectory's end is allowed); first/last snap to the silence's edges within 0.05 s and take the neighbour's pitch within 0.05 log2; pitches via `pitchFromLogFreq` (sargam magnet zeroes the offset); durArray from the points unless it does not fit the shape (then the shape's default); pluck "da" at 0.00 for plucked voices unless `pluck` is off, dampen at 1.00 on request (never on vocal); the silence is carved around it |
+| `copyTrajectories(at:)` → `TrajectoryClipboard`, `pasteTrajectories(_:track:at:stringIdx:)` → locations | ⌘C :5457, pasteTrajs :7757 | the clipboard keeps each trajectory with its offset from the first and its groupId; a paste needs one silence of one phrase to hold the whole span, clones get fresh uniqueIds and are carved in at their offsets (start-together / end-together / split), groups are re-created among the clones; refuses without changing anything otherwise |
 | `Trajectory.updateKrintinArticulations()` | :4646 | re-keys hammer/slide articulations to the segment boundaries; run after every duration change on ids 7…11 |
 | `Phrase.trajIdxFromTime(_:stringIdx:)`, `consolidateContinuousTrajectories()` | phrase.ts | ported |
 
@@ -191,8 +193,7 @@ index 14 (न, IPA n) and 19 (न, IPA n̪), so a "na" consonant always resolves
 index 21 'pha' is spelled with the nukta फ़ instead of फ. `PhonemeEditTests` pins all three.
 Fix them in both implementations at once, never here alone.
 
-**Not ported (M4 later):** meter editing (grow/offset/tempo/trim), the selection model, copy/
-paste of trajectories, new-trajectory creation from clicked points (`newTrajEmit`).
+**Not ported (M4 later):** meter editing (grow/offset/tempo/trim) and the selection model.
 
 ## Ported / stubbed / not ported
 
@@ -256,6 +257,10 @@ paste of trajectories, new-trajectory creation from clicked points (`newTrajEmit
     the next reload anyway). `changeConsonant` without an existing consonant articulation acts
     as `addConsonant` (the web faults). Section choices clear the other keys of their group on
     the piece's grid too (the web clears them on its Section copy only).
+11. **Drawing a trajectory** (`insertTrajectory`): a point-derived `durArray` that does not fit
+    the shape (two clicks for a krintin) yields to the shape's default; the web keeps the
+    single segment. Pasting re-creates a group only when the clones stay adjacent (the web's
+    `new Group` would throw).
 
 ## Test data
 
