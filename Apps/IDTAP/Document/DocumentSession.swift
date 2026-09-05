@@ -1009,6 +1009,16 @@ final class DocumentSession {
         viewport.timeEnd = start + span
     }
 
+    /// Overview strip click: put `t` in the middle of the view (one jump).
+    func centerViewport(on t: Double) {
+        guard let piece else { return }
+        let span = viewport.timeSpan
+        var start = t - span / 2
+        start = min(max(0, start), max(0, piece.duration - span))
+        viewport.timeStart = start
+        viewport.timeEnd = start + span
+    }
+
     private func ensureVisible(_ t: Double) {
         guard let piece else { return }
         let span = viewport.timeSpan

@@ -15,7 +15,7 @@ struct IDTAPApp: App {
             RootView()
                 .environment(model)
                 .transaction { $0.animation = nil }
-                .frame(minWidth: 900, minHeight: 560)
+                .frame(minWidth: 1180, minHeight: 720)
         }
         #if os(macOS)
         .windowStyle(.titleBar)
