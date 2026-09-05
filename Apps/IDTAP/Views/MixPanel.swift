@@ -31,13 +31,28 @@ struct MixPanel: View {
                 }
             }
             Divider()
-            Text("Tuning").font(.subheadline.weight(.medium))
+            HStack {
+                Text("Tuning").font(.subheadline.weight(.medium))
+                Spacer()
+                if document.isEditable {
+                    Text("Sa").foregroundStyle(.secondary)
+                    TextField("Hz", value: Binding(get: { document.piece?.fundamental ?? 0 }, set: { document.setSaFrequency($0) }), format: .number.precision(.fractionLength(2)))
+                        .frame(width: 80)
+                    Button("Reset") { document.resetTunings() }
+                }
+            }
             if let tones = document.piece?.score.tuningTones, !tones.isEmpty {
+                Text("Sliders: drone level · steppers: cents from equal temperament").font(.caption).foregroundStyle(.secondary)
                 ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
                     HStack {
                         Text(tone.label).frame(width: 28, alignment: .leading)
                         Text(String(format: "%.1f Hz", tone.frequency)).font(.caption.monospaced()).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
                         Slider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) }, set: { document.setTuningGain(i, Float($0)) }), in: 0...1)
+                        if document.isEditable {
+                            Stepper(value: Binding(get: { document.centsDeviation(at: i) }, set: { document.setCentsDeviation(at: i, $0) }), in: -100...100, step: 1) {
+                                Text(String(format: "%+.0f¢", document.centsDeviation(at: i))).font(.caption.monospaced()).frame(width: 44)
+                            }
+                        }
                     }
                 }
             } else {

@@ -252,6 +252,14 @@ struct RootView: View {
                 let top = doc.currentSectionCategorization?["Top Level"]?.stringValue ?? "?"
                 let jor = doc.currentSectionCategorization?["Alap"]?.objectValue?["Jor"]?.boolValue ?? false
                 log("demo: labels mukra=\(mukra) top=\(top) jor=\(jor) msg=\(doc.lastEditMessage ?? "-")")
+                let f0 = doc.piece?.fundamental ?? 0
+                let t0 = doc.piece?.score.tuningTones[safe: 1]?.frequency ?? 0
+                doc.setSaFrequency(250)
+                doc.setCentsDeviation(at: 1, 20)
+                let f1 = doc.piece?.fundamental ?? 0
+                let t1 = doc.piece?.score.tuningTones[safe: 1]?.frequency ?? 0
+                let firstLF = doc.piece?.display.trajectories.first(where: { !$0.isSilent })?.points.first?.lf ?? 0
+                log("demo: tuning Sa \(f0)→\(f1) degree1 \(t0)→\(t1) Hz (expect ×\(250/f0)×2^(20/1200)) firstTrajLF=\(firstLF) msg=\(doc.lastEditMessage ?? "-")")
                 doc.createAssemblage(name: "Test")
                 if let aid = doc.selectedAssemblageID {
                     doc.addStrand(to: aid, label: "S1")

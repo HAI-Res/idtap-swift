@@ -507,6 +507,14 @@ final class DocumentSession {
         applyEdit("Section label") { try $0.setSectionChoice(track: t, sectionIdx: s, group: group, choice: choice) }
     }
 
+    // MARK: Tuning
+
+    var ragaDegreeLetters: [String] { piece?.model?.raga.sargamLetters ?? [] }
+    func centsDeviation(at i: Int) -> Double { piece?.model?.raga.centsDeviation(at: i) ?? 0 }
+    func setSaFrequency(_ hz: Double) { applyEdit("Sa frequency") { try $0.setSaFrequency(hz) } }
+    func setCentsDeviation(at i: Int, _ cents: Double) { applyEdit("Tuning") { try $0.setRagaCentsDeviation(at: i, cents: cents) } }
+    func resetTunings() { applyEdit("Reset tuning") { $0.resetRagaTunings() } }
+
     // MARK: Assemblages
 
     var assemblages: [Assemblage] { (try? piece?.model?.assemblages()) ?? [] }
