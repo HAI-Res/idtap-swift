@@ -143,7 +143,18 @@ struct RootView: View {
                 exit(0)
             }
             var summary = DemoPiece.summary
-            if let path = env["IDTAP_PIECE"] {
+            if env["IDTAP_LIST"] != nil || env["IDTAP_OPEN"] != nil {
+                // Use the stored session: list the library, optionally open one by id and report.
+                await model.restoreSession()
+                guard model.user != nil else { log("demo: not signed in"); exit(2) }
+                await model.refreshLibrary()
+                if env["IDTAP_LIST"] != nil {
+                    for t in model.library.prefix(400) { log("list: \(t.id)  \(t.title)  [\(t.instrumentation.joined(separator: ","))] audio=\(t.audioID ?? "-") edit=\(t.canEdit)") }
+                    exit(0)
+                }
+                guard let id = env["IDTAP_OPEN"], let s = model.library.first(where: { $0.id == id }) else { log("demo: id not in library"); exit(2) }
+                summary = s
+            } else if let path = env["IDTAP_PIECE"] {
                 // A raw transcription document, or a contract fixture wrapping one in `pieceJson`.
                 let url = URL(fileURLWithPath: path)
                 guard var data = try? Data(contentsOf: url) else { log("demo: cannot read \(url.path)"); exit(2) }
@@ -155,11 +166,18 @@ struct RootView: View {
                 (model.client as? DemoAwareClient)?.localDocuments[id] = data
                 summary = TranscriptionSummary(id: id, title: url.lastPathComponent, audioID: nil, instrumentation: [],
                                                ragaName: nil, userID: nil, dateModified: nil, canEdit: false)
-            } else if env["IDTAP_DEMO"] == nil { return }
+            } else if env["IDTAP_DEMO"] == nil && env["IDTAP_OPEN"] == nil { return }
             log("demo: opening \(summary.title)")
             await model.open(summary)
             guard let doc = model.document else { log("demo: open failed: \(model.lastError ?? "?")"); exit(2) }
             log("demo: status=\(doc.status) ready=\(doc.isReady)")
+            if let p = doc.piece, let m = p.model {
+                let counts = m.phraseGrid.enumerated().map { t, phrases in "track\(t): \(phrases.count) phrases, \(phrases.reduce(0) { $0 + $1.trajectoryGrid[0].count }) trajs on string 0" }
+                log("demo: model \(counts.joined(separator: "; ")); durTot=\(m.durTot ?? -1) raga=\(m.raga.name) fund=\(m.raga.fundamental) excerpt=\(String(describing: m.excerptRange))")
+                let pts = p.display.trajectories.filter { !$0.isSilent }.prefix(3).map { "\($0.id.prefix(6)) \($0.points.count)pts t=\($0.points.first?.t ?? -1)..\($0.points.last?.t ?? -1) lf=\($0.points.first?.lf ?? -1)" }
+                log("demo: first display trajs: \(pts)")
+                log("demo: viewport \(doc.viewport.timeStart)-\(doc.viewport.timeEnd) lf \(doc.viewport.logFreqMin)-\(doc.viewport.logFreqMax); spectrogram=\(doc.spectrogram.map { "\($0.rows)x\($0.cols) dur \($0.duration)" } ?? "none") melograph chunks=\(doc.melograph?.chunks.count ?? -1)")
+            }
             if let p = doc.piece {
                 log("demo: piece '\(p.title)' dur=\(p.duration) fund=\(p.fundamental) tracks=\(p.tracks.map { $0.name }) trajs=\(p.display.trajectories.count) markers=\(p.display.markers.count) segments=\(p.score.tracks.map { $0.strings.map { $0.segments.count } }) pulses=\(p.score.meterPulses.count) tuning=\(p.score.tuningTones.map { $0.label })")
             }

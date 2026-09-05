@@ -198,6 +198,10 @@ public final class TimelineView: TimelinePlatformView {
     // MARK: - Internals
 
     private let spectrogramLayer = CAMetalLayer()
+    /// The CoreGraphics pass (melograph, transcription, markers, handles, plates). A sublayer
+    /// of its own, ordered above the Metal spectrogram: the view's own backing contents would
+    /// sit BELOW every sublayer, which hid the transcription whenever a spectrogram was shown.
+    private let contentLayer = CALayer()
     private let overlayLayer = CALayer()
     private let blockPlayheadLayer = CALayer()
     private var dotLayers: [CALayer] = []
@@ -244,6 +248,15 @@ public final class TimelineView: TimelinePlatformView {
         spectrogramLayer.device = spectrogramRenderer?.device
         spectrogramLayer.presentsWithTransaction = true
         hostLayer.addSublayer(spectrogramLayer)
+
+        contentLayer.actions = noImplicitActions
+        contentDelegate.view = self
+        contentLayer.delegate = contentDelegate
+        contentLayer.needsDisplayOnBoundsChange = true
+        #if canImport(AppKit)
+        contentLayer.isGeometryFlipped = true
+        #endif
+        hostLayer.addSublayer(contentLayer)
 
         overlayLayer.actions = noImplicitActions
         hostLayer.addSublayer(overlayLayer)
@@ -346,6 +359,8 @@ public final class TimelineView: TimelinePlatformView {
             spectrogramLayer.contentsScale = scale
             spectrogramLayer.drawableSize = CGSize(width: max(bounds.width * scale, 1),
                                                    height: max(bounds.height * scale, 1))
+            contentLayer.frame = bounds
+            contentLayer.contentsScale = scale
             overlayLayer.frame = bounds
             overlayLayer.contentsScale = scale
             if let host = hostingLayer { disableImplicitActionsRecursively(host) }
@@ -370,12 +385,8 @@ public final class TimelineView: TimelinePlatformView {
         withoutImplicitAnimations {
             renderSpectrogram()
             if let host = hostingLayer { disableImplicitActionsRecursively(host) }
-            #if canImport(AppKit)
-            setNeedsDisplay(bounds)
-            displayIfNeeded()
-            #else
-            setNeedsDisplay()
-            #endif
+            contentLayer.setNeedsDisplay()
+            contentLayer.displayIfNeeded()
             updatePlayhead()
         }
     }
@@ -392,17 +403,14 @@ public final class TimelineView: TimelinePlatformView {
         renderer.render(to: spectrogramLayer, viewport: viewport, shading: shading)
     }
 
-    #if canImport(AppKit)
-    public override func draw(_ dirtyRect: CGRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        drawContents(in: ctx)
+    /// Delegate for `contentLayer`: the layer is geometry-flipped on macOS and top-left native
+    /// on iOS, so the context is y-down either way.
+    private let contentDelegate = ContentLayerDelegate()
+    fileprivate final class ContentLayerDelegate: NSObject, CALayerDelegate {
+        weak var view: TimelineView?
+        func draw(_ layer: CALayer, in ctx: CGContext) { view?.drawContents(in: ctx, flipped: true) }
+        func action(for layer: CALayer, forKey event: String) -> CAAction? { NSNull() }
     }
-    #else
-    public override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        drawContents(in: ctx)
-    }
-    #endif
 
     /// Paints everything the CoreGraphics pass owns into `ctx`. `flipped` is false for a plain
     /// bitmap context (the snapshot and the tests), true for a view's context.
@@ -501,11 +509,8 @@ public final class TimelineView: TimelinePlatformView {
     public func redrawContentsPublic() {
         guard bounds.width > 1 else { return }
         withoutImplicitAnimations {
-            #if canImport(AppKit)
-            setNeedsDisplay(bounds); displayIfNeeded()
-            #else
-            setNeedsDisplay()
-            #endif
+            contentLayer.setNeedsDisplay()
+            contentLayer.displayIfNeeded()
         }
     }
 
@@ -956,15 +961,12 @@ public final class TimelineView: TimelinePlatformView {
         }
         if let s0 = selectionRectStart {
             selectionRect = CGRect(x: min(s0.x, p.x), y: min(s0.y, p.y), width: abs(p.x - s0.x), height: abs(p.y - s0.y))
-            withoutImplicitAnimations { setNeedsDisplay(bounds); displayIfNeeded() }
+            redrawContentsPublic()
             return
         }
         guard draggingHandle != nil else { return }
         dragGhost = p
-        withoutImplicitAnimations {
-            setNeedsDisplay(bounds)
-            displayIfNeeded()
-        }
+        redrawContentsPublic()
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -1181,7 +1183,7 @@ public final class TimelineView: TimelinePlatformView {
     /// Redraws the CoreGraphics content only — used while a finger is down, where the
     /// spectrogram and the playhead have not changed.
     private func redrawContents() {
-        withoutImplicitAnimations { setNeedsDisplay() }
+        withoutImplicitAnimations { contentLayer.setNeedsDisplay(); contentLayer.displayIfNeeded() }
     }
 
     @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
