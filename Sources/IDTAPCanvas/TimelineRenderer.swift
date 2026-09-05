@@ -41,7 +41,8 @@ public struct TimelineRenderer {
                      viewport: Viewport,
                      cache: DisplayCache?,
                      melograph: MelographData? = nil,
-                     selection: Set<String> = []) {
+                     selection: Set<String> = [],
+                     region: ClosedRange<Double>? = nil) {
         ctx.saveGState()
         if !flipped {
             ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
@@ -60,8 +61,11 @@ public struct TimelineRenderer {
                 drawTrajectories(in: ctx, rect: rect, viewport: viewport, cache: cache, selection: selection)
             }
             if options.markers {
-                drawMarkers(in: ctx, rect: rect, viewport: viewport, cache: cache)
+                drawMarkers(in: ctx, rect: rect, viewport: viewport, cache: cache, selection: selection)
             }
+        }
+        if let region {
+            drawRegion(in: ctx, rect: rect, viewport: viewport, region: region, alreadyFlipped: true)
         }
         ctx.restoreGState()
     }
@@ -215,7 +219,8 @@ public struct TimelineRenderer {
 
     // MARK: - Markers
 
-    public func drawMarkers(in ctx: CGContext, rect: CGRect, viewport: Viewport, cache: DisplayCache) {
+    public func drawMarkers(in ctx: CGContext, rect: CGRect, viewport: Viewport, cache: DisplayCache,
+                            selection: Set<String> = []) {
         let indices = cache.markerIndices(from: viewport.timeStart, to: viewport.timeEnd)
         for i in indices {
             let m = cache.markers[i]
@@ -251,23 +256,31 @@ public struct TimelineRenderer {
             case .vowel, .consonant:
                 // renderVowel / renderEndingConsonant: 15 pt, centred, 14 pt above the curve.
                 // Devanagari and IPA arrive as plain text; CoreText substitutes the fonts.
+                // The web app strokes a selected trajectory's phoneme in the track's selection
+                // colour and leaves the fill black; so does this.
                 guard options.phonemes, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
                 let p = viewport.point(time: m.time, logFreq: lf, in: rect)
+                let isSelected = m.isSelected(in: selection)
+                let stroke = isSelected ? style.color(track: m.layer, string: 0, selected: true)
+                                        : style.phonemeStrokeColor
+                let strokeWidth = isSelected ? max(style.phonemeStrokeWidth, 1) : style.phonemeStrokeWidth
                 drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y - 14),
                          size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
-                         strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
+                         strokeColor: stroke, strokeWidth: strokeWidth)
             default:
-                drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m)
+                drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m,
+                                selected: m.isSelected(in: selection))
             }
         }
     }
 
     /// Pluck / dampen / hammer / krintin / chikari, drawn at the trajectory's pitch, following
     /// TranscriptionLayer.vue's glyphs so the two implementations read the same.
-    private func drawGlyphMarker(in ctx: CGContext, rect: CGRect, viewport: Viewport, marker m: DisplayMarker) {
+    private func drawGlyphMarker(in ctx: CGContext, rect: CGRect, viewport: Viewport, marker m: DisplayMarker,
+                                 selected: Bool = false) {
         guard let lf = m.logFreq else { return }
         let p = viewport.point(time: m.time, logFreq: lf, in: rect)
-        let color = style.color(track: m.layer, string: 0, selected: false)
+        let color = style.color(track: m.layer, string: 0, selected: selected)
         ctx.saveGState()
         ctx.setStrokeColor(color)
         ctx.setFillColor(color)
@@ -383,6 +396,73 @@ public struct TimelineRenderer {
         }
         ctx.setFillColor(style.playheadColor.idtapWithAlpha(style.playheadAlpha))
         ctx.fill(CGRect(x: x0, y: rect.minY, width: max(x1 - x0, 1), height: rect.height))
+        ctx.restoreGState()
+    }
+
+    // MARK: - Loop region
+
+    /// The loop / speed region: a translucent wash between the two times with solid edges.
+    /// Drawn synchronously with everything else; it has no animation and no handles that follow
+    /// the pointer — a drag redraws it where the finger is and stops there.
+    public func drawRegion(in ctx: CGContext, rect: CGRect, viewport: Viewport,
+                           region: ClosedRange<Double>, alreadyFlipped: Bool = false) {
+        guard viewport.intersectsTimeRange(region.lowerBound, region.upperBound) else { return }
+        ctx.saveGState()
+        if !alreadyFlipped, !flipped {
+            ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
+            ctx.scaleBy(x: 1, y: -1)
+        }
+        let x0 = viewport.x(forTime: region.lowerBound, in: rect)
+        let x1 = viewport.x(forTime: region.upperBound, in: rect)
+        let clipped = CGRect(x: max(min(x0, x1), rect.minX), y: rect.minY,
+                             width: min(max(x0, x1), rect.maxX) - max(min(x0, x1), rect.minX),
+                             height: rect.height)
+        ctx.setFillColor(style.regionColor.idtapWithAlpha(style.regionAlpha))
+        ctx.fill(clipped)
+        ctx.setStrokeColor(style.regionColor)
+        ctx.setLineWidth(style.regionEdgeWidth)
+        ctx.setLineDash(phase: 0, lengths: [])
+        for x in [x0, x1] where x >= rect.minX - 1 && x <= rect.maxX + 1 {
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x.rounded() + 0.5, y: rect.minY))
+            ctx.addLine(to: CGPoint(x: x.rounded() + 0.5, y: rect.maxY))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    // MARK: - Tooltip
+
+    /// Size of the tooltip plate for `text` — the view uses it to place the plate in a corner.
+    public func tooltipSize(_ text: String) -> CGSize {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let width = lines.map { textWidth($0, size: style.tooltipFontSize) }.max() ?? 0
+        let lineHeight = style.tooltipFontSize * 1.35
+        return CGSize(width: width + style.tooltipPadding * 2,
+                      height: lineHeight * CGFloat(lines.count) + style.tooltipPadding * 2)
+    }
+
+    /// Draws the tooltip plate filling `rect`. The view puts `rect` in a fixed corner and never
+    /// moves it with the pointer: a plate that follows the mouse is exactly the kind of motion
+    /// this package avoids.
+    public func drawTooltip(_ text: String, in ctx: CGContext, rect: CGRect) {
+        ctx.saveGState()
+        if !flipped {
+            ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
+            ctx.scaleBy(x: 1, y: -1)
+        }
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        let plate = CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+        ctx.addPath(plate)
+        ctx.setFillColor(style.tooltipBackground)
+        ctx.fillPath()
+        let lineHeight = style.tooltipFontSize * 1.35
+        for (i, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            drawText(String(line), in: ctx,
+                     at: CGPoint(x: rect.minX + style.tooltipPadding,
+                                 y: rect.minY + style.tooltipPadding + lineHeight * (CGFloat(i) + 0.5)),
+                     size: style.tooltipFontSize, color: style.tooltipTextColor, anchor: .leftMiddle)
+        }
         ctx.restoreGState()
     }
 
