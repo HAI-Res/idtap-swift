@@ -1,6 +1,6 @@
 # HANDOFF — IDTAPCore
 
-Updated: 2026-09-05, eleventh pass (worker `swift-core`, branch `pkg/core`)
+Updated: 2026-09-05, twelfth pass (worker `swift-core`, branch `pkg/core`)
 
 ## State
 
@@ -312,6 +312,33 @@ one phrase edited):
   non-overlapping (the `addMeter` rule); assemblages naming existing phrases. `settleAfterEdit`
   repairs the timing class; identity problems (duplicate ids) it cannot. Note the contract
   fixtures reuse ids on purpose and report exactly that class.
+
+### Contract proposals and the extractor (twelfth pass)
+
+- **`Fixtures/contract-proposals/`** (see its README and `PROPOSALS-entry.md`, the PROP-5
+  text to carry to idtap-contract): eight `edit/` fixtures (piece before, operation in the
+  web's vocabulary, observables after — durations, phrase starts, per-string shapes,
+  durArrays, pitch frequencies, articulations, surviving ids) for delete, silent/fixed insert,
+  phrase division inside a silence and snapped to a trajectory end, division deletion, inner
+  and end drag dots; two `raga/` fixtures for the RAGA-2 rule-set/ratios count mismatch (more
+  rules than ratios, fewer). `ContractProposalTests` regenerates them with
+  `IDTAP_WRITE_PROPOSALS=1` and otherwise checks they are current and that every edit fixture
+  replays from its JSON to its expected block. `JSONValue.serialized(pretty:)` was added for
+  the files.
+- **Extractor** (server/extract.ts `DN_Extractor`, row construction only, no workbook):
+  `Extractor(piece:options:)` with `ExtractOptions{segmentation: .userDefined/.silence/
+  .chikari/.melodicDiscontinuity, pitchRepresentation, endSequenceLength = 3, track}`;
+  `segments`, `segmentOutputs` (pitch sequences: silences dropped, repeats only when
+  re-articulated), `allEnds`, `uniqueEnds` (most frequent first), `uniqueEndsDict`,
+  `backPropagatedFromEndsPitchSubSegments`, `evenlyInserted…`; the five sheets of
+  `createWorkbook` as `ExcelSheet{title, rows: [[ExcelCell]]}` (rows 1–6 boilerplate, row 7
+  header, data from row 8, columns A–B blank, C–E segment/start/end as `displayTime`);
+  `Piece.excelRows(options:)` and `Piece.jsonExport(options:)` (`{segmentation,
+  pitchRepresentation, endSequenceLength, segments, sheets}`). The scale-degree
+  representations refuse a raga with two variants of one swara, as the reference does; chikari
+  segmentation is sitar-only and, as in the reference, raises when segments are computed.
+  Note for the integrator: the request called this a "per-trajectory row" export; extract.ts is
+  the ending-sequences spreadsheet, and that is what was ported.
 
 **Not ported (M4 later):** the selection model (app-side by decision).
 
