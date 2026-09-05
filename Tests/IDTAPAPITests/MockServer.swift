@@ -1,0 +1,214 @@
+import Foundation
+import Network
+@testable import IDTAPAPI
+
+/// A stand-in for swara.studio on 127.0.0.1.
+///
+/// It implements the handful of routes this package uses, with the server's actual quirks:
+/// JSON-literal query values, the `sid` cookie as the only identity, the sliding
+/// `Set-Cookie` re-issue, `X-IDTAP-Client` on mutations, and byte-range media. Every
+/// request is recorded so tests can assert on what went over the wire — which is the whole
+/// point, since "did we send the cookie" is not observable from the response.
+///
+/// The real server is never contacted by the test suite.
+final class MockServer: @unchecked Sendable {
+    struct RecordedRequest {
+        var method: String
+        var path: String
+        var query: [String: String]
+        var headers: [String: String]
+        var body: Data
+        var cookieSID: String? {
+            guard let raw = headers["cookie"] else { return nil }
+            return Transport.sidCookie(inSetCookie: raw)
+        }
+    }
+
+    private let queue = DispatchQueue(label: "mock.server")
+    private var listener: NWListener?
+    private(set) var port: UInt16 = 0
+    private let lock = NSLock()
+    private var _requests: [RecordedRequest] = []
+
+    var requests: [RecordedRequest] {
+        lock.lock(); defer { lock.unlock() }
+        return _requests
+    }
+    func requests(path: String) -> [RecordedRequest] { requests.filter { $0.path == path } }
+    func clearRequests() { lock.lock(); _requests = []; lock.unlock() }
+
+    // --- fixture state the tests set up ---
+    var validToken = "session.jwt.v1"
+    /// Set to hand out a rotated token on the next response (the sliding-session re-issue).
+    var reissueToken: String?
+    /// code → (verifier challenge, user JSON) for /session/desktop/exchange.
+    var pendingCodes: [String: String] = [:]      // code → expected challenge
+    var exchangeUser: [String: Any] = ["sub": "google-sub", "uid": "507f1f77bcf86cd799439011",
+                                       "email": "jon@example.com", "name": "Jon Myers"]
+    var meDocument: [String: Any] = ["_id": "507f1f77bcf86cd799439011", "sub": "google-sub",
+                                     "email": "jon@example.com", "name": "Jon Myers"]
+    var transcriptionsJSON = "[]"
+    var oneTranscriptionJSON = #"{"_id":"abc","title":"one"}"#
+    var raagRuleJSON = #"{"rules":{},"updatedDate":"2024-01-01T00:00:00.000Z"}"#
+    var audioRecordingJSON = #"{"_id":"rec","duration":1234.5,"title":"a recording"}"#
+    /// server path → bytes, for the static media routes.
+    var staticFiles: [String: Data] = [:]
+    /// Paths that should drop the connection mid-body exactly once, to exercise resume.
+    var truncateOnce: Set<String> = []
+    /// Paths that should answer 404.
+    var missing: Set<String> = []
+    /// When false, /session/me answers 401 (an expired or revoked token).
+    var sessionValid = true
+
+    var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
+
+    func start() throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        params.allowLocalEndpointReuse = true
+        let listener = try NWListener(using: params)
+        self.listener = listener
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            connection.start(queue: self.queue)
+            serveOneRequest(on: connection, queue: self.queue) { head, body, respond in
+                self.route(head: head, body: body, connection: connection, respond: respond)
+            }
+        }
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 5)
+        port = listener.port?.rawValue ?? 0
+    }
+
+    func stop() { listener?.cancel(); listener = nil }
+
+    // MARK: - routing
+
+    private func route(head: HTTPRequestHead, body: Data, connection: NWConnection,
+                       respond: @escaping (Data) -> Void) {
+        lock.lock()
+        _requests.append(RecordedRequest(method: head.method, path: head.path, query: head.query,
+                                         headers: head.headers, body: body))
+        lock.unlock()
+
+        let sid = head.headers["cookie"].flatMap { Transport.sidCookie(inSetCookie: $0) }
+        let authed = sid == validToken && sessionValid
+
+        // Sliding session: hand back a fresh cookie once, exactly as server.ts:213-222 does
+        // past half the token's life.
+        var extra: [String: String] = [:]
+        if authed, let next = reissueToken {
+            extra["Set-Cookie"] = "sid=\(next); Path=/; HttpOnly; SameSite=Lax; Expires=Wed, 09 Jun 2027 10:18:14 GMT"
+            reissueToken = nil
+            validToken = next
+        }
+
+        func json(_ status: Int, _ text: String) -> Data {
+            HTTPResponseBuilder.json(status: status, Data(text.utf8), extraHeaders: extra)
+        }
+
+        // requireCsrfHeader (server.ts:246-252) on mutations.
+        let isMutation = ["/updateTranscription", "/session/logout"].contains(head.path)
+        if isMutation && head.headers["x-idtap-client"] != "web" {
+            respond(json(403, #"{"error":"missing client header"}"#)); return
+        }
+
+        switch (head.method, head.path) {
+        case ("POST", "/session/desktop/exchange"):
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let code = obj["code"] as? String, let verifier = obj["code_verifier"] as? String else {
+                respond(json(400, #"{"error":"invalid_request"}"#)); return
+            }
+            guard let expected = pendingCodes.removeValue(forKey: code),
+                  PKCE.challenge(for: verifier) == expected else {
+                respond(json(401, #"{"error":"invalid_grant"}"#)); return
+            }
+            let payload: [String: Any] = ["token": validToken, "user": exchangeUser]
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: payload), encoding: .utf8)!))
+
+        case ("GET", "/session/me"):
+            guard authed else { respond(json(401, #"{"error":"not authenticated"}"#)); return }
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: meDocument), encoding: .utf8)!))
+
+        case ("POST", "/session/logout"):
+            var h = extra
+            h["Set-Cookie"] = "sid=; Path=/; Max-Age=0"
+            respond(HTTPResponseBuilder.json(status: 200, Data(#"{"ok":true}"#.utf8), extraHeaders: h))
+
+        case ("GET", "/getAllTranscriptions"):
+            // The server JSON.parses these; a client that forgets the quotes gets a 500.
+            guard let key = head.query["sortKey"], key.hasPrefix("\""), key.hasSuffix("\""),
+                  let dir = head.query["sortDir"], Int(dir) != nil else {
+                respond(json(500, #"{"error":"SyntaxError: Unexpected token in JSON"}"#)); return
+            }
+            respond(json(200, transcriptionsJSON))
+
+        case ("POST", "/getOneTranscription"):
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  obj["_id"] != nil else { respond(json(400, "{}")); return }
+            respond(json(200, oneTranscriptionJSON))
+
+        case ("GET", "/getRaagRule"):
+            respond(json(200, raagRuleJSON))
+
+        case ("GET", "/getAudioRecording"):
+            guard head.query["_id"] != nil else { respond(json(400, "{}")); return }
+            respond(json(200, audioRecordingJSON))
+
+        case ("POST", "/updateTranscription"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
+
+        case ("HEAD", _), ("GET", _):
+            serveStatic(head: head, connection: connection, extra: extra, respond: respond)
+
+        default:
+            respond(HTTPResponseBuilder.response(status: 404, headers: extra))
+        }
+    }
+
+    private func serveStatic(head: HTTPRequestHead, connection: NWConnection,
+                             extra: [String: String], respond: @escaping (Data) -> Void) {
+        guard !missing.contains(head.path), let bytes = staticFiles[head.path] else {
+            respond(HTTPResponseBuilder.response(status: 404, headers: extra)); return
+        }
+        var headers = extra
+        headers["Cache-Control"] = "no-store"
+        headers["Accept-Ranges"] = "bytes"
+
+        if head.method == "HEAD" {
+            headers["Content-Length"] = String(bytes.count)
+            respond(HTTPResponseBuilder.response(status: 200, headers: headers, body: Data()))
+            return
+        }
+
+        var slice = bytes
+        var status = 200
+        if let range = head.headers["range"], range.hasPrefix("bytes=") {
+            let from = Int(range.dropFirst("bytes=".count).split(separator: "-").first ?? "0") ?? 0
+            guard from <= bytes.count else {
+                respond(HTTPResponseBuilder.response(status: 416, headers: headers)); return
+            }
+            slice = bytes.subdata(in: from..<bytes.count)
+            status = 206
+            headers["Content-Range"] = "bytes \(from)-\(bytes.count - 1)/\(bytes.count)"
+        }
+
+        if truncateOnce.contains(head.path) {
+            truncateOnce.remove(head.path)
+            // Promise the full length, send half, hang up: the client must resume from
+            // exactly where it stopped rather than starting over.
+            headers["Content-Length"] = String(slice.count)
+            let half = slice.prefix(max(1, slice.count / 2))
+            let response = HTTPResponseBuilder.response(status: status, headers: headers, body: Data(half))
+            connection.send(content: response, completion: .contentProcessed { _ in
+                connection.forceCancel()
+            })
+            return
+        }
+
+        respond(HTTPResponseBuilder.response(status: status, headers: headers, body: slice))
+    }
+}

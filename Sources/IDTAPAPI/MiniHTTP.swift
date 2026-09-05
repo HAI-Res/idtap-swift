@@ -56,7 +56,9 @@ enum HTTPResponseBuilder {
     static func response(status: Int, headers: [String: String] = [:], body: Data = Data()) -> Data {
         var head = "HTTP/1.1 \(status) \(reasons[status] ?? "Status")\r\n"
         var all = headers
-        all["Content-Length"] = String(body.count)
+        // A HEAD reply carries the length of the body it *would* have sent, so an explicit
+        // Content-Length wins over the (empty) body we are actually writing.
+        if all["Content-Length"] == nil { all["Content-Length"] = String(body.count) }
         all["Connection"] = "close"
         for (k, v) in all.sorted(by: { $0.key < $1.key }) { head += "\(k): \(v)\r\n" }
         head += "\r\n"
