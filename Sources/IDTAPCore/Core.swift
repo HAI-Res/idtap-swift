@@ -1,14 +1,15 @@
-// IDTAPCore — STUB. The IDTAPCore worker replaces this with the model port.
+// IDTAPCore — the IDTAP domain model in Swift.
 //
-// Public surface the app integrates against (see docs/briefs/core.md):
-//   Piece.fromJSON(data) / piece.toJSON()
-//   Pitch, Trajectory, Phrase, Raga, Meter, Group, Section, Assemblage, Automation, Articulation
-//   ScoreBuilder.build(piece) -> Score
-//   DisplayModel.build(piece) -> DisplayPiece   (added at integration; Canvas owns DisplayPiece)
+// Public surface the app integrates against (see docs/briefs/core.md and HANDOFF.md):
+//   Piece.fromJSON(json, ragaRules:) / piece.toJSON()
+//   Pitch, Trajectory, Phrase, Raga, Meter, Group, Chikari, Automation, Articulation
+//   ScoreBuilder.build(piece) -> IDTAPScore.Score
+//   DisplayDescription.build(piece) -> DisplayDescription   (the integrator maps it to
+//                                                            IDTAPCanvas.DisplayPiece)
 
 import Foundation
 import IDTAPScore
 
 public enum IDTAPCore {
-    public static let version = "0.0.0-stub"
+    public static let version = "0.1.0"
 }

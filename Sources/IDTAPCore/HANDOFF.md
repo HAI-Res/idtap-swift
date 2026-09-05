@@ -1,0 +1,145 @@
+# HANDOFF — IDTAPCore
+
+Updated: 2026-09-05 (worker `swift-core`, branch `pkg/core`)
+
+## State
+
+M1 reached. `swift build && swift test --filter IDTAPCoreTests`: **98 tests, 0 failures**.
+Every idtap-contract fixture file passes (62 files under `fixtures/`: pitch 23, raga 6,
+trajectory 19, phrase 2, piece 5, articulation 1, automation 1, chikari 2, group 1, meter 2).
+The conformance harness skips with a message when the checkout is absent and hard-fails under
+`REQUIRE_CONTRACT=1`. `Sources/IDTAPScore/Score.swift` was **not** modified.
+
+## Public surface
+
+| Type / function | Notes |
+|---|---|
+| `JSONValue` (`JSON/JSONValue.swift`) | Value tree; `parse(Data)`, `serialized()`. Numbers re-encode with JavaScript `Number::toString` digits (`jsNumberString`). |
+| `WireDate`, `WireObjectID` | ISO-8601 / `{"$date"}` / epoch ms in; ISO UTC `Z` with milliseconds out. `{"$oid"}` or string in; string out. |
+| `Pitch`, `Raga`, `Trajectory`, `Phrase`, `Piece`, `Meter`, `Pulse`, `PulseStructure`, `Articulation`, `Automation`, `Chikari`, `Group` | Value types; relationships by `uniqueId`. Every one has `fromJSON` / `toJSON` and keeps unknown keys in `extra`. |
+| `Piece.fromJSON(_ json: JSONValue, ragaRules: JSONValue? = nil) -> Piece` | The healing loader. `ragaRules` is the `/getRaagRule` response (envelope or bare), grafted into the raga JSON before decoding, as `EditorComponent.vue` does. |
+| `piece.toJSON() -> JSONValue` | Canonical stripped form: no `durArray`, `sectionCategorization`, `sectionStarts`, `sectionStartsGrid`, `phrases`, `collections`; phrase `raga` stripped; trajectory `name`/`tags` stripped; chikari `pitches` stripped. |
+| `ScoreBuilder.build(_ piece: Piece, sampleInterval: Double = 0.005) -> IDTAPScore.Score` | See below. Also public: `ScoreBuilder.meterPulses(_:)`, `.tuningTones(_:)`, `.voice(for:)`, `.vowelIndex(_:)`, `.vowelNames`, `.articulationAmplitudes`. |
+| `DisplayDescription.build(_ piece: Piece, minDrawDur: Double = 0.01) -> DisplayDescription` | See below. Also public: `DisplayDescription.sample(_:start:minDrawDur:)`, `.sargamLines(_:)`. |
+
+### ScoreBuilder (port of the scheduling half of `Synths.vue`)
+
+- One `ScoreTrack` per `piece.instrumentation` entry, in order. `instrument` is the synthesised
+  voice (`voice(for:)`: sitar/sarangi/vocal M/vocal F themselves; violin, esraj, bansuri,
+  shehnai, harmonium → sarangi; the plucked rest → sitar); `instrumentationName` keeps the
+  original string.
+- Strings: two for sitar and sarangi (`trajectoryGrid[0]` and `[1]`), one otherwise. Each string
+  is `piece.allTrajectories(track:stringIdx:)` laid end to end from 0 (`getStarts(durTots)`,
+  exactly the web's time base). Zero/NaN-duration trajectories are skipped.
+- `id == 12` → `ScoreSegment(silent: true, trajectoryID: 12)`. Otherwise
+  `max(2, round(durTot / 5 ms))` points of `compute(x, logScale: true)` (log2 Hz, **no**
+  transposition — the engine applies it), point i at `x = i / (count − 1)`.
+- `gain`: only for vocal and sarangi voices, only when the trajectory has an automation lane, and
+  elided (nil) when the lane is unity. Sampled from `Automation.valueAtX` on the same grid as
+  `logFreq` (same count). Range 0…1; the web's Klatt scaled it by 0.125 — that is the engine's
+  voice level, not the score's.
+- Articulations: `"0.00"`-style keys × `durTot` + segment start; amplitudes pluck 0.5,
+  hammer-off 0.5, hammer-on 0.3, slide 0.1, dampen 0 (n/a), consonant 0. Sorted by time. Emitted
+  for every non-silent trajectory on every voice (vocal trajectories normally have none).
+- `vowel`: vocal voices only; index into `["a","ā","i","ī","u","ū","ē","ai","ō","au","_"]`
+  (same order as `idtap_vowel_index` / `vowels.cpp`); nil when absent or unknown.
+  `ScoreBuilderTests.testVowelTableMatchesTheEngineOrder` pins the table to `Trajectory.vIsos`;
+  the cross-package check against `idtap_vowel_index` belongs in IDTAPAudioTests (todo for the
+  integrator, one test).
+- `fromSilence` / `toSilence`: first/last on the string, or neighbour `id == 12`
+  (Synths.vue:1065-1080 semantics over the whole string).
+- Chikari (`ScoreInstrument.sitar` tracks only): `frequencies` = `raga.chikariPitches` non-nil
+  in order (Sa₂, Sa₁, Pa₁ if the raga has pa, Ga₁ if exactly one ga variant); `strums` at
+  `phrase.startTime + Number(key)` for every `phrase.chikaris` key, mask = all present strings,
+  delay 0.01, amplitude 0.5, sorted.
+- `meterPulses`: every `lowestLayer == 0` pulse of every meter; `isVibhag` when the running
+  matra index mod the cycle length hits a boundary of `hierarchy[0]` (array) or the tala
+  preset's; a flat hierarchy yields no vibhags (as the web). Merged and sorted.
+- `tuningTones`: `raga.getPitches(low: f, high: 2f)` minus the upper Sa, labelled with
+  `sargamLetter`.
+- `duration = piece.durTot`.
+
+### DisplayDescription (Core-local twin of `IDTAPCanvas.DisplayPiece`)
+
+Same shape, same field names, so the integrator adapts field by field:
+
+| Core | Canvas |
+|---|---|
+| `DisplayDescription` {duration, trajectories, sargamLines, markers} | `DisplayPiece` |
+| `DisplayDescription.Polyline` {id, track, string, points, trajectoryID, isSilent} | `DisplayTrajectory` |
+| `DisplayDescription.Point` {t, lf} | `SIMDPoint` |
+| `DisplayDescription.SargamLine` {logFreq, label, rank} | `SargamLine` |
+| `DisplayDescription.Marker` {kind, time, logFreq?, text?, layer} | `DisplayMarker` (same `Kind` case names) |
+
+- Polylines: `makeTrajData` (TranscriptionLayer.vue:3318) — `max(2, round(durTot / 0.01))`
+  points `linSpace`d over `[start, end]`, `lf = compute(x, logScale: true)`. Times are
+  `phrase.startTime` + cumulative `durTot` within the string. Silent trajectories are listed
+  with `isSilent: true` and no points. Two strings for sitar/sarangi, one otherwise.
+- Markers (sorted by time): `phraseDivision` at every `phrase.startTime` (layer = track),
+  `sectionStart` when `isSectionStart`, `chikari` at `startTime + key`, `pluck` / `dampen` /
+  `hammerOn` / `hammerOff` / `slide` at the articulation's absolute time and the trajectory's
+  log-frequency there (`text` = stroke when present), `vowel` / `consonant` for vocal tracks from
+  the trajectory fields (start consonant at the start, end consonant at the end), `meterPulse`
+  for every pulse of every meter with `layer = pulse.lowestLayer`. `krintin`, `sargamLabel`,
+  `bol` are not emitted yet.
+- Sargam lines: `raga.getPitches(low: 75, high: 2400)`, `rank` 0 = sa, 1 = pa, 2 = other.
+
+## Ported / stubbed / not ported
+
+- **Ported with reference-checked values:** Pitch (all), Raga (`stratifiedRatios` with the
+  count-mismatch guard, `getPitches`, `getFrequencies` derived from it, `pitchFromLogFreq`,
+  `chikariPitches`, sargam helpers, `graftRuleSet`), Trajectory (13 shapes bit-for-bit against
+  goldens dumped from `trajectory.ts`, default durArrays, implied articulations, consonant /
+  vowel transliterations), Phrase (timing, reset, `consolidateSilentTrajs`, `allPitches`,
+  grids), Piece (constructor, the whole `fromJSON` healing order, `toJSON`, string sync,
+  duration helpers, `allTrajectories`, `allPitches`, `chikariFreqs`), Meter (load, construction
+  from hierarchy or tala preset, `allPulses`, `allCorporealPulses`, `realTimes`, `lowestLayer`,
+  `cycleDur`, `durTot`, `getPulsesPerCycle`, round-trip; goldens from `meter.ts`).
+- **Decode/encode only (opaque JSON):** `assemblageDescriptors`, `excerptRange`,
+  `sectionCatGrid` / `adHocSectionCatGrid` contents (healed by `cleanUpSectionCategorization`
+  but otherwise carried as `JSONValue`), phrase `categorizationGrid`.
+- **Not ported (by brief):** `NoteViewPhrase`, `Assemblage` behaviour, `Section` objects,
+  Meter editing operations (grow/offset/tempo/trim — M4), analysis/query helpers
+  (`trajFromTime`, `sections`, `durationsOfFixedPitches`, display-vowel helpers…).
+
+## Known divergences from the TypeScript reference (all deliberate, all commented inline)
+
+1. **String-sync uniqueId** (`Piece.ensureStringSynchronization`): when the second string is
+   empty or all-silent, `piece.ts` replaces it with a NEW silent trajectory (fresh uniqueId) on
+   every load; here an existing single silent trajectory that already spans the phrase is left
+   alone, and a replacement reuses the first existing uniqueId. This is what makes
+   `decode → encode → decode` byte-stable.
+2. **NaN heal** (`Piece.durArrayFromPhrases`): after dropping NaN-duration trajectories the
+   piece total is recomputed; the reference leaves `piece.durTot` NaN until the next call.
+3. **Dates** are rounded to milliseconds at `Piece` construction (JS precision) so a model equals
+   itself after one wire trip.
+4. **`Phrase` durArray comparison** is by value (the reference compares array identity, which
+   always rescales — by a ratio of 1 on well-formed data). Same result on real data. The one
+   contract fixture with a non-proportional `durArray` (`legacy-embedded-raga-fallback`,
+   `[1, 1]` against `durTot 2`) rescales on every decode in BOTH implementations; the round-trip
+   test pins the reference's one-decode result for it instead of stability.
+5. **`sectionCatGrid` row growth**: `piece.ts` appends one row per extra instrument even when a
+   full grid was given (a two-track piece re-saves with three rows). Preserved on purpose so a
+   re-save writes what the web would write.
+6. **Group** holds member `uniqueId`s and the JSON `num`s instead of trajectory copies;
+   `toJSON(resolving:)` writes the members back in full from the phrase.
+7. **`pitchFromLogFreq`** takes swara/oct/raised from the quantised pitch itself (idtap#26);
+   `getFrequencies` is derived from `getPitches` (idtap#25). Both are the fixed behaviour, not
+   the historical one.
+
+## Test data
+
+- Contract: `IDTAP_CONTRACT_DIR` (default `~/Documents/2026/idtap_project/idtap-contract`).
+- Real transcriptions: `RealTranscriptionTests` reads `IDTAP_FIXTURES/transcriptions/*.json`
+  and `ragas/<name>.json` (default `~/Documents/2026/idtap_project/idtap-fixtures`), decodes,
+  grafts, builds Score + DisplayDescription, prints counts and decode time, and asserts a
+  byte-stable round trip. **Not yet run** — the pull needs Jon's shell. The under-a-second
+  decode budget for a 30-minute piece is unverified until then.
+
+## Next steps
+
+1. Integrator: adapt `DisplayDescription → DisplayPiece`; add the `idtap_vowel_index` vs
+   `ScoreBuilder.vowelNames` test in IDTAPAudioTests.
+2. Jon: `bash scripts/pull-fixtures.sh`, then `swift test --filter RealTranscriptionTests` and
+   read the printed counts/timings; fix anything the real documents surface.
+3. M4: Meter editing operations, `Section`, `NoteViewPhrase`, editor queries.
