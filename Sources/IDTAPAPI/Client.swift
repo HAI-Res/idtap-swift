@@ -156,14 +156,20 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
             let data = try await transport.get("/session/me")
             let user = try IDTAPJSON.decoder().decode(SessionUser.self, from: data)
             currentUser = user
+            // Remembered so an offline cold launch knows whose cached list to read.
+            try? cache.writeUser(user, server: baseURL)
             return user
         } catch IDTAPAPIError.notSignedIn {
             transport.token = nil
             currentUser = nil
+            cache.removeUser(server: baseURL)
             return nil
         } catch {
-            // Offline: keep the token, we simply don't know the user yet.
-            return nil
+            // Offline, with a token still in hand: fall back to who we were last time, so
+            // the library can be browsed from the media cache. The server is still the
+            // authority — the next successful /session/me overwrites this.
+            currentUser = currentUser ?? cache.readUser(server: baseURL)
+            return currentUser
         }
     }
 
@@ -186,7 +192,12 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
             return try await signInUsingLoopback()
         case .customScheme:
             #if canImport(AuthenticationServices)
-            return try await signInUsingCustomScheme(using: webAuthenticator ?? WebAuthenticationSessionAuthenticator())
+            // ASWebAuthenticationSession's presentation-context conformance is main-actor
+            // isolated, so the default authenticator has to be built there.
+            let authenticator: WebAuthenticating
+            if let webAuthenticator { authenticator = webAuthenticator }
+            else { authenticator = await MainActor.run { WebAuthenticationSessionAuthenticator() } }
+            return try await signInUsingCustomScheme(using: authenticator)
             #else
             guard let webAuthenticator else { throw WebAuthError.unavailable }
             return try await signInUsingCustomScheme(using: webAuthenticator)
@@ -242,6 +253,7 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
         _ = try? await transport.sendExpectingOK(transport.makeRequest("POST", path: "/session/logout"))
         transport.token = nil
         currentUser = nil
+        cache.removeUser(server: baseURL)
     }
 
     // MARK: - documents
@@ -260,7 +272,12 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
         // nothing is editable.
         if currentUser == nil, isSignedIn { _ = await restoreSession() }
         let actor = currentUser?.uid
-        return docs.map { $0.summary(actorID: actor) }
+        let summaries = docs.map { $0.summary(actorID: actor) }
+        // Persist for offline browsing. A failure here must not fail the fetch — the user
+        // has their list, they just won't have it next time without a network.
+        try? cache.writeList(CachedTranscriptionList(fetchedAt: Date(), userID: actor, summaries: summaries),
+                             server: baseURL, userID: actor)
+        return summaries
     }
 
     public func transcriptionJSON(id: String) async throws -> Data {

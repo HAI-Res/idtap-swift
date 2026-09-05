@@ -51,6 +51,9 @@ final class MockServer: @unchecked Sendable {
     var oneTranscriptionJSON = #"{"_id":"abc","title":"one"}"#
     var raagRuleJSON = #"{"rules":{},"updatedDate":"2024-01-01T00:00:00.000Z"}"#
     var audioRecordingJSON = #"{"_id":"rec","duration":1234.5,"title":"a recording"}"#
+    var recordingMetadataJSON = "[]"
+    /// Keyed by the audioID the route is asked for.
+    var transcriptionsOfAudioFile: [String: String] = [:]
     /// server path → bytes, for the static media routes.
     var staticFiles: [String: Data] = [:]
     /// Paths that should drop the connection mid-body exactly once, to exercise resume.
@@ -61,6 +64,10 @@ final class MockServer: @unchecked Sendable {
     var sessionValid = true
     /// The server's constant allow-list (authRoutes.ts ALLOWED_DESKTOP_REDIRECTS).
     var allowedRedirects: Set<String> = [NativeAuth.callbackURL]
+    /// `users.savedSettings` and `users.defaultSettingsID`, with real state so the display
+    /// settings round trips can be asserted rather than mocked one call at a time.
+    var savedSettings: [[String: Any]] = []
+    var defaultSettingsID: String?
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
 
@@ -112,7 +119,8 @@ final class MockServer: @unchecked Sendable {
         }
 
         // requireCsrfHeader (server.ts:246-252) on mutations.
-        let isMutation = ["/updateTranscription", "/session/logout"].contains(head.path)
+        let isMutation = ["/updateTranscription", "/session/logout", "/saveDisplaySettings",
+                          "/updateDisplaySettings", "/setDefaultSettings"].contains(head.path)
         if isMutation && head.headers["x-idtap-client"] != "web" {
             respond(json(403, #"{"error":"missing client header"}"#)); return
         }
@@ -174,12 +182,64 @@ final class MockServer: @unchecked Sendable {
                   obj["_id"] != nil else { respond(json(400, "{}")); return }
             respond(json(200, oneTranscriptionJSON))
 
+        case ("GET", "/getAllAudioRecordingMetadata"):
+            // Unfiltered on the real server: it projects the whole collection.
+            respond(json(200, recordingMetadataJSON))
+
+        case ("GET", "/getAllTranscriptionsOfAudioFile"):
+            // Plain string, not a JSON literal — this route reads req.query directly.
+            guard let audioID = head.query["audioID"] else { respond(json(400, "{}")); return }
+            respond(json(200, transcriptionsOfAudioFile[audioID] ?? "[]"))
+
         case ("GET", "/getRaagRule"):
             respond(json(200, raagRuleJSON))
 
         case ("GET", "/getAudioRecording"):
             guard head.query["_id"] != nil else { respond(json(400, "{}")); return }
             respond(json(200, audioRecordingJSON))
+
+        // --- display settings (server.ts:2188-2270) ---
+
+        case ("GET", "/getSavedSettings"):
+            // Signed out is []rather than a 401.
+            guard authed else { respond(json(200, "[]")); return }
+            respond(json(200, String(data: try! JSONSerialization.data(withJSONObject: savedSettings), encoding: .utf8)!))
+
+        case ("POST", "/saveDisplaySettings"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let settings = obj["settings"] as? [String: Any] else {
+                respond(json(400, "{}")); return
+            }
+            savedSettings.append(settings)
+            respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
+
+        case ("POST", "/updateDisplaySettings"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let uniqueId = obj["uniqueId"] as? String,
+                  let settings = obj["settings"] as? [String: Any] else {
+                respond(json(400, "{}")); return
+            }
+            guard let idx = savedSettings.firstIndex(where: { $0["uniqueId"] as? String == uniqueId }) else {
+                // the server matches on the id; it does not create
+                respond(HTTPResponseBuilder.response(status: 404, headers: extra,
+                                                     body: Data("User or display settings not found".utf8)))
+                return
+            }
+            savedSettings[idx] = settings
+            respond(json(200, #"{"acknowledged":true,"matchedCount":1}"#))
+
+        case ("GET", "/getDefaultSettings"):
+            guard authed else { respond(json(200, "\"\(DisplaySettings.builtInDefaultID)\"")); return }
+            respond(json(200, "\"\(defaultSettingsID ?? DisplaySettings.builtInDefaultID)\""))
+
+        case ("POST", "/setDefaultSettings"):
+            guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let id = obj["settingsID"] as? String else { respond(json(400, "{}")); return }
+            defaultSettingsID = id
+            respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
 
         case ("POST", "/updateTranscription"):
             guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
