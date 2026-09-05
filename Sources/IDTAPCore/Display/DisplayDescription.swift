@@ -56,10 +56,14 @@ public struct DisplayDescription: Equatable, Sendable {
         /// (TranscriptionLayer.vue `renderSargam` positions 0…5: 0 below, 1 above, 2 above-left,
         /// 3 below-left, 4 above-right, 5 below-right). nil for every other kind.
         public var position: Int?
+        /// The uniqueId of the trajectory a glyph belongs to (pluck, dampen, hammer/slide,
+        /// krintin, sargam label, bol, vowel, consonant); nil for structural markers.
+        public var trajectoryID: String?
         public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0,
-                    position: Int? = nil) {
+                    position: Int? = nil, trajectoryID: String? = nil) {
             self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer
             self.position = position
+            self.trajectoryID = trajectoryID
         }
     }
 
@@ -202,11 +206,12 @@ public struct DisplayDescription: Equatable, Sendable {
             case "pluck":
                 // renderPlucks draws at the pitch at the key; keys are "0.00" in practice.
                 out.append(Marker(kind: .pluck, time: start + frac * traj.durTot,
-                                  logFreq: traj.compute(x, logScale: true), text: art.stroke, layer: track))
+                                  logFreq: traj.compute(x, logScale: true), text: art.stroke, layer: track,
+                                  trajectoryID: traj.uniqueId))
             case "dampen":
                 // renderDampener draws every dampen at the END of the trajectory.
                 out.append(Marker(kind: .dampen, time: start + traj.durTot,
-                                  logFreq: traj.compute(1, logScale: true), layer: track))
+                                  logFreq: traj.compute(1, logScale: true), layer: track, trajectoryID: traj.uniqueId))
             case "hammer-off", "hammer-on", "slide":
                 // renderKrintin: the arrow sits at the pitch just BEFORE the articulation.
                 let before = traj.compute(Swift.max(x - 0.01, 0), logScale: true)
@@ -217,7 +222,7 @@ public struct DisplayDescription: Equatable, Sendable {
                     text = traj.compute(x, logScale: true) > before ? "up" : "down"
                 }
                 out.append(Marker(kind: kind, time: start + frac * traj.durTot,
-                                  logFreq: before, text: text, layer: track))
+                                  logFreq: before, text: text, layer: track, trajectoryID: traj.uniqueId))
             default:
                 continue
             }
@@ -226,7 +231,7 @@ public struct DisplayDescription: Equatable, Sendable {
         // shows only the arrows above, this is the canvas's own affordance.
         if (7...10).contains(traj.id) {
             out.append(Marker(kind: .krintin, time: start, logFreq: traj.compute(0, logScale: true),
-                              text: traj.name, layer: track))
+                              text: traj.name, layer: track, trajectoryID: traj.uniqueId))
         }
         return out
     }
@@ -240,12 +245,12 @@ public struct DisplayDescription: Equatable, Sendable {
         var out: [Marker] = []
         if let a = traj.articulations["0.00"], a.name == "consonant" {
             out.append(Marker(kind: .consonant, time: start, logFreq: traj.compute(0, logScale: true),
-                              text: a.engTrans ?? a.stroke, layer: track))
+                              text: a.engTrans ?? a.stroke, layer: track, trajectoryID: traj.uniqueId))
         }
         if let b = traj.articulations["1.00"], b.name == "consonant" {
             out.append(Marker(kind: .consonant, time: start + traj.durTot,
                               logFreq: traj.compute(1, logScale: true),
-                              text: b.engTrans ?? b.stroke, layer: track))
+                              text: b.engTrans ?? b.stroke, layer: track, trajectoryID: traj.uniqueId))
         }
         return out
     }
@@ -264,7 +269,8 @@ public struct DisplayDescription: Equatable, Sendable {
                 if traj.startConsonant != nil, let art = traj.articulations["0.00"] {
                     text = (art.engTrans ?? art.stroke ?? "") + text
                 }
-                out.append(Marker(kind: .vowel, time: time, logFreq: logFreq, text: text, layer: t))
+                out.append(Marker(kind: .vowel, time: time, logFreq: logFreq, text: text, layer: t,
+                                  trajectoryID: traj.uniqueId))
             }
         }
         return out
@@ -277,7 +283,7 @@ public struct DisplayDescription: Equatable, Sendable {
     /// equals the previous one's. `position` is the web's placement choice from the neighbours.
     static func sargamLabels(_ trajs: [Trajectory], starts: [Double], track t: Int,
                              phraseEnds: [Double]) -> [Marker] {
-        struct Entry { var logFreq: Double; var time: Double; var text: String }
+        struct Entry { var logFreq: Double; var time: Double; var text: String; var trajectoryID: String }
         var entries: [Entry] = []
         var lastLogFreq: Double? = nil
         for (i, traj) in trajs.enumerated() where traj.id != 12 {
@@ -293,7 +299,7 @@ public struct DisplayDescription: Equatable, Sendable {
                 let logFreq = logFreqs[lfIdx]
                 if lastLogFreq != logFreq {
                     let pitch = traj.pitches[Swift.min(tpIdx, traj.pitches.count - 1)]
-                    entries.append(Entry(logFreq: logFreq, time: time, text: pitch.sargamLetter))
+                    entries.append(Entry(logFreq: logFreq, time: time, text: pitch.sargamLetter, trajectoryID: traj.uniqueId))
                 }
                 lastLogFreq = logFreq
             }
@@ -317,7 +323,7 @@ public struct DisplayDescription: Equatable, Sendable {
                 pos = nextHigher ? 5 : 4
             }
             return Marker(kind: .sargamLabel, time: s.time, logFreq: s.logFreq, text: s.text,
-                          layer: t, position: pos)
+                          layer: t, position: pos, trajectoryID: s.trajectoryID)
         }
     }
 
@@ -330,7 +336,7 @@ public struct DisplayDescription: Equatable, Sendable {
             guard let art = traj.articulations["0.00"], art.name == "pluck",
                   let bol = art.strokeNickname, !bol.isEmpty,
                   let logFreq = traj.logFreqs.first, logFreq.isFinite else { continue }
-            out.append(Marker(kind: .bol, time: starts[i], logFreq: logFreq, text: bol, layer: t))
+            out.append(Marker(kind: .bol, time: starts[i], logFreq: logFreq, text: bol, layer: t, trajectoryID: traj.uniqueId))
         }
         return out
     }
