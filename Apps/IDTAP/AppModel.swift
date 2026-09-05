@@ -19,8 +19,8 @@ final class AppModel {
 
     init(client: IDTAPClientProtocol = IDTAPClient(),
          pieces: PieceProvider = DefaultPieceProvider()) {
-        self.client = client
-        self.pieces = pieces
+        self.client = DemoAwareClient(inner: client)
+        self.pieces = DemoAwarePieceProvider(inner: pieces)
         self.user = client.currentUser
     }
 

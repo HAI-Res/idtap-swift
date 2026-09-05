@@ -23,9 +23,15 @@ struct LibraryView: View {
             .padding(12)
             Divider()
             if model.user == nil {
-                ContentUnavailableView("Sign in to see transcriptions",
-                                       systemImage: "person.crop.circle",
-                                       description: Text("Your browser opens for Google sign-in; the app receives a session from swara.studio."))
+                VStack(spacing: 16) {
+                    ContentUnavailableView("Sign in to see transcriptions",
+                                           systemImage: "person.crop.circle",
+                                           description: Text("Your browser opens for Google sign-in; the app receives a session from swara.studio."))
+                    Button("Open demo piece (synthetic sitar, no recording)") {
+                        Task { await model.open(DemoPiece.summary) }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack {
                     TextField("Filter by title, raga, instrument", text: $model.libraryFilter)
