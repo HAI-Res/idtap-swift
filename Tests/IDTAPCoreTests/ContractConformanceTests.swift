@@ -45,4 +45,85 @@ final class ContractConformanceTests: XCTestCase {
                            "\(fx.name) fundamental")
         }
     }
+
+    func testTrajectoryConformance() throws {
+        guard Contract.requireFixtures(self) else { return }
+        let fixtures = try Contract.fixtures("trajectory")
+        XCTAssertFalse(fixtures.isEmpty)
+        for fx in fixtures {
+            let t = Trajectory.fromJSON(fx.json["trajectoryJson"] ?? .object([:]),
+                                        ratios: fx.contextRatios,
+                                        fundamental: fx.contextFundamental)
+            let e = fx.expected
+            assertRelativelyEqual(t.freqs,
+                                  (e["pitchFrequencies"]?.arrayValue ?? []).compactMap(\.doubleValue),
+                                  fx.tolerance, "\(fx.name) pitchFrequencies")
+            XCTAssertEqual(t.id, e["id"]?.intValue, "\(fx.name) id")
+            XCTAssertEqual(t.durTot, e["durTot"]?.doubleValue, "\(fx.name) durTot")
+            // `name` and `tags` are stripped from the wire and re-derived on load (TRAJ-1).
+            XCTAssertEqual(t.name, e["derivedName"]?.stringValue, "\(fx.name) derivedName")
+            if let wantTags = e["tagsDefault"]?.arrayValue {
+                // `tagsDefault` pins the CANONICAL form: tags are stripped on the way out, so a
+                // legacy trajectory's tags do not survive a save. Legacy tags are still readable.
+                XCTAssertNil(t.toJSON()["tags"], "\(fx.name) must not re-emit tags")
+                let reloaded = Trajectory.fromJSON(t.toJSON())
+                XCTAssertEqual(reloaded.tags, wantTags.compactMap(\.stringValue), "\(fx.name) tags")
+            }
+        }
+    }
+
+    /// Articulation, Automation, Chikari and Group are pinned structurally: an instance must
+    /// survive decode → encode with its required keys intact.
+    func testStructuralConformance() throws {
+        guard Contract.requireFixtures(self) else { return }
+        var checked = 0
+        for entity in ["articulation", "automation", "chikari", "group"] {
+            for fx in try Contract.fixtures(entity) {
+                guard let instance = fx.json["instance"] else { continue }
+                let encoded: JSONValue
+                switch entity {
+                case "articulation": encoded = Articulation.fromJSON(instance).toJSON()
+                case "automation": encoded = Automation.fromJSON(instance).toJSON()
+                case "chikari": encoded = Chikari.fromJSON(instance).toJSON()
+                default:
+                    let trajs = (instance.array("trajectories") ?? []).map { Trajectory.fromJSON($0) }
+                    encoded = Group.fromJSON(instance).toJSON(resolving: trajs)
+                }
+                for key in (fx.expected["requiredKeys"]?.arrayValue ?? []).compactMap(\.stringValue) {
+                    XCTAssertNotNil(encoded[key], "\(entity)/\(fx.name) is missing \(key)")
+                }
+                checked += 1
+            }
+        }
+        XCTAssertGreaterThan(checked, 0)
+    }
+
+    /// Named values a fixture pins beyond the required keys.
+    func testStructuralSemantics() throws {
+        guard Contract.requireFixtures(self) else { return }
+        for fx in try Contract.fixtures("articulation") {
+            let a = Articulation.fromJSON(fx.json["instance"] ?? .object([:]))
+            if a.stroke == "d" { XCTAssertEqual(a.strokeNickname, "da", fx.name) }
+        }
+        for fx in try Contract.fixtures("chikari") {
+            let instance = fx.json["instance"] ?? .object([:])
+            let c = Chikari.fromJSON(instance)
+            XCTAssertEqual(c.fundamental, instance.double("fundamental"), fx.name)
+            XCTAssertEqual(c.uniqueId, instance.string("uniqueId"), fx.name)
+            // PROP-3: canonical output never re-emits `pitches`, legacy or not.
+            XCTAssertNil(c.toJSON()["pitches"], "\(fx.name) must not re-emit pitches")
+            // Legacy embedded pitches are still readable at their own tuning.
+            for (i, p) in c.pitches.enumerated() {
+                let want = instance.array("pitches")![i]
+                XCTAssertEqual(p.swara, want.int("swara"), fx.name)
+            }
+        }
+        for fx in try Contract.fixtures("group") {
+            let instance = fx.json["instance"] ?? .object([:])
+            let g = Group.fromJSON(instance)
+            XCTAssertEqual(g.id, instance.string("id"), fx.name)
+            XCTAssertEqual(g.trajectoryUniqueIds, ["t0", "t1"], fx.name)
+            XCTAssertEqual(g.trajectoryNums, [0, 1], fx.name)
+        }
+    }
 }
