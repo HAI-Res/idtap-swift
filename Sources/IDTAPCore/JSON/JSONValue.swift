@@ -172,6 +172,44 @@ public extension JSONValue {
 
     func serializedData() -> Data { Data(serialized().utf8) }
 
+    /// Same content, two-space indented (for fixture files that people read and diff).
+    func serialized(pretty: Bool) -> String {
+        guard pretty else { return serialized() }
+        var out = ""
+        writePretty(into: &out, indent: 0)
+        return out
+    }
+
+    private func writePretty(into out: inout String, indent: Int) {
+        let pad = String(repeating: " ", count: indent + 2)
+        let close = String(repeating: " ", count: indent)
+        switch self {
+        case .array(let a):
+            guard !a.isEmpty else { out += "[]"; return }
+            out += "[\n"
+            for (i, v) in a.enumerated() {
+                out += pad
+                v.writePretty(into: &out, indent: indent + 2)
+                out += i < a.count - 1 ? ",\n" : "\n"
+            }
+            out += close + "]"
+        case .object(let o):
+            guard !o.isEmpty else { out += "{}"; return }
+            out += "{\n"
+            let keys = o.keys.sorted()
+            for (i, k) in keys.enumerated() {
+                out += pad
+                writeJSONString(k, into: &out)
+                out += ": "
+                o[k]!.writePretty(into: &out, indent: indent + 2)
+                out += i < keys.count - 1 ? ",\n" : "\n"
+            }
+            out += close + "}"
+        default:
+            write(into: &out)
+        }
+    }
+
     private func write(into out: inout String) {
         switch self {
         case .null:

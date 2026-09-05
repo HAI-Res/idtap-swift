@@ -31,13 +31,28 @@ struct MixPanel: View {
                 }
             }
             Divider()
-            Text("Tuning").font(.subheadline.weight(.medium))
+            HStack {
+                Text("Tuning").font(.subheadline.weight(.medium))
+                Spacer()
+                if document.isEditable {
+                    Text("Sa").foregroundStyle(.secondary)
+                    TextField("Hz", value: Binding(get: { document.piece?.fundamental ?? 0 }, set: { document.setSaFrequency($0) }), format: .number.precision(.fractionLength(2)))
+                        .frame(width: 80)
+                    Button("Reset") { document.resetTunings() }
+                }
+            }
             if let tones = document.piece?.score.tuningTones, !tones.isEmpty {
+                Text("Sliders: drone level · steppers: cents from equal temperament").font(.caption).foregroundStyle(.secondary)
                 ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
                     HStack {
                         Text(tone.label).frame(width: 28, alignment: .leading)
                         Text(String(format: "%.1f Hz", tone.frequency)).font(.caption.monospaced()).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
                         Slider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) }, set: { document.setTuningGain(i, Float($0)) }), in: 0...1)
+                        if document.isEditable {
+                            Stepper(value: Binding(get: { document.centsDeviation(at: i) }, set: { document.setCentsDeviation(at: i, $0) }), in: -100...100, step: 1) {
+                                Text(String(format: "%+.0f¢", document.centsDeviation(at: i))).font(.caption.monospaced()).frame(width: 44)
+                            }
+                        }
                     }
                 }
             } else {
@@ -156,6 +171,226 @@ struct MeterPanel: View {
                     Button("Remove") { document.removeMeter(id: m.uniqueId) }
                 }
             }
+        }
+    }
+}
+
+
+/// The analyzer's query engine over the open piece: pick a category and segmentation, run,
+/// jump to matches.
+struct AnalyzePanel: View {
+    @Bindable var document: DocumentSession
+    @State private var category: QueryCategory = .trajectoryID
+    @State private var designator: QueryDesignator = .includes
+    @State private var segmentation: QuerySegmentation = .phrase
+    @State private var trajectoryID = 1
+    @State private var text = ""
+    @State private var minDur = 0.0
+    @State private var maxDur = 60.0
+
+    private var textCategories: Set<QueryCategory> {
+        [.vowel, .startingConsonant, .endingConsonant, .anyConsonant, .sectionTopLevel, .alapSection, .compType,
+         .compSecTempo, .tala, .phraseType, .elaborationType, .vocalArtType, .instArtType, .incidental]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Analyze").font(.headline)
+            Picker("Category", selection: $category) {
+                ForEach(QueryCategory.allCases.filter { $0 != .pitch && $0 != .pitchSequenceStrict && $0 != .pitchSequenceLoose && $0 != .trajSequenceStrict && $0 != .trajSequenceLoose }, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Designator", selection: $designator) {
+                ForEach(QueryDesignator.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Segment by", selection: $segmentation) {
+                Text("phrase").tag(QuerySegmentation.phrase)
+                Text("group").tag(QuerySegmentation.group)
+            }
+            if category == .trajectoryID {
+                Picker("Trajectory", selection: $trajectoryID) {
+                    ForEach(Array(Trajectory.names.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
+                }
+            } else if textCategories.contains(category) {
+                TextField("Value", text: $text)
+            }
+            HStack {
+                Text("Duration")
+                TextField("min", value: $minDur, format: .number).frame(width: 60)
+                Text("–")
+                TextField("max", value: $maxDur, format: .number).frame(width: 60)
+                Spacer()
+                Button("Run") { run() }
+            }
+            if let m = document.queryMessage { Text(m).foregroundStyle(.secondary) }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(document.queryAnswers.enumerated()), id: \.offset) { _, a in
+                        HStack {
+                            Text(a.title).font(.caption)
+                            Text(String(format: "%.2f–%.2f s", a.startTime, a.endTime)).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Go") { document.seek(to: a.startTime) }
+                            Button("Loop") { document.loopStart = a.startTime; document.loopEnd = a.endTime; document.loopEnabled = true }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 260)
+        }
+    }
+
+    private func run() {
+        var o = QueryOptions()
+        o.category = category; o.designator = designator; o.segmentation = segmentation
+        o.minDur = minDur; o.maxDur = maxDur
+        switch category {
+        case .trajectoryID: o.trajectoryID = trajectoryID
+        case .vowel: o.vowel = text
+        case .startingConsonant, .endingConsonant, .anyConsonant: o.consonant = text
+        case .sectionTopLevel: o.sectionTopLevel = text
+        case .alapSection: o.alapSection = text
+        case .compType: o.compType = text
+        case .compSecTempo: o.compSecTempo = text
+        case .tala: o.tala = text
+        case .phraseType: o.phraseType = text
+        case .elaborationType: o.elaborationType = text
+        case .vocalArtType: o.vocalArtType = text
+        case .instArtType: o.instArtType = text
+        case .incidental: o.incidental = text
+        default: break
+        }
+        document.runQuery(o)
+    }
+}
+
+
+/// Labels of the phrase and section under the playhead (PhraseLabelEditor / SectionLabelEditor).
+struct LabelsPanel: View {
+    @Bindable var document: DocumentSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let i = document.currentPhraseIdx, let phrase = document.currentPhrase {
+                Text("Phrase \(i + 1)").font(.headline)
+                ForEach(PhraseCategoryGroup.allCases, id: \.self) { group in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.rawValue).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        FlowRow(items: group.keys) { key in
+                            Toggle(key, isOn: Binding(get: { phrase.phraseCategory(group, key) },
+                                                      set: { document.setPhraseCategory(group, key, $0) }))
+                                .toggleStyle(.checkbox).font(.caption)
+                        }
+                    }
+                }
+                HStack {
+                    Text("Ad hoc").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(Array(phrase.adHocCategorizationGrid.enumerated()), id: \.offset) { idx, value in
+                        TextField("label", text: Binding(get: { value }, set: { document.setAdHocPhraseCategory(index: idx, $0) }))
+                            .frame(width: 120)
+                    }
+                }
+                Divider()
+            } else {
+                Text("No phrase under the playhead").foregroundStyle(.secondary)
+            }
+            if let s = document.currentSectionIdx {
+                Text("Section \(s + 1)").font(.headline)
+                let cat = document.currentSectionCategorization ?? [:]
+                let top = cat["Top Level"]?.stringValue ?? "None"
+                Picker("Top level", selection: Binding(get: { top }, set: { document.setSectionTopLevel($0) })) {
+                    ForEach(DocumentSession.sectionTopLevels, id: \.self) { Text($0).tag($0) }
+                }
+                ForEach(Piece.sectionChoiceGroups, id: \.self) { group in
+                    let choices = (Piece.initSecCategorization()[group]?.objectValue ?? [:]).keys.sorted()
+                    let current = (cat[group]?.objectValue ?? [:]).first { $0.value.boolValue == true }?.key ?? ""
+                    Picker(group, selection: Binding(get: { current }, set: { document.setSectionChoice(group: group, choice: $0) })) {
+                        Text("—").tag("")
+                        ForEach(choices, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A wrapping row of small views (checkbox grids).
+struct FlowRow<Item: Hashable, Content: View>: View {
+    var items: [Item]
+    @ViewBuilder var content: (Item) -> Content
+    var body: some View {
+        let columns = [GridItem(.adaptive(minimum: 140), alignment: .leading)]
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
+            ForEach(items, id: \.self) { content($0) }
+        }
+    }
+}
+
+
+/// Assemblages: named collections of phrases arranged in strands (AssemblageEditor.vue).
+struct AssemblagePanel: View {
+    @Bindable var document: DocumentSession
+    @State private var newName = "Assemblage"
+    @State private var newStrand = "Strand"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Assemblages").font(.headline)
+                Spacer()
+                TextField("Name", text: $newName).frame(width: 140)
+                Button("New") { document.createAssemblage(name: newName) }
+            }
+            if document.assemblages.isEmpty { Text("None yet").foregroundStyle(.secondary) }
+            Picker("Assemblage", selection: Binding(get: { document.selectedAssemblageID ?? "" }, set: { document.selectedAssemblageID = $0.isEmpty ? nil : $0 })) {
+                Text("—").tag("")
+                ForEach(document.assemblages, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            if let a = document.selectedAssemblage, let piece = document.piece?.model {
+                HStack {
+                    Button("Add phrase under playhead (loose)") { document.addCurrentPhrase(to: a.id, strandId: nil) }
+                    Spacer()
+                    Button("Delete assemblage", role: .destructive) { document.deleteAssemblage(id: a.id) }
+                }
+                HStack {
+                    TextField("Strand label", text: $newStrand).frame(width: 140)
+                    Button("Add strand") { document.addStrand(to: a.id, label: newStrand) }
+                }
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        strandSection(a, strand: nil, title: "Loose", phrases: a.loosePhrases(in: piece))
+                        ForEach(a.strands, id: \.id) { st in
+                            strandSection(a, strand: st, title: st.label, phrases: a.phrases(ofStrand: st.id, in: piece))
+                        }
+                    }
+                }
+                .frame(maxHeight: 300)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func strandSection(_ a: Assemblage, strand: Strand?, title: String, phrases: [Phrase]) -> some View {
+        HStack {
+            Text(title).font(.caption.weight(.semibold))
+            if let st = strand {
+                Button("Add phrase here") { document.addCurrentPhrase(to: a.id, strandId: st.id) }.font(.caption)
+                Button("Remove strand") { document.removeStrand(from: a.id, strandId: st.id) }.font(.caption)
+            }
+        }
+        ForEach(phrases, id: \.uniqueId) { ph in
+            HStack {
+                Button(document.phraseTitle(ph.uniqueId)) { document.seekToPhrase(ph.uniqueId) }.buttonStyle(.plain).font(.caption)
+                Text(String(format: "%.1f s", ph.startTime ?? 0)).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Spacer()
+                Menu("Move to") {
+                    Button("Loose") { document.movePhrase(in: a.id, phraseId: ph.uniqueId, toStrand: nil) }
+                    ForEach(a.strands, id: \.id) { st in Button(st.label) { document.movePhrase(in: a.id, phraseId: ph.uniqueId, toStrand: st.id) } }
+                }.frame(width: 110)
+                Button("Remove") { document.removePhrase(from: a.id, phraseId: ph.uniqueId) }.font(.caption)
+            }
+            .padding(.leading, 12)
         }
     }
 }

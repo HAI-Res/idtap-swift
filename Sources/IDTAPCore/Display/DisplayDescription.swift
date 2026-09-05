@@ -24,9 +24,12 @@ public struct DisplayDescription: Equatable, Sendable {
         public var points: [Point]
         public var trajectoryID: Int32
         public var isSilent: Bool
-        public init(id: String, track: Int, string: Int, points: [Point], trajectoryID: Int32, isSilent: Bool) {
+        /// The phrase the trajectory belongs to (for incremental updates); -1 when unknown.
+        public var phraseIdx: Int
+        public init(id: String, track: Int, string: Int, points: [Point], trajectoryID: Int32, isSilent: Bool,
+                    phraseIdx: Int = -1) {
             self.id = id; self.track = track; self.string = string; self.points = points
-            self.trajectoryID = trajectoryID; self.isSilent = isSilent
+            self.trajectoryID = trajectoryID; self.isSilent = isSilent; self.phraseIdx = phraseIdx
         }
     }
 
@@ -59,11 +62,15 @@ public struct DisplayDescription: Equatable, Sendable {
         /// The uniqueId of the trajectory a glyph belongs to (pluck, dampen, hammer/slide,
         /// krintin, sargam label, bol, vowel, consonant); nil for structural markers.
         public var trajectoryID: String?
+        /// The phrase a per-phrase marker belongs to (divisions, section starts, glyphs, vowels,
+        /// consonants); nil for track-level labels (sargam, bol, chikari) and meter pulses.
+        public var phraseIdx: Int?
         public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0,
-                    position: Int? = nil, trajectoryID: String? = nil) {
+                    position: Int? = nil, trajectoryID: String? = nil, phraseIdx: Int? = nil) {
             self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer
             self.position = position
             self.trajectoryID = trajectoryID
+            self.phraseIdx = phraseIdx
         }
     }
 
@@ -71,15 +78,19 @@ public struct DisplayDescription: Equatable, Sendable {
     public var trajectories: [Polyline]
     public var sargamLines: [SargamLine]
     public var markers: [Marker]
+    /// Per track, the phrase start times the description was built from (for `update`).
+    public var phraseStarts: [[Double]]
 
     public init(duration: Double,
                 trajectories: [Polyline] = [],
                 sargamLines: [SargamLine] = [],
-                markers: [Marker] = []) {
+                markers: [Marker] = [],
+                phraseStarts: [[Double]] = []) {
         self.duration = duration
         self.trajectories = trajectories
         self.sargamLines = sargamLines
         self.markers = markers
+        self.phraseStarts = phraseStarts
     }
 
     // MARK: - Builder
@@ -91,69 +102,126 @@ public struct DisplayDescription: Equatable, Sendable {
     public static let lineRange = (low: 75.0, high: 2400.0)
 
     public static func build(_ piece: Piece, minDrawDur: Double = defaultMinDrawDur) -> DisplayDescription {
-        var trajectories: [Polyline] = []
-        var markers: [Marker] = []
-
+        var d = DisplayDescription(duration: piece.durTot ?? 0, sargamLines: sargamLines(piece.raga))
         for t in piece.phraseGrid.indices {
-            let instrument = piece.instrumentation.indices.contains(t) ? piece.instrumentation[t] : .sitar
-            let stringCount = instrument.isPolyphonic ? 2 : 1
+            let phrases = Set(piece.phraseGrid[t].indices)
+            let items = phraseItems(piece, track: t, phrases: phrases, minDrawDur: minDrawDur)
+            d.trajectories.append(contentsOf: items.polylines)
+            d.markers.append(contentsOf: items.markers)
+            d.markers.append(contentsOf: trackLabels(piece, track: t))
+        }
+        d.markers.append(contentsOf: meterMarkers(piece))
+        d.markers.sort { $0.time < $1.time }
+        d.phraseStarts = piece.phraseGrid.map { $0.map { $0.startTime ?? 0 } }
+        return d
+    }
 
-            for phrase in piece.phraseGrid[t] {
-                let phraseStart = phrase.startTime ?? 0
-                markers.append(Marker(kind: .phraseDivision, time: phraseStart, layer: t))
-                if phrase.isSectionStart == true {
-                    markers.append(Marker(kind: .sectionStart, time: phraseStart, layer: t))
-                }
+    /// Rebuilds only what an edit could have touched: the named phrases of `track`, every phrase
+    /// of that track whose start time moved since `previous` was built, the track's label pass
+    /// (sargam labels, bols, chikaris — cheap, no sampling) and the meter pulses. Falls back to
+    /// rebuilding the whole track when its phrase count changed (indices would have shifted).
+    public static func update(_ previous: DisplayDescription, for piece: Piece, track t: Int,
+                              changedPhrases: Set<Int>, minDrawDur: Double = defaultMinDrawDur) -> DisplayDescription {
+        guard piece.phraseGrid.indices.contains(t) else { return build(piece, minDrawDur: minDrawDur) }
+        let starts = piece.phraseGrid[t].map { $0.startTime ?? 0 }
+        let old = previous.phraseStarts.indices.contains(t) ? previous.phraseStarts[t] : []
+        var affected = changedPhrases.filter { piece.phraseGrid[t].indices.contains($0) }
+        if old.count != starts.count || previous.phraseStarts.count != piece.phraseGrid.count {
+            affected = Set(piece.phraseGrid[t].indices)
+        } else {
+            for (p, st) in starts.enumerated() where abs(st - old[p]) > 1e-9 { affected.insert(p) }
+        }
+        var d = previous
+        d.duration = piece.durTot ?? 0
+        d.sargamLines = sargamLines(piece.raga)
+        d.trajectories.removeAll { $0.track == t && ($0.phraseIdx < 0 || affected.contains($0.phraseIdx)) }
+        d.markers.removeAll { m in
+            m.kind == .meterPulse || (m.layer == t && (m.phraseIdx == nil || affected.contains(m.phraseIdx!)))
+        }
+        let items = phraseItems(piece, track: t, phrases: affected, minDrawDur: minDrawDur)
+        d.trajectories.append(contentsOf: items.polylines)
+        d.trajectories.sort { ($0.track, $0.string, $0.phraseIdx, $0.points.first?.t ?? 0) < ($1.track, $1.string, $1.phraseIdx, $1.points.first?.t ?? 0) }
+        d.markers.append(contentsOf: items.markers)
+        d.markers.append(contentsOf: trackLabels(piece, track: t))
+        d.markers.append(contentsOf: meterMarkers(piece))
+        d.markers.sort { $0.time < $1.time }
+        d.phraseStarts = piece.phraseGrid.map { $0.map { $0.startTime ?? 0 } }
+        return d
+    }
+
+    /// Whole-track granularity of `update`.
+    public static func update(_ previous: DisplayDescription, for piece: Piece, changedTracks: Set<Int>,
+                              minDrawDur: Double = defaultMinDrawDur) -> DisplayDescription {
+        var d = previous
+        for t in changedTracks.sorted() where piece.phraseGrid.indices.contains(t) {
+            d = update(d, for: piece, track: t, changedPhrases: Set(piece.phraseGrid[t].indices), minDrawDur: minDrawDur)
+        }
+        return d
+    }
+
+    /// Polylines and per-phrase markers for the given phrases of a track.
+    static func phraseItems(_ piece: Piece, track t: Int, phrases: Set<Int>,
+                            minDrawDur: Double) -> (polylines: [Polyline], markers: [Marker]) {
+        var polylines: [Polyline] = []
+        var markers: [Marker] = []
+        let instrument = piece.instrumentation.indices.contains(t) ? piece.instrumentation[t] : .sitar
+        let stringCount = instrument.isPolyphonic ? 2 : 1
+        for p in phrases.sorted() {
+            let phrase = piece.phraseGrid[t][p]
+            let phraseStart = phrase.startTime ?? 0
+            markers.append(Marker(kind: .phraseDivision, time: phraseStart, layer: t, phraseIdx: p))
+            if phrase.isSectionStart == true {
+                markers.append(Marker(kind: .sectionStart, time: phraseStart, layer: t, phraseIdx: p))
             }
-
-            for s in 0..<stringCount {
-                let trajs = piece.allTrajectories(track: t, stringIdx: s)
-                let starts = trajectoryStarts(piece, track: t, stringIdx: s)
-                for (i, traj) in trajs.enumerated() {
-                    let start = starts[i]
+            for s in 0..<Swift.min(stringCount, phrase.trajectoryGrid.count) {
+                var cursor = 0.0
+                for traj in phrase.trajectoryGrid[s] {
+                    let start = phraseStart + (s == 0 ? cursor : (traj.startTime ?? cursor))
+                    cursor += traj.durTot
                     if traj.id == 12 {
-                        trajectories.append(Polyline(id: traj.uniqueId, track: t, string: s, points: [],
-                                                     trajectoryID: 12, isSilent: true))
+                        polylines.append(Polyline(id: traj.uniqueId, track: t, string: s, points: [],
+                                                  trajectoryID: 12, isSilent: true, phraseIdx: p))
                         continue
                     }
-                    trajectories.append(Polyline(id: traj.uniqueId, track: t, string: s,
-                                                 points: sample(traj, start: start, minDrawDur: minDrawDur),
-                                                 trajectoryID: Int32(traj.id), isSilent: false))
-                    // Glyphs are a sitar thing in the web (renderTraj: plucks, dampener, krintin
-                    // arrows only when the instrumentation is Sitar; consonant symbols for vocal).
+                    polylines.append(Polyline(id: traj.uniqueId, track: t, string: s,
+                                              points: sample(traj, start: start, minDrawDur: minDrawDur),
+                                              trajectoryID: Int32(traj.id), isSilent: false, phraseIdx: p))
+                    var glyphs: [Marker] = []
                     if instrument == .sitar {
-                        markers.append(contentsOf: sitarGlyphs(traj, start: start, track: t))
+                        glyphs = sitarGlyphs(traj, start: start, track: t)
                     } else if instrument.isVocal {
-                        markers.append(contentsOf: consonantSymbols(traj, start: start, track: t))
+                        glyphs = consonantSymbols(traj, start: start, track: t)
                     }
-                }
-                if s == 0 {
-                    markers.append(contentsOf: sargamLabels(trajs, starts: starts, track: t,
-                                                            phraseEnds: piece.phraseGrid[t].map {
-                                                                ($0.startTime ?? 0) + ($0.durTot ?? 0)
-                                                            }))
-                    markers.append(contentsOf: bols(trajs, starts: starts, track: t))
-                }
-                if instrument.isVocal {
-                    markers.append(contentsOf: vowelLabels(piece, track: t, stringIdx: s))
+                    for i in glyphs.indices { glyphs[i].phraseIdx = p }
+                    markers.append(contentsOf: glyphs)
                 }
             }
-
-            markers.append(contentsOf: chikariMarkers(piece, track: t))
-        }
-
-        for m in piece.meters {
-            for pulse in m.allPulses {
-                markers.append(Marker(kind: .meterPulse, time: pulse.realTime,
-                                      layer: pulse.lowestLayer ?? 0))
+            if instrument.isVocal {
+                for s in 0..<Swift.min(stringCount, phrase.trajectoryGrid.count) {
+                    var vs = vowelLabels(phrase, phraseIdx: p, track: t, stringIdx: s)
+                    for i in vs.indices { vs[i].phraseIdx = p }
+                    markers.append(contentsOf: vs)
+                }
             }
         }
+        return (polylines, markers)
+    }
 
-        markers.sort { $0.time < $1.time }
-        return DisplayDescription(duration: piece.durTot ?? 0,
-                                  trajectories: trajectories,
-                                  sargamLines: sargamLines(piece.raga),
-                                  markers: markers)
+    /// The track-level label pass: sargam labels and bols on the main string, chikaris.
+    static func trackLabels(_ piece: Piece, track t: Int) -> [Marker] {
+        let trajs = piece.allTrajectories(track: t, stringIdx: 0)
+        let starts = trajectoryStarts(piece, track: t, stringIdx: 0)
+        var out = sargamLabels(trajs, starts: starts, track: t,
+                               phraseEnds: piece.phraseGrid[t].map { ($0.startTime ?? 0) + ($0.durTot ?? 0) })
+        out.append(contentsOf: bols(trajs, starts: starts, track: t))
+        out.append(contentsOf: chikariMarkers(piece, track: t))
+        return out
+    }
+
+    static func meterMarkers(_ piece: Piece) -> [Marker] {
+        piece.meters.flatMap { m in
+            m.allPulses.map { Marker(kind: .meterPulse, time: $0.realTime, layer: $0.lowestLayer ?? 0) }
+        }
     }
 
     /// piece.ts `trajStartTimes`: the main string is cumulative `durTot` from 0; a second string
@@ -255,23 +323,22 @@ public struct DisplayDescription: Equatable, Sendable {
         return out
     }
 
-    /// piece.ts `allDisplayVowels`: one label per `firstTrajIdxs` trajectory, at the first pitch,
-    /// English transliteration with the starting consonant folded in ("kā").
-    static func vowelLabels(_ piece: Piece, track t: Int, stringIdx s: Int) -> [Marker] {
+    /// piece.ts `allDisplayVowels` for one phrase: one label per `firstTrajIdxs` trajectory, at
+    /// the first pitch, English transliteration with the starting consonant folded in ("kā").
+    static func vowelLabels(_ phrase: Phrase, phraseIdx: Int, track t: Int, stringIdx s: Int) -> [Marker] {
         var out: [Marker] = []
-        for phrase in piece.phraseGrid[t] where phrase.trajectoryGrid.indices.contains(s) {
-            let phraseStart = phrase.startTime ?? 0
-            for tIdx in phrase.firstTrajIdxs(stringIdx: s) {
-                let traj = phrase.trajectoryGrid[s][tIdx]
-                let time = phraseStart + (traj.startTime ?? 0)
-                guard let logFreq = traj.logFreqs.first else { continue }
-                var text = traj.vowelEngTrans ?? traj.vowel ?? ""
-                if traj.startConsonant != nil, let art = traj.articulations["0.00"] {
-                    text = (art.engTrans ?? art.stroke ?? "") + text
-                }
-                out.append(Marker(kind: .vowel, time: time, logFreq: logFreq, text: text, layer: t,
-                                  trajectoryID: traj.uniqueId))
+        guard phrase.trajectoryGrid.indices.contains(s) else { return out }
+        let phraseStart = phrase.startTime ?? 0
+        for tIdx in phrase.firstTrajIdxs(stringIdx: s) {
+            let traj = phrase.trajectoryGrid[s][tIdx]
+            let time = phraseStart + (traj.startTime ?? 0)
+            guard let logFreq = traj.logFreqs.first else { continue }
+            var text = traj.vowelEngTrans ?? traj.vowel ?? ""
+            if traj.startConsonant != nil, let art = traj.articulations["0.00"] {
+                text = (art.engTrans ?? art.stroke ?? "") + text
             }
+            out.append(Marker(kind: .vowel, time: time, logFreq: logFreq, text: text, layer: t,
+                              trajectoryID: traj.uniqueId, phraseIdx: phraseIdx))
         }
         return out
     }
@@ -354,7 +421,10 @@ public struct DisplayDescription: Equatable, Sendable {
                 guard let offset = jsNumber(key) ?? Double(key) else { continue }
                 let time = phraseStart + offset
                 var logFreq = log2(piece.raga.fundamental)
-                let idx = findLastIndex(starts, where: { $0 <= time })
+                // Binary search: `starts` is sorted, and a long piece has thousands of them.
+                var lo = 0, hi = starts.count
+                while lo < hi { let mid = (lo + hi) / 2; if starts[mid] <= time { lo = mid + 1 } else { hi = mid } }
+                let idx = lo - 1
                 if idx >= 0, trajs[idx].id != 12, trajs[idx].durTot > 0 {
                     let x = Swift.min(Swift.max((time - starts[idx]) / trajs[idx].durTot, 0), 1)
                     logFreq = trajs[idx].compute(x, logScale: true)

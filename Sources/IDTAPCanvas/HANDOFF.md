@@ -1,6 +1,6 @@
 # HANDOFF — IDTAPCanvas
 
-Written by the `swift-canvas` worker (branch `pkg/canvas`), 2026-09-05 08:10, after merging
+Written by the `swift-canvas` worker (branch `pkg/canvas`), 2026-09-05 08:40, after merging
 main. Everything below is either in the code or in a test; where something is a judgement call
 I have said so and said why.
 
@@ -56,16 +56,27 @@ checked separately, including that its layers are retired rather than accumulati
   zooms, long press opens the menu through `UIEditMenuInteraction` — deliberately not
   `UIContextMenuInteraction`, which lifts and blurs the whole view.
 - **Loop region** — `region: (Double, Double)?` draws a translucent wash with solid edges in
-  the plot and in the time axis. A drag on `TimeAxisView` always selects one; a drag on the
-  timeline background does when `regionMode` is on (shift-drag still rubber-bands). Both report
-  through `onRegionChange`, normalised so a backwards drag comes back in order. A press that
-  travels less than 3 pt is not a zero-length region: on the axis it scrubs, on the timeline it
-  clears. `beginRegionDrag` / `updateRegionDrag` / `endRegionDrag` are public so the app can
-  drive a region from a toolbar instead of a drag.
-- **Hover tooltip** — `tooltipText: String?` (multi-line with `\n`) draws a plate in a fixed
-  corner, `tooltipCorner`, default `.topTrailing`. It never follows the pointer — that is the
-  whole point — and it is CoreGraphics, not a layer, so it cannot animate. The app fills it from
-  `onHover`; clearing the text removes it.
+  the plot and in the time axis, with a grip at each edge. A drag on `TimeAxisView` always
+  selects one; a drag on the timeline background does when `regionMode` is on (shift-drag still
+  rubber-bands). Both report through `onRegionChange`, normalised so a backwards drag comes back
+  in order. A press that travels less than 3 pt is not a zero-length region: on the axis it
+  scrubs, on the timeline it clears. `beginRegionDrag` / `updateRegionDrag` / `endRegionDrag`
+  are public so the app can drive a region from a toolbar instead of a drag.
+- **Region edges** — either edge can be dragged, from the plot or from the axis, following the
+  drag dots' ghost-until-release rule: while the finger is down the committed region stays put
+  and a dashed line shows where the edge would land; `onRegionChange` fires once, on release.
+  Dragging one edge past the other swaps them rather than collapsing the region, and releasing
+  where you started is a no-op. `regionEdge(at:)` returns the nearer edge within
+  `effectiveRegionEdgeGrab`.
+- **Hover tooltip and legend** — `tooltipText: String?` (multi-line with `\n`) draws a plate in
+  a fixed corner, `tooltipCorner`, default `.topTrailing`; `legendText` is a second, pinned
+  plate that defaults to the opposite corner (`legendCorner` overrides), so a legend and a
+  transient hover string coexist and can never overlap. Neither follows the pointer — that is
+  the whole point — and both are CoreGraphics, not layers, so they cannot animate. Clearing one
+  leaves the other alone.
+- **Draw-mode preview** — `pendingPoints: [SIMDPoint]` draws the shape being built as a static
+  dashed polyline with a dot at each point, in `style.previewColor`. It is redrawn when the
+  points change and does nothing between changes; one point is a dot, none is nothing.
 - **Axes** — `TimeAxisView` and `PitchAxisView` are siblings that read the same viewport in the
   same pass, so they cannot lag the picture. The pitch axis keeps one label per row and lets the
   strongest degree (sa, then pa) win a collision. `TimeAxisView.timeOffset` adds the excerpt's
@@ -75,6 +86,25 @@ checked separately, including that its layers are retired rather than accumulati
 - **SwiftUI** — `TimelineRepresentable` with a `Viewport` binding and a `TimelineConfiguration`
   carrying everything else, plus `TimeAxisRepresentable` / `PitchAxisRepresentable`. Identity
   checks are cheap fingerprints, never `Equatable` on a 3000-trajectory piece.
+
+## Touch targets (iPad)
+
+Everything a finger has to find is sized from Apple's 44 pt minimum, through pure functions so
+both branches are tested from a Mac run: `idtapHandleHitRadius`, `idtapTrajectoryHitWidth`,
+`idtapRegionEdgeGrab` (each takes the pointer size, the touch size and `isTouch`), plus
+`idtapRecommendedTimeAxisThickness` / `idtapRecommendedPitchAxisThickness`. The view picks its
+branch with `usesTouchTargets` (true wherever UIKit is) and exposes the results as
+`effectiveHandleHitRadius`, `effectiveTrajectoryHitWidth`, `effectiveRegionEdgeGrab`; the
+defaults are `touchHandleRadius` 22, `touchHitWidth` 22, `touchRegionEdgeGrabWidth` 22.
+
+Two consequences worth knowing. Handle hit testing now returns the **nearest** handle rather
+than the first in the array — at a 22 pt radius neighbouring drag dots overlap and "first" grabs
+the wrong one. And the app should give the time axis a full 44 pt on a touch screen, because it
+is draggable (scrub, region, region edges); the pitch axis is only read, so 56 pt is about
+legibility rather than reach. `testIPadLayoutLeavesRoomForEverything` checks four iPad layouts
+(10.9 and 12.9 landscape, 10.9 portrait, and a half-width split view): the plot keeps > 85 % of
+the width and > 90 % of the height, both plates fit inside it without meeting, the edge grab
+zones cannot overlap, and a handle target stays under an eighth of the plot height.
 
 ## Measured (M4 Max, release, `IDTAP_BENCH=1 swift test -c release --filter DrawingBenchmark`)
 
@@ -128,10 +158,10 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
 
 ## Verified, and not
 
-- `swift build && swift test --filter IDTAPCanvasTests`: **74 tests, 0 failures** (2 benchmarks
-  skipped unless `IDTAP_BENCH=1`). Timings unchanged by the region/tooltip work: both are a
-  handful of fills per frame, and the tooltip only repaints the CoreGraphics pass
-  (`redrawContentsPublic()`), not the spectrogram.
+- `swift build && swift test --filter IDTAPCanvasTests`: **89 tests, 0 failures** (2 benchmarks
+  skipped unless `IDTAP_BENCH=1`). Timings unchanged by the region, tooltip, legend and preview
+  work — all of them are a handful of fills per frame, and they repaint only the CoreGraphics
+  pass (`redrawContentsPublic()`), never the spectrogram.
 - **iOS**: the iOS *platform* is not installed (`xcodebuild -destination 'generic/platform=iOS'`
   fails), but the iOS 26.5 SDK is, so `bash scripts/typecheck-ios.sh` typechecks the whole
   package — the `canImport(UIKit)` half included — against it. It passes. I proved the check
@@ -142,6 +172,9 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
   selection, one of every marker kind including Devanagari and IPA, a loop region, a hover
   tooltip, the block playhead, and a time axis reading real time (an excerpt 8:32 into its
   recording);
+  `ipad-scene.png` — the same package at 1180 × 820 with the touch metrics: region grips, an
+  edge ghost mid-drag, the preview polyline, both plates, and the axes at their recommended
+  touch thicknesses;
   `timeline-scene-stepped.png` — the same scene one 0.85 step later, to see that everything
   moves in register; `colormaps.png` — all 38 ramps to compare against d3 by eye.
 
@@ -156,8 +189,11 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
   app has a richer axis (pitch class, western pitch, solfege) that `DisplayMarker`/`SargamLine`
   cannot express yet.
 - Selection rendering is a colour change only; the web app also thickens. Trivial when wanted.
-- The region has no draggable edges yet: adjusting it means dragging a new one. Edge handles
-  would be the same ghost-until-release pattern the drag dots use.
-- The tooltip has one plate in one corner. If the app wants to keep something pinned (a legend,
-  the region's length) alongside a transient hover string, that is a second `tooltipText`-like
-  slot, not a moving plate.
+- Nothing has run on an iPad. The touch metrics are arithmetic and the UIKit paths are
+  compiler-checked; the first real session will decide whether 22 pt is generous or mean, and
+  whether one finger for both scrolling and handle dragging is the right split.
+- The draw-mode preview has no snapping. If the app wants points to land on sargam lines or
+  meter pulses, that is the app's arithmetic before it sets `pendingPoints` — the canvas draws
+  what it is given.
+- A region still cannot be moved as a whole (only its edges). A grab in the middle could shift
+  both edges together; it would use the same ghost.

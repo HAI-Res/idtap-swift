@@ -74,6 +74,48 @@ public final class TimeAxisView: TimelinePlatformView {
     public var onRegionChange: (((Double, Double)?) -> Void)?
     private var regionDragStart: CGPoint?
     private var pendingRegion: (Double, Double)?
+    /// Either edge of the region can be dragged from the axis, with the same
+    /// ghost-until-release rule as the timeline.
+    public var regionEdgeGrabWidth: CGFloat = 8
+    public var touchRegionEdgeGrabWidth: CGFloat = 22
+    private var draggingEdge: TimelineView.RegionEdge?
+    private var edgeGhost: Double?
+
+    public var usesTouchTargets: Bool {
+        #if canImport(UIKit)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public var effectiveRegionEdgeGrab: CGFloat {
+        idtapRegionEdgeGrab(pointerWidth: regionEdgeGrabWidth, touchWidth: touchRegionEdgeGrabWidth,
+                            isTouch: usesTouchTargets)
+    }
+
+    /// The region edge near `point`, if any. The nearer edge wins.
+    public func regionEdge(at point: CGPoint) -> TimelineView.RegionEdge? {
+        guard let region, onRegionChange != nil else { return nil }
+        let lowerX = viewport.x(forTime: min(region.0, region.1), in: bounds)
+        let upperX = viewport.x(forTime: max(region.0, region.1), in: bounds)
+        let dLower = abs(point.x - lowerX), dUpper = abs(point.x - upperX)
+        guard min(dLower, dUpper) <= effectiveRegionEdgeGrab else { return nil }
+        return dLower <= dUpper ? .lower : .upper
+    }
+
+    /// Applies an edge move made from the axis. Dragging one edge past the other swaps them.
+    func finishEdgeDrag(_ edge: TimelineView.RegionEdge, toX: CGFloat, cancelled: Bool = false) {
+        defer { redraw() }
+        guard let current = region, !cancelled else { return }
+        let lower = min(current.0, current.1), upper = max(current.0, current.1)
+        let t = viewport.time(forX: toX, in: bounds)
+        let moved = edge == .lower ? (t, upper) : (lower, t)
+        let normalised = (min(moved.0, moved.1), max(moved.0, moved.1))
+        guard abs(normalised.0 - lower) > 1e-9 || abs(normalised.1 - upper) > 1e-9 else { return }
+        region = normalised
+        onRegionChange?(normalised)
+    }
 
     #if canImport(AppKit)
     public override var isFlipped: Bool { true }
@@ -108,6 +150,25 @@ public final class TimeAxisView: TimelinePlatformView {
     #if canImport(UIKit)
     @objc private func handleAxisPan(_ g: UIPanGestureRecognizer) {
         let p = g.location(in: self)
+        if draggingEdge != nil || (g.state == .began && regionEdge(at: p) != nil) {
+            switch g.state {
+            case .began:
+                draggingEdge = regionEdge(at: p)
+                edgeGhost = viewport.time(forX: p.x, in: bounds)
+                redraw()
+            case .changed:
+                edgeGhost = viewport.time(forX: p.x, in: bounds)
+                redraw()
+            case .ended, .cancelled, .failed:
+                let edge = draggingEdge
+                draggingEdge = nil
+                edgeGhost = nil
+                if let edge { finishEdgeDrag(edge, toX: p.x, cancelled: g.state != .ended) }
+            default:
+                break
+            }
+            return
+        }
         switch g.state {
         case .began:
             regionDragStart = p
@@ -145,6 +206,12 @@ public final class TimeAxisView: TimelinePlatformView {
             onScrub?(viewport.time(forX: p.x, in: bounds))
             return
         }
+        if let edge = regionEdge(at: p) {
+            draggingEdge = edge
+            edgeGhost = viewport.time(forX: p.x, in: bounds)
+            redraw()
+            return
+        }
         regionDragStart = p
         let t = viewport.time(forX: p.x, in: bounds)
         pendingRegion = (t, t)
@@ -152,15 +219,28 @@ public final class TimeAxisView: TimelinePlatformView {
     }
 
     public override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if draggingEdge != nil {
+            edgeGhost = viewport.time(forX: point.x, in: bounds)
+            redraw()
+            return
+        }
         guard let start = regionDragStart else { return }
-        let p = convert(event.locationInWindow, from: nil)
+        let p = point
         pendingRegion = (viewport.time(forX: start.x, in: bounds), viewport.time(forX: p.x, in: bounds))
         redraw()
     }
 
     public override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let edge = draggingEdge {
+            draggingEdge = nil
+            edgeGhost = nil
+            finishEdgeDrag(edge, toX: point.x)
+            return
+        }
         guard let start = regionDragStart else { return }
-        let p = convert(event.locationInWindow, from: nil)
+        let p = point
         regionDragStart = nil
         pendingRegion = nil
         finishRegionDrag(fromX: start.x, toX: p.x)
@@ -211,9 +291,15 @@ public final class TimeAxisView: TimelinePlatformView {
         ctx.strokePath()
 
         if let shown = pendingRegion ?? region {
-            renderer.drawRegion(in: ctx, rect: r, viewport: viewport,
-                                region: min(shown.0, shown.1)...max(shown.0, shown.1),
-                                alreadyFlipped: true)
+            let range = min(shown.0, shown.1)...max(shown.0, shown.1)
+            renderer.drawRegion(in: ctx, rect: r, viewport: viewport, region: range, alreadyFlipped: true)
+            if onRegionChange != nil {
+                renderer.drawRegionGrips(in: ctx, rect: r, viewport: viewport, region: range,
+                                         gripLength: max(r.height / 3, 6))
+            }
+        }
+        if let ghost = edgeGhost {
+            renderer.drawRegionEdgeGhost(in: ctx, rect: r, viewport: viewport, time: ghost)
         }
         for tick in idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset) {
             let x = (viewport.x(forTime: tick.time, in: r)).rounded() + 0.5
