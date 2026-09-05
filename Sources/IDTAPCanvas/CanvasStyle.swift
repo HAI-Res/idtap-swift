@@ -1,0 +1,135 @@
+// Colours, widths and fonts. Defaults are the web app's, so a screenshot of the Mac app and a
+// screenshot of the browser can be compared side by side.
+
+import CoreGraphics
+import CoreText
+import Foundation
+
+public extension CGColor {
+    /// "#204580" / "204580" / "#204580ff".
+    static func idtapHex(_ hex: String, alpha: CGFloat = 1) -> CGColor {
+        var s = Substring(hex)
+        if s.hasPrefix("#") { s = s.dropFirst() }
+        var value: UInt64 = 0
+        Scanner(string: String(s)).scanHexInt64(&value)
+        let hasAlpha = s.count == 8
+        let r = CGFloat((value >> (hasAlpha ? 24 : 16)) & 0xff) / 255
+        let g = CGFloat((value >> (hasAlpha ? 16 : 8)) & 0xff) / 255
+        let b = CGFloat((value >> (hasAlpha ? 8 : 0)) & 0xff) / 255
+        let a = hasAlpha ? CGFloat(value & 0xff) / 255 * alpha : alpha
+        return CGColor(srgbRed: r, green: g, blue: b, alpha: a)
+    }
+
+    /// The web app's `adjustColorForSecondString`: 70 % of each channel.
+    func idtapDarkened(_ factor: CGFloat = 0.7) -> CGColor {
+        guard let c = components, c.count >= 3 else { return self }
+        let a = numberOfComponents >= 4 ? c[3] : 1
+        return CGColor(srgbRed: floor(c[0] * 255 * factor) / 255,
+                       green: floor(c[1] * 255 * factor) / 255,
+                       blue: floor(c[2] * 255 * factor) / 255,
+                       alpha: a)
+    }
+
+    func idtapWithAlpha(_ alpha: CGFloat) -> CGColor { copy(alpha: alpha) ?? self }
+}
+
+public struct CanvasStyle: @unchecked Sendable {
+    /// EditorComponent.vue: `['#204580', '#802030', '#532080', '#428020']`.
+    public var trackColors: [CGColor]
+    /// `['#4089ff', '#ff4060', '#a640ff', '#83ff40']`.
+    public var selectedTrackColors: [CGColor]
+    public var background: CGColor
+    public var sargamLineColor: CGColor
+    /// Sa and Pa are 2 px, everything else 1 px (refreshSargamLines).
+    public var sargamLineWidth: CGFloat = 1
+    public var emphasisedSargamLineWidth: CGFloat = 2
+    /// renderMelodicCurve: 3 px main string, 2 px second string.
+    public var trajectoryWidth: CGFloat = 3
+    public var secondStringTrajectoryWidth: CGFloat = 2
+    /// The invisible 10 px "trajShadow" the web app hit-tests against.
+    public var hitWidth: CGFloat = 10
+    public var silentTrajectoryAlpha: CGFloat = 0.35
+    public var melographColor: CGColor
+    public var melographWidth: CGFloat = 1.5
+    public var phraseDivisionColor: CGColor
+    public var sectionStartColor: CGColor
+    public var meterPulseColor: CGColor
+    public var playheadColor: CGColor
+    /// The block playhead is drawn at 50 % opacity (the web app's playhead rect).
+    public var playheadAlpha: CGFloat = 0.5
+    public var labelColor: CGColor
+    public var labelFontSize: CGFloat = 11
+    public var axisColor: CGColor
+    public var axisFontSize: CGFloat = 10
+    public var markerSize: CGFloat = 5
+
+    public init(trackColors: [CGColor] = CanvasStyle.defaultTrackColors,
+                selectedTrackColors: [CGColor] = CanvasStyle.defaultSelectedTrackColors,
+                background: CGColor = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+                sargamLineColor: CGColor = .idtapHex("#c8c8c8"),
+                melographColor: CGColor = .idtapHex("#00a0a0", alpha: 0.8),
+                phraseDivisionColor: CGColor = .idtapHex("#808080"),
+                sectionStartColor: CGColor = .idtapHex("#303030"),
+                meterPulseColor: CGColor = .idtapHex("#b06020"),
+                playheadColor: CGColor = .idtapHex("#303030"),
+                labelColor: CGColor = .idtapHex("#101010"),
+                axisColor: CGColor = .idtapHex("#404040")) {
+        self.trackColors = trackColors
+        self.selectedTrackColors = selectedTrackColors
+        self.background = background
+        self.sargamLineColor = sargamLineColor
+        self.melographColor = melographColor
+        self.phraseDivisionColor = phraseDivisionColor
+        self.sectionStartColor = sectionStartColor
+        self.meterPulseColor = meterPulseColor
+        self.playheadColor = playheadColor
+        self.labelColor = labelColor
+        self.axisColor = axisColor
+    }
+
+    public static let defaultTrackColors: [CGColor] =
+        ["#204580", "#802030", "#532080", "#428020"].map { CGColor.idtapHex($0) }
+    public static let defaultSelectedTrackColors: [CGColor] =
+        ["#4089ff", "#ff4060", "#a640ff", "#83ff40"].map { CGColor.idtapHex($0) }
+
+    public func color(track: Int, string: Int, selected: Bool) -> CGColor {
+        let palette = selected ? selectedTrackColors : trackColors
+        let base = palette.isEmpty ? CGColor.idtapHex("#204580") : palette[track % palette.count]
+        return string >= 1 ? base.idtapDarkened() : base
+    }
+
+    public func width(string: Int) -> CGFloat {
+        string >= 1 ? secondStringTrajectoryWidth : trajectoryWidth
+    }
+
+    /// A dark scheme for the timeline over a spectrogram.
+    public static var dark: CanvasStyle {
+        var s = CanvasStyle(background: CGColor(srgbRed: 0.06, green: 0.06, blue: 0.07, alpha: 1),
+                            sargamLineColor: .idtapHex("#ffffff", alpha: 0.22),
+                            phraseDivisionColor: .idtapHex("#ffffff", alpha: 0.45),
+                            sectionStartColor: .idtapHex("#ffffff", alpha: 0.8),
+                            meterPulseColor: .idtapHex("#ffc080", alpha: 0.7),
+                            playheadColor: .idtapHex("#ffffff"),
+                            labelColor: .idtapHex("#f0f0f0"),
+                            axisColor: .idtapHex("#c0c0c0"))
+        s.trackColors = ["#6aa0ff", "#ff6a80", "#c88aff", "#9ee06a"].map { CGColor.idtapHex($0) }
+        return s
+    }
+}
+
+/// What the timeline draws. All on by default except phonemes, which the web app hides at low
+/// zoom levels.
+public struct DisplayOptions: Equatable, Sendable {
+    public var spectrogram = true
+    public var melograph = true
+    public var sargamLines = true
+    public var trajectories = true
+    public var sargamLabels = true
+    public var phonemes = true
+    public var meter = true
+    public var phraseDivisions = true
+    public var markers = true
+    /// Tracks that are hidden entirely (the web app's `track.displaying`).
+    public var hiddenTracks: Set<Int> = []
+    public init() {}
+}
