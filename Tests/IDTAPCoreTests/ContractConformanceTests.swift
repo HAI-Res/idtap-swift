@@ -77,7 +77,7 @@ final class ContractConformanceTests: XCTestCase {
     func testStructuralConformance() throws {
         guard Contract.requireFixtures(self) else { return }
         var checked = 0
-        for entity in ["articulation", "automation", "chikari", "group"] {
+        for entity in ["articulation", "automation", "chikari", "group", "meter"] {
             for fx in try Contract.fixtures(entity) {
                 guard let instance = fx.json["instance"] else { continue }
                 let encoded: JSONValue
@@ -85,6 +85,7 @@ final class ContractConformanceTests: XCTestCase {
                 case "articulation": encoded = Articulation.fromJSON(instance).toJSON()
                 case "automation": encoded = Automation.fromJSON(instance).toJSON()
                 case "chikari": encoded = Chikari.fromJSON(instance).toJSON()
+                case "meter": encoded = Meter.fromJSON(instance).toJSON()
                 default:
                     let trajs = (instance.array("trajectories") ?? []).map { Trajectory.fromJSON($0) }
                     encoded = Group.fromJSON(instance).toJSON(resolving: trajs)
@@ -116,6 +117,18 @@ final class ContractConformanceTests: XCTestCase {
             for (i, p) in c.pitches.enumerated() {
                 let want = instance.array("pitches")![i]
                 XCTAssertEqual(p.swara, want.int("swara"), fx.name)
+            }
+        }
+        // METER-1: `offsets` on the wire are the real PROPORTIONAL offsets, per pulse structure.
+        for fx in try Contract.fixtures("meter") {
+            guard let meterJSON = fx.json["meterJson"],
+                  let want = fx.expected["pulseStructureOffsets"]?.arrayValue else { continue }
+            let m = Meter.fromJSON(meterJSON)
+            let got = m.pulseStructures.flatMap { $0 }.map(\.proportionalOffsets)
+            XCTAssertEqual(got.count, want.count, "\(fx.name) pulse structure count")
+            for (i, w) in want.enumerated() where i < got.count {
+                assertRelativelyEqual(got[i], (w.arrayValue ?? []).compactMap(\.doubleValue),
+                                      fx.tolerance, "\(fx.name) offsets[\(i)]")
             }
         }
         for fx in try Contract.fixtures("group") {
