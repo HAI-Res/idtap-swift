@@ -46,7 +46,9 @@ final class DocumentSession {
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
     // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
-    var selection: Set<String> = []
+    var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil } } }
+    /// Index of the selected control point of the single selected trajectory (arrow keys nudge it).
+    var selectedDot: Int?
     var isDirty = false
     var lastEditMessage: String?
     @ObservationIgnored private var undoStack: [Piece] = []
@@ -202,7 +204,39 @@ final class DocumentSession {
 
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
         guard let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { return }
-        applyEdit("Move point") { try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq) }
+        var applied: (time: Double, logFreq: Double)? = nil
+        applyEdit("Move point") { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq) }
+        selectedDot = handle.index
+        if let a = applied { auditionPitch(track: loc.track, logFreq: a.logFreq) }
+    }
+
+    func clickHandle(_ handle: DragHandle) {
+        selectedDot = selectedDot == handle.index ? nil : handle.index
+        if let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID), selectedDot != nil {
+            auditionPitch(track: loc.track, logFreq: handle.logFreq)
+        }
+    }
+
+    /// Arrow keys: nudge the selected dot when there is one, otherwise step the view.
+    /// `alted` multiplies the step ×5; `sargam` (⌘) snaps up/down to raga degrees.
+    func arrowKey(_ dir: NudgeDirection, alted: Bool = false, sargam: Bool = false) {
+        guard let dot = selectedDot, let id = selection.first, selection.count == 1,
+              let model = piece?.model, let loc = model.location(ofTrajectory: id) else {
+            switch dir {
+            case .left: stepScroll(-1)
+            case .right: stepScroll(1)
+            case .up, .down: break
+            }
+            return
+        }
+        var applied: (time: Double, logFreq: Double)? = nil
+        applyEdit("Nudge") { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam) }
+        if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
+    }
+
+    private func auditionPitch(track: Int, logFreq: Double) {
+        let hz = pow(2, logFreq) * pow(2, transpositionCents / 1200)
+        audition(track: track, frequency: hz)
     }
 
     func selectTrajectory(_ id: String, extend: Bool) {

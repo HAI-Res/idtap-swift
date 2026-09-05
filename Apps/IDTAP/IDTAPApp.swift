@@ -1,5 +1,6 @@
 import IDTAPAPI
 import SwiftUI
+import IDTAPCore
 
 // IDTAP — native shell. Motion policy: nothing translates smoothly. The root disables SwiftUI's
 // implicit animations for the whole tree; views that need a fade opt in explicitly with an
@@ -68,12 +69,26 @@ struct IDTAPApp: App {
                     .keyboardShortcut(.downArrow, modifiers: [.command])
                     .disabled(model.document == nil)
                 Divider()
-                Button("Scroll Left") { model.document?.stepScroll(-1) }
+                Button("Left (scroll, or nudge selected point)") { model.document?.arrowKey(.left) }
                     .keyboardShortcut(.leftArrow, modifiers: [])
                     .disabled(model.document == nil)
-                Button("Scroll Right") { model.document?.stepScroll(1) }
+                Button("Right (scroll, or nudge selected point)") { model.document?.arrowKey(.right) }
                     .keyboardShortcut(.rightArrow, modifiers: [])
                     .disabled(model.document == nil)
+                Button("Nudge Point Up") { model.document?.arrowKey(.up) }
+                    .keyboardShortcut(.upArrow, modifiers: [])
+                    .disabled(model.document?.selectedDot == nil)
+                Button("Nudge Point Down") { model.document?.arrowKey(.down) }
+                    .keyboardShortcut(.downArrow, modifiers: [])
+                    .disabled(model.document?.selectedDot == nil)
+                Button("Nudge Left ×5") { model.document?.arrowKey(.left, alted: true) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.option])
+                Button("Nudge Right ×5") { model.document?.arrowKey(.right, alted: true) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.option])
+                Button("Snap Up to Raga Degree") { model.document?.arrowKey(.up, sargam: true) }
+                    .keyboardShortcut(.upArrow, modifiers: [.shift])
+                Button("Snap Down to Raga Degree") { model.document?.arrowKey(.down, sargam: true) }
+                    .keyboardShortcut(.downArrow, modifiers: [.shift])
                 Button("Zoom In") { model.document?.zoom(by: 1.5) }
                     .keyboardShortcut("=", modifiers: [.command])
                     .disabled(model.document == nil)
@@ -163,6 +178,11 @@ struct RootView: View {
                     if let h = doc.dragHandles.last {
                         doc.endHandleDrag(h, time: h.time - 0.05, logFreq: h.logFreq + 0.1)
                         let moved = doc.dragHandles.last
+                        doc.selectedDot = doc.dragHandles.count - 1
+                        doc.arrowKey(.up, sargam: true)
+                        let snapped = doc.dragHandles.last?.logFreq ?? -1
+                        doc.arrowKey(.left, alted: true)
+                        log("demo: nudge sargam-up lf=\(snapped) then left×5 t=\(doc.dragHandles.last?.time ?? -1)")
                         log("demo: drag handles=\(doc.dragHandles.count) last before t=\(h.time) lf=\(h.logFreq) after t=\(moved?.time ?? -1) lf=\(moved?.logFreq ?? -1) msg=\(doc.lastEditMessage ?? "-")")
                     }
                 }

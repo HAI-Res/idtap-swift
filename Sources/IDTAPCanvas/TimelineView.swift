@@ -69,7 +69,12 @@ public final class TimelineView: TimelinePlatformView {
     public var dragHandles: [DragHandle] = [] { didSet { redraw() } }
     public var handleRadius: CGFloat = 5
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
+    /// A press-and-release on a handle without movement.
+    public var onHandleClick: ((DragHandle) -> Void)?
+    /// Index of the handle drawn emphasised (the app's selected dot).
+    public var selectedHandleIndex: Int? { didSet { redraw() } }
     private var draggingHandle: DragHandle?
+    private var dragStart: CGPoint?
     private var dragGhost: CGPoint?
 
     // MARK: - Viewport
@@ -321,11 +326,13 @@ public final class TimelineView: TimelinePlatformView {
             guard viewport.containsTime(h.time) else { continue }
             let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds), y: viewport.y(forLogFreq: h.logFreq, in: bounds))
             let rect = CGRect(x: p.x - handleRadius, y: p.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
-            ctx.setFillColor(style.playheadColor)
-            ctx.fillEllipse(in: rect)
+            let selected = h.index == selectedHandleIndex
+            let rr = selected ? rect.insetBy(dx: -2, dy: -2) : rect
+            ctx.setFillColor(selected ? style.sectionStartColor : style.playheadColor)
+            ctx.fillEllipse(in: rr)
             ctx.setStrokeColor(style.background)
             ctx.setLineWidth(1.5)
-            ctx.strokeEllipse(in: rect)
+            ctx.strokeEllipse(in: rr)
         }
         if let g = dragGhost {
             let rect = CGRect(x: g.x - handleRadius, y: g.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
@@ -546,6 +553,7 @@ public final class TimelineView: TimelinePlatformView {
         let p = convert(event.locationInWindow, from: nil)
         if let h = handle(at: p) {
             draggingHandle = h
+            dragStart = p
             dragGhost = p
             return
         }
@@ -564,10 +572,16 @@ public final class TimelineView: TimelinePlatformView {
     public override func mouseUp(with event: NSEvent) {
         guard let h = draggingHandle else { return }
         let p = convert(event.locationInWindow, from: nil)
+        let start = dragStart
         draggingHandle = nil
+        dragStart = nil
         dragGhost = nil
-        let c = coordinates(at: p)
-        onHandleDragEnd?(h, c.time, c.logFreq)
+        if let s0 = start, abs(s0.x - p.x) < 3, abs(s0.y - p.y) < 3 {
+            onHandleClick?(h)
+        } else {
+            let c = coordinates(at: p)
+            onHandleDragEnd?(h, c.time, c.logFreq)
+        }
         redraw()
     }
 
