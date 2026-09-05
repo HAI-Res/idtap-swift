@@ -252,6 +252,15 @@ struct RootView: View {
                 let top = doc.currentSectionCategorization?["Top Level"]?.stringValue ?? "?"
                 let jor = doc.currentSectionCategorization?["Alap"]?.objectValue?["Jor"]?.boolValue ?? false
                 log("demo: labels mukra=\(mukra) top=\(top) jor=\(jor) msg=\(doc.lastEditMessage ?? "-")")
+                doc.createAssemblage(name: "Test")
+                if let aid = doc.selectedAssemblageID {
+                    doc.addStrand(to: aid, label: "S1")
+                    doc.addCurrentPhrase(to: aid, strandId: nil)
+                    let sid = doc.selectedAssemblage?.strands.first?.id
+                    if let pid = doc.currentPhrase?.uniqueId { doc.movePhrase(in: aid, phraseId: pid, toStrand: sid) }
+                    let a = doc.selectedAssemblage
+                    log("demo: assemblage strands=\(a?.strands.count ?? -1) inStrand=\(a?.strands.first?.phraseIDs.count ?? -1) loose=\(a?.loosePhraseIDs.count ?? -1) msg=\(doc.lastEditMessage ?? "-")")
+                }
                 var qo = QueryOptions(); qo.category = .trajectoryID; qo.trajectoryID = 1; qo.segmentation = .phrase
                 doc.runQuery(qo)
                 log("demo: query bends by phrase → \(doc.queryAnswers.map { $0.title })  \(doc.queryMessage ?? "")")

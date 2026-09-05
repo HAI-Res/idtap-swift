@@ -507,6 +507,44 @@ final class DocumentSession {
         applyEdit("Section label") { try $0.setSectionChoice(track: t, sectionIdx: s, group: group, choice: choice) }
     }
 
+    // MARK: Assemblages
+
+    var assemblages: [Assemblage] { (try? piece?.model?.assemblages()) ?? [] }
+    var selectedAssemblageID: String?
+    var selectedAssemblage: Assemblage? { assemblages.first { $0.id == selectedAssemblageID } }
+
+    func createAssemblage(name: String) {
+        let t = editingTrack
+        var made: String? = nil
+        applyEdit("New assemblage") { made = try $0.createAssemblage(track: t, name: name) }
+        if let id = made { selectedAssemblageID = id }
+    }
+    func deleteAssemblage(id: String) { applyEdit("Delete assemblage") { try $0.deleteAssemblage(id: id) }; if selectedAssemblageID == id { selectedAssemblageID = nil } }
+    func renameAssemblage(id: String, _ name: String) { applyEdit("Rename assemblage") { try $0.renameAssemblage(id: id, name) } }
+    func addStrand(to id: String, label: String) { applyEdit("Add strand") { _ = try $0.addStrand(toAssemblage: id, label: label) } }
+    func removeStrand(from id: String, strandId: String) { applyEdit("Remove strand") { try $0.removeStrand(fromAssemblage: id, strandId: strandId) } }
+    func renameStrand(in id: String, strandId: String, _ label: String) { applyEdit("Rename strand") { try $0.renameStrand(inAssemblage: id, strandId: strandId, label) } }
+    /// Adds the phrase under the playhead to the assemblage (loose, or into a strand).
+    func addCurrentPhrase(to id: String, strandId: String?) {
+        guard let ph = currentPhrase else { return }
+        applyEdit("Add phrase") { try $0.addPhrase(toAssemblage: id, phraseId: ph.uniqueId, strandId: strandId) }
+    }
+    func movePhrase(in id: String, phraseId: String, toStrand strandId: String?) {
+        applyEdit("Move phrase") { try $0.movePhrase(inAssemblage: id, phraseId: phraseId, toStrand: strandId) }
+    }
+    func removePhrase(from id: String, phraseId: String) {
+        applyEdit("Remove phrase") { try $0.removePhrase(fromAssemblage: id, phraseId: phraseId) }
+    }
+    func phraseTitle(_ phraseId: String) -> String {
+        guard let m = piece?.model else { return phraseId }
+        for track in m.phraseGrid { if let i = track.firstIndex(where: { $0.uniqueId == phraseId }) { return "Phrase \(i + 1)" } }
+        return phraseId
+    }
+    func seekToPhrase(_ phraseId: String) {
+        guard let m = piece?.model else { return }
+        for track in m.phraseGrid { if let ph = track.first(where: { $0.uniqueId == phraseId }) { seek(to: ph.startTime ?? 0); return } }
+    }
+
     // MARK: Analysis
 
     var queryAnswers: [QueryAnswer] = []

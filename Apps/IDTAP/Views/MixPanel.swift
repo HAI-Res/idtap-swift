@@ -310,3 +310,72 @@ struct FlowRow<Item: Hashable, Content: View>: View {
         }
     }
 }
+
+
+/// Assemblages: named collections of phrases arranged in strands (AssemblageEditor.vue).
+struct AssemblagePanel: View {
+    @Bindable var document: DocumentSession
+    @State private var newName = "Assemblage"
+    @State private var newStrand = "Strand"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Assemblages").font(.headline)
+                Spacer()
+                TextField("Name", text: $newName).frame(width: 140)
+                Button("New") { document.createAssemblage(name: newName) }
+            }
+            if document.assemblages.isEmpty { Text("None yet").foregroundStyle(.secondary) }
+            Picker("Assemblage", selection: Binding(get: { document.selectedAssemblageID ?? "" }, set: { document.selectedAssemblageID = $0.isEmpty ? nil : $0 })) {
+                Text("—").tag("")
+                ForEach(document.assemblages, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            if let a = document.selectedAssemblage, let piece = document.piece?.model {
+                HStack {
+                    Button("Add phrase under playhead (loose)") { document.addCurrentPhrase(to: a.id, strandId: nil) }
+                    Spacer()
+                    Button("Delete assemblage", role: .destructive) { document.deleteAssemblage(id: a.id) }
+                }
+                HStack {
+                    TextField("Strand label", text: $newStrand).frame(width: 140)
+                    Button("Add strand") { document.addStrand(to: a.id, label: newStrand) }
+                }
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        strandSection(a, strand: nil, title: "Loose", phrases: a.loosePhrases(in: piece))
+                        ForEach(a.strands, id: \.id) { st in
+                            strandSection(a, strand: st, title: st.label, phrases: a.phrases(ofStrand: st.id, in: piece))
+                        }
+                    }
+                }
+                .frame(maxHeight: 300)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func strandSection(_ a: Assemblage, strand: Strand?, title: String, phrases: [Phrase]) -> some View {
+        HStack {
+            Text(title).font(.caption.weight(.semibold))
+            if let st = strand {
+                Button("Add phrase here") { document.addCurrentPhrase(to: a.id, strandId: st.id) }.font(.caption)
+                Button("Remove strand") { document.removeStrand(from: a.id, strandId: st.id) }.font(.caption)
+            }
+        }
+        ForEach(phrases, id: \.uniqueId) { ph in
+            HStack {
+                Button(document.phraseTitle(ph.uniqueId)) { document.seekToPhrase(ph.uniqueId) }.buttonStyle(.plain).font(.caption)
+                Text(String(format: "%.1f s", ph.startTime ?? 0)).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Spacer()
+                Menu("Move to") {
+                    Button("Loose") { document.movePhrase(in: a.id, phraseId: ph.uniqueId, toStrand: nil) }
+                    ForEach(a.strands, id: \.id) { st in Button(st.label) { document.movePhrase(in: a.id, phraseId: ph.uniqueId, toStrand: st.id) } }
+                }.frame(width: 110)
+                Button("Remove") { document.removePhrase(from: a.id, phraseId: ph.uniqueId) }.font(.caption)
+            }
+            .padding(.leading, 12)
+        }
+    }
+}
