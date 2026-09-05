@@ -7,6 +7,8 @@ Updated: 2026-09-05 00:50 (integrator session `idtap-platform-56`)
 - main: skeleton + macOS/iOS SwiftUI shell build (`Apps/project.yml` → `xcodegen generate`,
   then `xcodebuild -project Apps/IDTAP.xcodeproj -scheme IDTAP-macOS build`). The shell runs
   against the stub packages and can open a synthetic demo piece from the sign-in screen.
+- Personal-account workers hit the session limit at 00:35 (resets 02:20); relaunched at 01:25
+  on the WORK account (`fleet open --account work`) with the same names and briefs.
 - Four worker sessions are live on branches `pkg/core`, `pkg/audio`, `pkg/canvas`, `pkg/api`
   in `~/Documents/2026/idtap_project/idtap-swift-wt/<name>` (fleet names `swift-<name>`).
   Briefs in `docs/briefs/`. The integrator is subscribed to their idle notices.
