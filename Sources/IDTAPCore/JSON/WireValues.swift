@@ -52,6 +52,12 @@ public enum WireDate {
         isoFractional.string(from: date)
     }
 
+    /// JavaScript dates have millisecond precision; a `Date()` minted here has more. Rounding at
+    /// construction keeps a model equal to itself after one trip through the wire.
+    public static func milliseconds(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 * 1000).rounded() / 1000)
+    }
+
     public static func json(_ date: Date?) -> JSONValue {
         guard let date else { return .null }
         return .string(string(date))

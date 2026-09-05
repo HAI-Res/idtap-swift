@@ -72,6 +72,104 @@ final class ContractConformanceTests: XCTestCase {
         }
     }
 
+    func testPhraseConformance() throws {
+        guard Contract.requireFixtures(self) else { return }
+        let fixtures = try Contract.fixtures("phrase")
+        XCTAssertEqual(fixtures.count, 2)
+        for fx in fixtures {
+            let ph = Phrase.fromJSON(fx.json["phraseJson"] ?? .object([:]),
+                                     ratios: fx.contextRatios, fundamental: fx.contextFundamental)
+            let got = ph.trajectoryGrid.flatMap { row in row.flatMap { $0.pitches.map(\.frequency) } }
+            let want = (fx.expected["pitchFrequencies"]?.arrayValue ?? []).compactMap(\.doubleValue)
+            assertRelativelyEqual(got, want, fx.tolerance, "\(fx.name) pitchFrequencies")
+        }
+    }
+
+    /// Melodic pitches only: the silent second string that `ensureStringSynchronization`
+    /// synthesises carries no melodic frequency (STRING-SYNC divergence).
+    func testPieceConformance() throws {
+        guard Contract.requireFixtures(self) else { return }
+        let fixtures = try Contract.fixtures("piece")
+        XCTAssertEqual(fixtures.count, 5)
+        for fx in fixtures {
+            let doc = fx.json["pieceJson"] ?? .object([:])
+            let piece = Piece.fromJSON(doc)
+            let got = piece.phraseGrid.flatMap { phrases in
+                phrases.flatMap { ph in
+                    ph.trajectoryGrid.flatMap { row in
+                        row.filter { $0.id != 12 }.flatMap { $0.pitches.map(\.frequency) }
+                    }
+                }
+            }
+            let want = (fx.expected["allPitchFrequencies"]?.arrayValue ?? []).compactMap(\.doubleValue)
+            assertRelativelyEqual(got, want, fx.tolerance, "\(fx.name) allPitchFrequencies")
+            if let f = fx.expected["fundamental"]?.doubleValue {
+                XCTAssertEqual(piece.raga.fundamental, f, "\(fx.name) fundamental")
+            }
+            if let title = doc.string("title") {
+                XCTAssertEqual(piece.toJSON()["title"]?.stringValue, title, "\(fx.name) title")
+            }
+        }
+    }
+
+    /// Every full document decodes → encodes → decodes to the same thing, and the second
+    /// encoding is byte-identical to the first: the loader's healing is idempotent.
+    func testRoundTripIsStable() throws {
+        guard Contract.requireFixtures(self) else { return }
+        var checked = 0
+        for fx in try Contract.fixtures("piece") {
+            let a = Piece.fromJSON(fx.json["pieceJson"] ?? .object([:]))
+            let ja = a.toJSON()
+            let b = Piece.fromJSON(ja)
+            let jb = b.toJSON()
+            XCTAssertEqual(ja.serialized(), jb.serialized(), "\(fx.name) piece encode is not stable")
+            XCTAssertEqual(a, b, "\(fx.name) piece decode is not stable")
+            checked += 1
+        }
+        for fx in try Contract.fixtures("phrase") {
+            let doc = fx.json["phraseJson"] ?? .object([:])
+            let a = Phrase.fromJSON(doc, ratios: fx.contextRatios, fundamental: fx.contextFundamental)
+            let ja = a.toJSON()
+            let b = Phrase.fromJSON(ja, ratios: fx.contextRatios, fundamental: fx.contextFundamental)
+            let wireDurArraySum = (doc.doubles("durArray") ?? [1]).reduce(0, +)
+            if abs(wireDurArraySum - 1) < 1e-9 {
+                XCTAssertEqual(ja.serialized(), b.toJSON().serialized(), "\(fx.name) phrase encode is not stable")
+                XCTAssertEqual(a, b, "\(fx.name) phrase decode is not stable")
+            } else {
+                // A durArray that is not proportional (legacy-embedded-raga-fallback carries
+                // [1, 1] against durTot 2) rescales the trajectories on every decode in the
+                // reference too (phrase.ts constructor, reference-inequality on durArray). Pin
+                // the reference's one-decode result instead of stability.
+                XCTAssertEqual(a.durTot ?? -1, (doc.double("durTot") ?? 0) * wireDurArraySum,
+                               accuracy: 1e-9, "\(fx.name) rescaled durTot")
+                XCTAssertNotEqual(a.durTot, b.durTot, "\(fx.name) is expected to rescale again")
+            }
+            checked += 1
+        }
+        for fx in try Contract.fixtures("trajectory") {
+            guard let tj = fx.json["trajectoryJson"] else { continue }
+            let a = Trajectory.fromJSON(tj, ratios: fx.contextRatios, fundamental: fx.contextFundamental)
+            let ja = a.toJSON()
+            let b = Trajectory.fromJSON(ja, ratios: fx.contextRatios, fundamental: fx.contextFundamental)
+            XCTAssertEqual(ja.serialized(), b.toJSON().serialized(), "\(fx.name) trajectory encode is not stable")
+            checked += 1
+        }
+        for fx in try Contract.fixtures("raga") {
+            guard let rj = fx.json["ragaJson"] else { continue }
+            let a = Raga.fromJSON(rj)
+            let ja = a.toJSON()
+            XCTAssertEqual(ja.serialized(), Raga.fromJSON(ja).toJSON().serialized(), "\(fx.name) raga encode is not stable")
+            checked += 1
+        }
+        for fx in try Contract.fixtures("meter") {
+            guard let mj = fx.json["meterJson"] ?? fx.json["instance"] else { continue }
+            let ja = Meter.fromJSON(mj).toJSON()
+            XCTAssertEqual(ja.serialized(), Meter.fromJSON(ja).toJSON().serialized(), "\(fx.name) meter encode is not stable")
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 10)
+    }
+
     /// Articulation, Automation, Chikari and Group are pinned structurally: an instance must
     /// survive decode → encode with its required keys intact.
     func testStructuralConformance() throws {
