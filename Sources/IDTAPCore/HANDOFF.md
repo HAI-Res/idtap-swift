@@ -392,11 +392,28 @@ one phrase edited):
    reloaded Piece equals the in-memory one.
 9. **Editing**: krintin articulations are re-keyed after every duration change, not only
    after a drag; a drag-dot attachment applies both the attached pitch and the attached time
-   (the web's release applies the pitch but the un-attached time; its nudge applies both);
-   a single-pitch fixed trajectory re-pitches from either dot (the web needs two stored
-   pitches); the second-string split reads the pitches before truncating them (the web's
-   inline copy in insertNewPhraseDiv did not; its `handleString2TrajectoryNudging` does);
-   zero-length trajectories are dropped on settle.
+   (the web's release applies the pitch but the un-attached time; its nudge applies both) —
+   but only for a dot that is the trajectory's real start or end, and never past the
+   constraints, so a locked division dot stays and the krintin family's inner "last pitch" dot
+   cannot be pushed past the end into a negative segment (the web's nudge can); the piece's
+   very first dot is locked (the web faults there and moves nothing); a single-pitch fixed
+   trajectory re-pitches from either dot (the web needs two stored pitches) and its end dot
+   snaps like the web's second pitch; neighbours in another phrase attract only for the
+   polyphonic instruments, as the web's lookup does; the sargam-magnet nudge up from a pitch
+   outside the raga lands on the first degree an octave up (web index −1), down throws (web
+   faults); the second-string split reads the pitches before truncating them (the web's inline
+   copy in insertNewPhraseDiv did not; its `handleString2TrajectoryNudging` does) and splits
+   exactly where the web moves the whole trajectory when the other part is ≤ 1 ms (so a
+   phrase's two strings always sum alike; a sub-ms sliver can result); the head of a split
+   second-string trajectory takes the shape's default `durArray` (the web keeps the old one,
+   now the wrong length); zero-length trajectories are dropped on settle.
+9b. **Groups across phrase divisions**: a division cut through a group dissolves it, a group
+   beyond the division moves to the new phrase with re-based nums, a merge carries the absorbed
+   phrase's groups along, and every settle repairs the groups (nums re-read from the members'
+   positions, vanished members dropped, groups with fewer than two or non-adjacent members
+   removed, dangling `groupId`s cleared). The web keeps stale references and either writes a
+   document its own `Group` constructor rejects on the next load, or crashes on the next
+   phrase-division click.
 10. **Re-typing** (`retypeTrajectory`): the web keeps the old `durArray` whatever the new
     shape (a bend re-typed as a krintin gets one segment and no hammer); here a `durArray`
     whose length does not fit the new shape yields to the shape's defaults, a re-type to

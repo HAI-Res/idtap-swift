@@ -135,12 +135,39 @@ public extension Piece {
                 for s in phraseGrid[t][p].trajectoryGrid.indices {
                     phraseGrid[t][p].trajectoryGrid[s].removeAll { $0.durTot <= 1e-9 }
                 }
+                phraseGrid[t][p].repairGroups()
                 phraseGrid[t][p].reset()
             }
         }
         durArrayFromPhrases()
         ensureStringSynchronization()
         updateStartTimes()
+    }
+}
+
+public extension Phrase {
+    /// Makes the groups agree with the trajectories after an edit: each group's `num`s are
+    /// re-read from where its members now sit, members that are gone are dropped, and a group
+    /// left with fewer than two members or with non-contiguous members is removed — the web's
+    /// `Group` constructor rejects both, so a document carrying one would not load there.
+    /// Trajectories whose `groupId` names no group of the phrase lose it.
+    mutating func repairGroups() {
+        for s in groupsGrid.indices {
+            let trajs = trajectoryGrid.indices.contains(s) ? trajectoryGrid[s] : []
+            let index = Dictionary(trajs.enumerated().map { ($1.uniqueId, $0) }, uniquingKeysWith: { a, _ in a })
+            var kept: [Group] = []
+            for var g in groupsGrid[s] {
+                let pairs = g.trajectoryUniqueIds.compactMap { id in index[id].map { ($0, id) } }.sorted { $0.0 < $1.0 }
+                g.trajectoryNums = pairs.map(\.0)
+                g.trajectoryUniqueIds = pairs.map(\.1)
+                if g.trajectoryNums.count >= 2, g.isAdjacent { kept.append(g) }
+            }
+            groupsGrid[s] = kept
+            let ids = Set(kept.map(\.id))
+            for i in trajs.indices where trajectoryGrid[s][i].groupId.map({ !ids.contains($0) }) == true {
+                trajectoryGrid[s][i].groupId = nil
+            }
+        }
     }
 }
 

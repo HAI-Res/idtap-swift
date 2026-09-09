@@ -161,12 +161,14 @@ public extension Piece {
 
         var phraseA = phraseGrid[track][pIdx]
         let moved = Array(phraseA.trajectories[(cutAfter + 1)...])
+        let movedGroups = Piece.partitionGroups(&phraseA, stringIdx: 0, firstMovedNum: cutAfter + 1)
         phraseA.trajectories.removeSubrange((cutAfter + 1)...)
         phraseA.durTotFromTrajectories()
         phraseA.durArrayFromTrajectories()
         let movedChikaris = Piece.splitChikaris(&phraseA.chikariGrid, at: phraseA.durTot ?? 0)
         var phraseB = Phrase(trajectories: moved, chikaris: movedChikaris, raga: phraseA.raga ?? raga,
                              instrumentation: instrumentation.map(\.rawValue))
+        phraseB.groupsGrid[0] = movedGroups
         phraseB.isSectionStart = false
         phraseB.startTime = finalTime
         phraseA.startTime = phraseGrid[track][pIdx].startTime
@@ -202,12 +204,14 @@ public extension Piece {
             return phrase.uniqueId
         }
         let moved = Array(phrase.trajectories[splitIndex...])
+        let movedGroups = Piece.partitionGroups(&phrase, stringIdx: 0, firstMovedNum: splitIndex)
         phrase.trajectories.removeSubrange(splitIndex...)
         let movedChikaris = Piece.splitChikaris(&phrase.chikariGrid, at: time - phraseStart)
         var newPhrase = Phrase(trajectories: moved, chikaris: movedChikaris, raga: phrase.raga ?? raga,
                                instrumentation: instrumentation.map(\.rawValue),
                                categorizationGrid: phrase.categorizationGrid,
                                adHocCategorizationGrid: phrase.adHocCategorizationGrid)
+        newPhrase.groupsGrid[0] = movedGroups
         newPhrase.isSectionStart = false
         newPhrase.startTime = time
         phraseGrid[track][phraseIdx] = phrase
@@ -217,6 +221,32 @@ public extension Piece {
         }
         settleAfterEdit(track: track)
         return newPhrase.uniqueId
+    }
+
+    /// Splits a phrase's groups on `stringIdx` around a division before trajectory
+    /// `firstMovedNum`: groups wholly before it stay, groups wholly after it are returned with
+    /// their `num`s re-based for the new phrase, and a group the division cuts through is
+    /// dissolved (its members lose their `groupId`). DIVERGENCE (deliberate): the web keeps the
+    /// group with members now in another phrase, which its loader rejects on the next open.
+    static func partitionGroups(_ phrase: inout Phrase, stringIdx s: Int, firstMovedNum: Int) -> [Group] {
+        guard phrase.groupsGrid.indices.contains(s) else { return [] }
+        var kept: [Group] = []
+        var moved: [Group] = []
+        for var g in phrase.groupsGrid[s] {
+            let before = g.trajectoryNums.filter { $0 < firstMovedNum }
+            if before.count == g.trajectoryNums.count {
+                kept.append(g)
+            } else if before.isEmpty {
+                g.trajectoryNums = g.trajectoryNums.map { $0 - firstMovedNum }
+                moved.append(g)
+            } else {
+                for i in phrase.trajectoryGrid[s].indices where phrase.trajectoryGrid[s][i].groupId == g.id {
+                    phrase.trajectoryGrid[s][i].groupId = nil
+                }
+            }
+        }
+        phrase.groupsGrid[s] = kept
+        return moved
     }
 
     /// Moves the chikaris at or after `cut` (phrase-relative seconds) out of `grid[0]`, re-keyed
@@ -255,6 +285,9 @@ public extension Piece {
             if rec.absStart >= divisionTime - eps { toCurr.append((rec.traj, rec.absStart)); continue }
             let firstDur = max(0, divisionTime - rec.absStart)
             let secondDur = max(0, rec.absEnd - divisionTime)
+            // DIVERGENCE (deliberate): the web moves the whole trajectory to one side when the
+            // other part is 1 ms or less, leaving the two strings of a phrase unequal; here the
+            // split is exact so the strings always sum alike (a sub-ms sliver is the price).
             if firstDur <= eps { toCurr.append((rec.traj, rec.absStart)); continue }
             if secondDur <= eps { toPrev.append((rec.traj, rec.absStart)); continue }
             var head = rec.traj
@@ -284,6 +317,16 @@ public extension Piece {
         for (key, c) in phrase.chikaris {
             guard let t = jsNumber(key) ?? Double(key) else { continue }
             prev.chikaris[String(format: "%.2f", prevDur + t)] = c
+        }
+        // The absorbed phrase's groups come along (the web drops them and leaves the members'
+        // groupIds dangling); their nums are re-based when the piece settles.
+        for s in phrase.groupsGrid.indices where !phrase.groupsGrid[s].isEmpty {
+            while prev.groupsGrid.count <= s { prev.groupsGrid.append([]) }
+            let offset = prev.trajectoryGrid.indices.contains(s) ? prev.trajectoryGrid[s].count : 0
+            for var g in phrase.groupsGrid[s] {
+                g.trajectoryNums = g.trajectoryNums.map { $0 + offset }
+                prev.groupsGrid[s].append(g)
+            }
         }
         if instrumentation[track].isPolyphonic {
             for s in 0..<2 where phrase.trajectoryGrid.indices.contains(s) && !phrase.trajectoryGrid[s].isEmpty {

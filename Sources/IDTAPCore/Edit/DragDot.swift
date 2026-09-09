@@ -66,7 +66,10 @@ public extension Piece {
         var time = initTime
         let phrase = phraseGrid[loc.track][loc.phraseIdx]
         if idx == 0 {
-            if loc.trajIdx == 0 && loc.phraseIdx > 0 { return times[0] }   // locked on a division
+            // Locked on a phrase division; the piece's very first dot too (the web faults there
+            // and moves nothing — letting it move would re-anchor phrase 0 at 0 and shift the
+            // whole transcription against the recording).
+            if loc.trajIdx == 0 { return times[0] }
             var start = 0.0
             var prevTraj: Trajectory? = nil
             if let prevLoc = previousLocation(onSameString: loc) {
@@ -114,7 +117,9 @@ public extension Piece {
     /// re-quantised through the raga, the durations are redistributed (`dragDotMove`), the
     /// krintin articulations are re-keyed, and the piece settles. Returns the applied
     /// (time, logFreq). DIVERGENCE (deliberate): the web's release applies the attached pitch
-    /// but the UN-attached time; here an attachment applies both, as its nudge does.
+    /// but the UN-attached time; here an attachment applies both, as its nudge does — but only
+    /// for a dot that really is the trajectory's start or end, and never past the constraints
+    /// (a locked division dot stays put).
     @discardableResult
     mutating func moveDragDot(at loc: TrajectoryLocation, dot idx: Int, time requestedTime: Double,
                               logFreq requestedLogFreq: Double,
@@ -127,6 +132,7 @@ public extension Piece {
         } else {
             (time, logFreq) = snapToNeighbours(at: loc, dot: idx, traj: traj, time: time, logFreq: logFreq,
                                                options: options, attachAcrossSilence: true, snapToAdjacent: true)
+            time = constrainDragDotTime(at: loc, dot: idx, time: time, options: options)
         }
         applyDragDot(at: loc, dot: idx, time: time, logFreq: logFreq)
         return (time, logFreq)
@@ -154,20 +160,24 @@ public extension Piece {
             if idx == 0 {
                 (newTime, newLogFreq) = snapToNeighbours(at: loc, dot: idx, traj: traj, time: newTime, logFreq: newLogFreq,
                                                          options: options, attachAcrossSilence: true, snapToAdjacent: false)
+                newTime = constrainDragDotTime(at: loc, dot: idx, time: newTime, options: options)
             }
         case .right:
             newTime = constrainDragDotTime(at: loc, dot: idx, time: curTime + amt, options: options)
-            if idx == traj.pitches.count - 1 {
+            if idx == Piece.lastPitchDot(traj) {
                 (newTime, newLogFreq) = snapToNeighbours(at: loc, dot: idx, traj: traj, time: newTime, logFreq: newLogFreq,
                                                          options: options, attachAcrossSilence: true, snapToAdjacent: false)
+                newTime = constrainDragDotTime(at: loc, dot: idx, time: newTime, options: options)
             }
         case .up, .down:
             if sargamMagnet, traj.pitches.indices.contains(idx) {
                 let cur = traj.pitches[idx]
                 let objs = raga.swaraObjects
-                guard let sIdx = objs.firstIndex(where: { $0.swara == cur.swara && $0.raised == cur.raised }) else {
-                    throw EditError.notEditable("Swara not found in swaraObjects")
-                }
+                guard !objs.isEmpty else { throw EditError.notEditable("the raga has no degrees") }
+                // A pitch outside the raga has index −1 in the web: up lands on the first degree
+                // an octave up (as there); down would index −2, which the web faults on.
+                let sIdx = objs.firstIndex(where: { $0.swara == cur.swara && $0.raised == cur.raised }) ?? -1
+                if sIdx < 0 && dir == .down { throw EditError.notEditable("Swara not found in swaraObjects") }
                 var oct = cur.oct
                 let newIdx: Int
                 if dir == .up {
@@ -183,6 +193,7 @@ public extension Piece {
                 newLogFreq += dir == .up ? logAmt : -logAmt
                 (newTime, newLogFreq) = snapToNeighbours(at: loc, dot: idx, traj: traj, time: newTime, logFreq: newLogFreq,
                                                          options: options, attachAcrossSilence: true, snapToAdjacent: true)
+                newTime = constrainDragDotTime(at: loc, dot: idx, time: newTime, options: options)
             }
         }
         applyDragDot(at: loc, dot: idx, time: newTime, logFreq: newLogFreq)
@@ -206,17 +217,34 @@ public extension Piece {
 
     // MARK: - Internals
 
+    /// The dot that carries the trajectory's last pitch (the web's `pitches.length - 1`). A
+    /// fixed shape stores one pitch here where the web stores two, so its last pitch dot is 1.
+    static func lastPitchDot(_ traj: Trajectory) -> Int {
+        (traj.id == 0 || traj.id == 13) && traj.pitches.count == 1 ? 1 : traj.pitches.count - 1
+    }
+
     /// The attachment rules shared by release and nudge: across a silence, a first/last dot
     /// within both thresholds of the trajectory beyond it takes that pitch and time; next to a
     /// sounding neighbour, within the pitch threshold it takes the neighbour's first pitch.
+    /// The time is only ever taken by a dot that is the trajectory's real start or end (for the
+    /// krintin family the "last pitch" dot is an inner time dot: moving it past the end would
+    /// leave a negative segment). Neighbours in another phrase count only for the polyphonic
+    /// instruments, as the web's `findPreviousTrajectoryOnSameString` crosses phrases only for
+    /// sitar and sarangi.
     private func snapToNeighbours(at loc: TrajectoryLocation, dot idx: Int, traj: Trajectory,
                                   time: Double, logFreq: Double, options: DragDotOptions,
                                   attachAcrossSilence: Bool, snapToAdjacent: Bool) -> (Double, Double) {
         var time = time, logFreq = logFreq
+        let crossesPhrases = instrumentation[loc.track].isPolyphonic
+        func neighbour(_ l: TrajectoryLocation?) -> TrajectoryLocation? {
+            guard let l else { return nil }
+            return (crossesPhrases || l.phraseIdx == loc.phraseIdx) ? l : nil
+        }
+        let endDot = (traj.durArray?.count ?? 1)
         if idx == 0 {
-            let prevLoc = previousLocation(onSameString: loc)
+            let prevLoc = neighbour(previousLocation(onSameString: loc))
             let prev = prevLoc.flatMap { trajectory(at: $0) }
-            let prevPrevLoc = prevLoc.flatMap { previousLocation(onSameString: $0) }
+            let prevPrevLoc = neighbour(prevLoc.flatMap { previousLocation(onSameString: $0) })
             let prevPrev = prevPrevLoc.flatMap { trajectory(at: $0) }
             if attachAcrossSilence, let prevPrev, prevPrev.id != 12, let prev, prev.id == 12,
                let prevPitch = prevPrev.pitches.last, let ppl = prevPrevLoc {
@@ -231,10 +259,10 @@ public extension Piece {
                 logFreq = p.logFreq
             }
         }
-        if idx == traj.pitches.count - 1 {
-            let nextLoc = nextLocation(onSameString: loc)
+        if idx == Piece.lastPitchDot(traj) {
+            let nextLoc = neighbour(nextLocation(onSameString: loc))
             let next = nextLoc.flatMap { trajectory(at: $0) }
-            let nextNextLoc = nextLoc.flatMap { nextLocation(onSameString: $0) }
+            let nextNextLoc = neighbour(nextLoc.flatMap { nextLocation(onSameString: $0) })
             let nextNext = nextNextLoc.flatMap { trajectory(at: $0) }
             if attachAcrossSilence, let nextNext, nextNext.id != 12, let next, next.id == 12,
                let nextPitch = nextNext.pitches.first, let nnl = nextNextLoc {
@@ -242,7 +270,7 @@ public extension Piece {
                 if abs(logFreq - nextPitch.logFreq) < options.pitchAttachThreshold,
                    abs(nextStart - time) < options.timeAttachThreshold {
                     logFreq = nextPitch.logFreq
-                    time = nextStart
+                    if idx == endDot { time = nextStart }
                 }
             } else if snapToAdjacent, let next, next.id != 12, let p = next.pitches.first,
                       abs(logFreq - p.logFreq) < options.pitchAttachThreshold {

@@ -104,6 +104,79 @@ final class DragDotTests: XCTestCase {
         assertSettled(q)
     }
 
+    /// Audit 2026-09-09: an attachment across a silence must never move a dot that is not the
+    /// trajectory's real end (the krintin's "last pitch" dot is an inner time dot), nor a dot
+    /// that the constraints lock, nor the very first dot of the piece.
+    func testAttachmentRespectsInnerDotsLocksAndTheFirstDot() throws {
+        let raga = EditFixtures.raga
+        let pa = EditFixtures.pitch(4), ga = EditFixtures.pitch(2)
+        // Krintin P→G 1 s | silence 20 ms | fixed G 1 s.
+        let k = Trajectory(id: 7, pitches: [pa, ga], durTot: 1)
+        let sil = Trajectory(id: 12, pitches: [], durTot: 0.02, fundID12: 240)
+        let g = Trajectory(id: 0, pitches: [ga], durTot: 1)
+        var p = Piece(phrases: [Phrase(trajectories: [k, sil, g], raga: raga)], raga: raga, instrumentation: [.sitar])
+        let kLoc = TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 0)
+        XCTAssertEqual(p.dragDotTimes(at: kLoc).map { ($0 * 1e6).rounded() / 1e6 }, [0, 0.2, 1])
+        // Dot 1 (the G pitch, an inner time dot) released 40 ms before the fixed G at G's pitch:
+        // the pitch attaches, the time does not (1.02 would be past the krintin's own end).
+        let r = try p.moveDragDot(at: kLoc, dot: 1, time: 0.98, logFreq: ga.logFreq + 0.01)
+        XCTAssertEqual(r.time, 0.98, accuracy: 1e-9)
+        XCTAssertEqual(r.logFreq, ga.logFreq, accuracy: 1e-12)
+        let da = p.phraseGrid[0][0].trajectories[0].durArray!
+        XCTAssertEqual(da.map { ($0 * 1e9).rounded() / 1e9 }, [0.98, 0.02])
+        XCTAssertTrue(da.allSatisfy { $0 > 0 })
+        XCTAssertEqual(p.phraseGrid[0][0].trajectories.map(\.id), [7, 12, 0])
+        assertSettled(p)
+        // Nudging that dot right at the end does not push it past the trajectory either.
+        var q = p
+        _ = try q.nudgeDragDot(at: kLoc, dot: 1, .right, alted: true)
+        XCTAssertTrue(q.phraseGrid[0][0].trajectories[0].durArray!.allSatisfy { $0 > 0 })
+        assertSettled(q)
+
+        // A locked division dot: phrase 0 = fixed P 1 s, silence 30 ms; phrase 1 = fixed P 1 s.
+        let a = Trajectory(id: 0, pitches: [pa], durTot: 1)
+        let s2 = Trajectory(id: 12, pitches: [], durTot: 0.03, fundID12: 240)
+        let b = Trajectory(id: 0, pitches: [pa], durTot: 1)
+        var m = Piece(phrases: [Phrase(trajectories: [a, s2], raga: raga), Phrase(trajectories: [b], raga: raga)],
+                      raga: raga, instrumentation: [.sitar])
+        let before = m
+        let r2 = try m.moveDragDot(at: TrajectoryLocation(track: 0, phraseIdx: 1, trajIdx: 0), dot: 0, time: 1.01, logFreq: pa.logFreq)
+        XCTAssertEqual(r2.time, 1.03, accuracy: 1e-9, "the division stays where it was")
+        XCTAssertEqual(m.phraseGrid[0][0].trajectories.map(\.durTot), before.phraseGrid[0][0].trajectories.map(\.durTot))
+        XCTAssertEqual(m.phraseGrid[0][1].startTime ?? -1, 1.03, accuracy: 1e-9)
+        assertSettled(m)
+
+        // The first dot of the piece: the web faults and moves nothing; so do we.
+        var f = EditFixtures.sitarPiece()
+        let f0 = f
+        let r3 = try f.moveDragDot(at: bend, dot: 0, time: 0.3, logFreq: EditFixtures.pitch(0).logFreq)
+        XCTAssertEqual(r3.time, 0, accuracy: 1e-9)
+        XCTAssertEqual(f.phraseGrid[0][0].trajectories.map(\.durTot), f0.phraseGrid[0][0].trajectories.map(\.durTot))
+        XCTAssertEqual(f.durTot ?? -1, 5, accuracy: 1e-9)
+    }
+
+    /// A vocal (monophonic) track: neighbours in another phrase do not attract, as the web's
+    /// `findPreviousTrajectoryOnSameString` crosses phrases only for sitar and sarangi.
+    func testCrossPhraseSnapOnlyForPolyphonicInstruments() throws {
+        let raga = EditFixtures.raga
+        let pa = EditFixtures.pitch(4), sa = EditFixtures.pitch(0)
+        func piece(_ inst: Instrument) -> Piece {
+            let a = Trajectory(id: 0, pitches: [pa], durTot: 1, instrumentation: inst)
+            let b = Trajectory(id: 0, pitches: [sa], durTot: 1, instrumentation: inst)
+            return Piece(phrases: [Phrase(trajectories: [a], raga: raga, instrumentation: [inst.rawValue]),
+                                   Phrase(trajectories: [b], raga: raga, instrumentation: [inst.rawValue])],
+                         raga: raga, instrumentation: [inst])
+        }
+        // Dot 1 (the end) of phrase 0's note is locked on the division; only the pitch can snap
+        // to the next phrase's first pitch. Sitar: snaps. Vocal: keeps the requested pitch.
+        var sitar = piece(.sitar)
+        let rs = try sitar.moveDragDot(at: TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 0), dot: 1, time: 1, logFreq: sa.logFreq + 0.01)
+        XCTAssertEqual(rs.logFreq, sa.logFreq, accuracy: 1e-12)
+        var vocal = piece(.vocalM)
+        let rv = try vocal.moveDragDot(at: TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 0), dot: 1, time: 1, logFreq: sa.logFreq + 0.01)
+        XCTAssertEqual(rv.logFreq, sa.logFreq + 0.01, accuracy: 1e-12)
+    }
+
     func testSargamMagnet() throws {
         var p = EditFixtures.sitarPiece()
         var opts = DragDotOptions()
@@ -133,6 +206,14 @@ final class DragDotTests: XCTestCase {
         r = try p.nudgeDragDot(at: fixedS, dot: 0, .down, sargamMagnet: true)
         XCTAssertEqual(r.logFreq, EditFixtures.pitch(6, -1).logFreq, accuracy: 1e-9, "wraps to Ni below")
         assertSettled(p)
+        // A pitch outside the raga (komal re in Yaman): up lands on the first degree an octave
+        // up, as the web's index −1 does; down faults there and throws here.
+        let komalRe = Pitch(swara: 1, oct: 0, raised: false, fundamental: EditFixtures.raga.fundamental, ratios: EditFixtures.raga.stratifiedRatios)
+        p.phraseGrid[0][1].trajectoryGrid[0][1].pitches = [komalRe]
+        r = try p.nudgeDragDot(at: fixedS, dot: 0, .up, sargamMagnet: true)
+        XCTAssertEqual(r.logFreq, EditFixtures.pitch(0, 1).logFreq, accuracy: 1e-9)
+        p.phraseGrid[0][1].trajectoryGrid[0][1].pitches = [komalRe]
+        XCTAssertThrowsError(try p.nudgeDragDot(at: fixedS, dot: 0, .down, sargamMagnet: true))
     }
 
     func testSlopeNudgeClampsInLogSpace() throws {
