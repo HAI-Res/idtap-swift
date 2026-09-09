@@ -59,7 +59,9 @@ extension LoadedPiece {
         let score = ScoreBuilder.build(piece)
         let description: DisplayDescription
         if let prev = previous, let t = changedTrack {
-            description = DisplayDescription.update(prev, for: piece, track: t, changedPhrases: changedPhrases ?? [])
+            // No phrase list means the caller does not know what moved: redo the whole track.
+            let phrases = changedPhrases ?? Set(piece.phraseGrid.indices.contains(t) ? piece.phraseGrid[t].indices : 0..<0)
+            description = DisplayDescription.update(prev, for: piece, track: t, changedPhrases: phrases)
         } else {
             description = DisplayDescription.build(piece)
         }

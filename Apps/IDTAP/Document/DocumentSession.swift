@@ -251,7 +251,10 @@ final class DocumentSession {
     func deleteSelection() {
         let locs = selectedLocations
         guard !locs.isEmpty else { return }
-        applyEdit("Delete", track: locs.first?.track, phrases: Set(locs.map(\.phraseIdx))) { try $0.deleteTrajectories(at: locs) }
+        // A selection on one track redraws just its phrases; across tracks, everything.
+        let tracks = Set(locs.map(\.track))
+        applyEdit("Delete", track: tracks.count == 1 ? locs[0].track : nil,
+                  phrases: tracks.count == 1 ? Set(locs.map(\.phraseIdx)) : nil) { try $0.deleteTrajectories(at: locs) }
         selection = []
     }
 

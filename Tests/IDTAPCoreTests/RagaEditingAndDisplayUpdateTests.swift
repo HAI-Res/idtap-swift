@@ -153,6 +153,56 @@ final class DisplayUpdateTests: XCTestCase {
         XCTAssertEqual(normalized(DisplayDescription.update(dv, for: v, track: 0, changedPhrases: [0])), normalized(DisplayDescription.build(v)))
     }
 
+    /// Structural edits the app reports without a phrase list (or with an incomplete one) must
+    /// still leave the incremental result equal to a full rebuild.
+    func testUpdateSurvivesStructuralEditsWithAnIncompletePhraseList() throws {
+        // Phrase count shrinks: the old last phrase's items must not linger (audit 2026-09-08 #1).
+        var p = EditFixtures.sitarPiece()
+        try p.insertPhraseDivision(track: 0, phraseIdx: 1, at: 4)   // [0-3][3-4][4-5]
+        let d0 = DisplayDescription.build(p)
+        XCTAssertEqual(d0.phraseStarts, [[0, 3, 4]])
+        try p.deletePhraseDivision(track: 0, phraseIdx: 2)
+        let inc = DisplayDescription.update(d0, for: p, track: 0, changedPhrases: [])
+        XCTAssertEqual(normalized(inc), normalized(DisplayDescription.build(p)))
+        XCTAssertEqual(inc.trajectories.filter { !$0.isSilent }.count, 5)
+
+        // Nudging a division moves a trajectory into the previous phrase, whose start does not move.
+        var q = EditFixtures.sitarPiece()
+        let dq = DisplayDescription.build(q)
+        try q.nudgePhraseDivision(track: 0, phraseIdx: 1, by: 1)
+        XCTAssertEqual(q.phraseGrid[0].map { $0.trajectoryGrid[0].count }, [4, 1])
+        let incq = DisplayDescription.update(dq, for: q, track: 0, changedPhrases: [1])
+        XCTAssertEqual(normalized(incq), normalized(DisplayDescription.build(q)))
+        // And back the other way: a trajectory leaves phrase 0 for phrase 1.
+        var q2 = q
+        try q2.nudgePhraseDivision(track: 0, phraseIdx: 1, by: -1)
+        let incq2 = DisplayDescription.update(incq, for: q2, track: 0, changedPhrases: [1])
+        XCTAssertEqual(normalized(incq2), normalized(DisplayDescription.build(q2)))
+
+        // A section-start toggle moves nothing; the marker must still appear and disappear.
+        var r = EditFixtures.sitarPiece()
+        let dr = DisplayDescription.build(r)
+        try r.setSectionStart(track: 0, phraseIdx: 1, true)
+        let incr = DisplayDescription.update(dr, for: r, track: 0, changedPhrases: [])
+        XCTAssertEqual(normalized(incr), normalized(DisplayDescription.build(r)))
+        XCTAssertEqual(incr.markers.filter { $0.kind == .sectionStart }.map(\.time), [0, 3])
+        try r.setSectionStart(track: 0, phraseIdx: 1, false)
+        let incr2 = DisplayDescription.update(incr, for: r, track: 0, changedPhrases: [])
+        XCTAssertEqual(normalized(incr2), normalized(DisplayDescription.build(r)))
+
+        // A multi-track delete: the app reports every touched track (DocumentSession.deleteSelection
+        // falls back to a full rebuild); the coarse form must match a rebuild for both.
+        let one = EditFixtures.sitarPiece()
+        var m = Piece(raga: one.raga, instrumentation: [.sitar, .sitar])
+        m.phraseGrid = [one.phraseGrid[0], one.phraseGrid[0]]
+        m.settleAfterEdit()
+        let dm = DisplayDescription.build(m)
+        try m.deleteTrajectories(at: [TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 0),
+                                      TrajectoryLocation(track: 1, phraseIdx: 0, trajIdx: 2)])
+        let incm = DisplayDescription.update(dm, for: m, changedTracks: [0, 1])
+        XCTAssertEqual(normalized(incm), normalized(DisplayDescription.build(m)))
+    }
+
     func testIncrementalUpdateIsFasterOnALongPiece() throws {
         var p = PerformanceTests.syntheticPiece()
         let full0 = Date()
