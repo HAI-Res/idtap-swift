@@ -125,7 +125,12 @@ int32_t idtap_engine_recording_push(idtap_engine* e, const float* interleaved_st
 // How many frames the engine can accept right now (ring free space).
 int32_t idtap_engine_recording_writable(const idtap_engine* e);
 // The engine wants data from here (musical-time frames), e.g. after a seek. -1 = none needed.
+// Consumed on read. The engine publishes a position at every jump of its read position — a
+// seek, a loop wrap, a switch between the stretched and the plain path — and after
+// `recording_set_length`, which is how a freshly loaded recording learns where to start.
 int64_t idtap_engine_recording_wanted_position(const idtap_engine* e);
+// Declares a (new) recording behind the ring. Whatever the ring still holds from the previous
+// one is dropped at the next render, and the transport position is then published as wanted.
 void idtap_engine_recording_set_length(idtap_engine* e, int64_t total_frames);
 void idtap_engine_recording_clear(idtap_engine* e);
 

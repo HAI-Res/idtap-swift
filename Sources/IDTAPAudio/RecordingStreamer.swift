@@ -2,10 +2,11 @@
 //
 // The engine never touches the filesystem: it reads PCM out of a lock-free ring that this class
 // fills from a dedicated thread. Decoding runs ahead of playback by whatever the ring holds
-// (1.37 s at 48 kHz), and after a seek the engine asks, through
-// idtap_engine_recording_wanted_position, for the frame it now wants; the streamer re-seeks the
-// file and starts pushing from there. Chunks carry their own musical position, so the engine
-// drops whatever is stale without either side taking a lock.
+// (1.37 s at 48 kHz). The engine says where it wants data from through
+// idtap_engine_recording_wanted_position — at load, after a seek, at a loop wrap, whenever its
+// read position jumps — and the streamer seeks the file and pushes from there; it pushes
+// nothing until it has been told a position once. Chunks carry their own musical position, so
+// the engine drops whatever is stale without either side taking a lock.
 //
 // Formats: AVAudioFile opens everything the server serves, Ogg Opus included — verified against
 // real .opus transcriptions on macOS 15, so libopus does not need vendoring (see
@@ -34,6 +35,8 @@ final class RecordingStreamer {
 
     private var thread: Thread?
     private let stopped = ManagedAtomicFlag()
+    /// Signalled when the streaming thread has left `run`, so `stop` can wait for it.
+    private let finished = DispatchSemaphore(value: 0)
 
     /// Position, in engine frames, of the next frame to be pushed. Streaming thread only.
     private var pushPosition: Int64 = 0
@@ -76,15 +79,23 @@ final class RecordingStreamer {
 
     func start() {
         idtap_engine_recording_set_length(handle, lengthFrames)
-        let t = Thread { [weak self] in self?.run() }
+        let done = finished
+        let t = Thread { [weak self] in
+            self?.run()
+            done.signal()
+        }
         t.name = "idtap.recording"
         t.qualityOfService = .userInitiated
         thread = t
         t.start()
     }
 
+    /// Stops the thread and waits for it to leave, so that no push of this recording can land
+    /// after the engine has been told the recording is gone — or after the next streamer has
+    /// started pushing its own, which would make two writers on a single-writer ring.
     func stop() {
         stopped.set()
+        if thread != nil { _ = finished.wait(timeout: .now() + 2.0) }
         thread = nil
         idtap_engine_recording_clear(handle)
     }
@@ -92,13 +103,20 @@ final class RecordingStreamer {
     // MARK: - The streaming thread
 
     private func run() {
-        seek(to: 0)
+        // Nothing is pushed until the engine has said where to start: it publishes the transport
+        // position after `recording_set_length`, once the ring has been cleared of the previous
+        // recording. Starting at 0 on our own filled the ring with the top of the file whatever
+        // the transport was doing.
+        var positioned = false
         while !stopped.isSet {
             let wanted = idtap_engine_recording_wanted_position(handle)
-            if wanted >= 0 { seek(to: wanted) }
+            if wanted >= 0 {
+                seek(to: wanted)
+                positioned = true
+            }
 
             var pushedAnything = false
-            while !stopped.isSet, !atEnd, pushPosition < lengthFrames,
+            while positioned, !stopped.isSet, !atEnd, pushPosition < lengthFrames,
                   idtap_engine_recording_writable(handle) >= Int32(Self.chunkFrames) {
                 if !pushNextChunk() { break }
                 pushedAnything = true

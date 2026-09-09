@@ -22,6 +22,7 @@ enum class CommandType : int32_t {
     Pause,
     SetLoop,        // i = enabled, a = start, b = end
     Audition,       // i = instrument, a = frequency, b = duration
+    RecordingReset, // a new recording is behind the ring: drop what is held, ask for the transport
 };
 
 struct Command {

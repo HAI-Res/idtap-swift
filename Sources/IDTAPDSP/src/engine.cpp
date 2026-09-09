@@ -172,7 +172,8 @@ struct idtap_engine {
     double stretchInputAcc = 0;      // fractional input frames carried between sub-blocks
     double stretchRatioApplied = 1.0;
     std::vector<float> stretchInL, stretchInR, stretchOutL, stretchOutR;
-    void readRecordingInto(int64_t first, float* l, float* r, int32_t n);
+    int32_t readRecordingInto(int64_t first, float* l, float* r, int32_t n);
+    void recordingJump(int64_t position);
 
     // Sub-block scratch.
     std::vector<float> subL, subR;
@@ -231,7 +232,6 @@ float edgeEnvelope(const Segment& seg, double t) {
 // Transport helpers
 
 void idtap_engine::resetVoices() {
-    stretchActive = false;
     if (program) for (auto& tv : program->tracks) resetTrackVoices(tv, sampleRate);
     metronome.reset();
     auditionKs.reset();
@@ -272,13 +272,21 @@ void idtap_engine::applySeek(double seconds) {
     musicalTimeOut.store(musicalFrames / sampleRate, std::memory_order_relaxed);
     resetVoices();
     resetCursors();
-    recordingWanted.store(static_cast<int64_t>(musicalFrames), std::memory_order_release);
-    // Free the ring here rather than letting playback drain it a block at a time. Without this
-    // the streaming thread has nowhere to put the data for the new position — the ring is still
-    // full of what was buffered for the old one — and playback resumes with a gap. This is the
-    // one place the right position is known unambiguously: the stretcher reads ahead of the
-    // transport, so the same call anywhere in the render path would throw away what it needs.
-    recording.dropStale(static_cast<int64_t>(musicalFrames));
+    recordingJump(static_cast<int64_t>(musicalFrames));
+}
+
+/// The recording reader's position is about to change discontinuously — a seek, a loop wrap,
+/// the stretcher's lookahead being abandoned for the plain path, a new recording. Every such
+/// jump goes through here, because the streaming thread has no other way of knowing: it decodes
+/// forwards from wherever it was until told otherwise, and the ring only ever hands the reader
+/// frames at the position it asks for. Announce the position, forget the stretcher's priming,
+/// and free the ring so the streamer has somewhere to put the new data at once rather than as
+/// playback drains the old a block at a time.
+void idtap_engine::recordingJump(int64_t position) {
+    if (position < 0) position = 0;
+    stretchActive = false;
+    recordingWanted.store(position, std::memory_order_release);
+    recording.dropStale(position);
 }
 
 void idtap_engine::processCommands() {
@@ -323,6 +331,7 @@ void idtap_engine::processCommands() {
                 // Snapped to whole musical frames so a loop is an exact number of samples long
                 // and every pass reproduces the one before it.
                 loopStartFrames = std::round(c.a * sampleRate);
+                if (loopStartFrames < 0) loopStartFrames = 0;   // -1 is the "none" sentinel
                 loopEndFrames = std::round(c.b * sampleRate);
                 if (loopEndFrames <= loopStartFrames) loopEnabled = false;
                 break;
@@ -347,6 +356,13 @@ void idtap_engine::processCommands() {
                         break;
                 }
                 break;
+            case CommandType::RecordingReset:
+                // A new recording is behind the ring. What it holds was decoded from the old
+                // one at positions that are still valid, so it has to go here, on the reader's
+                // side; the new streamer pushes nothing until the jump below tells it where.
+                recording.dropAll();
+                recordingJump(static_cast<int64_t>(musicalFrames));
+                break;
             case CommandType::None:
                 break;
         }
@@ -361,16 +377,15 @@ void idtap_engine::reclaim() {
 // ---------------------------------------------------------------------------------------------
 // Recording
 
-void idtap_engine::readRecordingInto(int64_t first, float* l, float* r, int32_t n) {
+int32_t idtap_engine::readRecordingInto(int64_t first, float* l, float* r, int32_t n) {
     std::memset(l, 0, sizeof(float) * static_cast<size_t>(n));
     std::memset(r, 0, sizeof(float) * static_cast<size_t>(n));
     if (first < 0) {
         const int64_t skip = -first;
-        if (skip >= n) return;
-        recording.read(0, l + skip, r + skip, static_cast<int32_t>(n - skip));
-        return;
+        if (skip >= n) return 0;
+        return recording.read(0, l + skip, r + skip, static_cast<int32_t>(n - skip));
     }
-    recording.read(first, l, r, n);
+    return recording.read(first, l, r, n);
 }
 
 void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
@@ -383,8 +398,13 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
     const bool useStretch = std::fabs(sp - 1.0) > 1e-9 || std::fabs(ratio - 1.0) > 1e-9;
 
     if (!useStretch) {
-        stretchActive = false;
         const int64_t first = static_cast<int64_t>(std::floor(startFrames));
+        if (stretchActive) {
+            // The stretched reader ran inputLatency + speed × outputLatency frames ahead of the
+            // transport, and the ring has already handed those frames over. Reading at the
+            // transport again is a jump backwards, and has to be announced like any other.
+            recordingJump(first);
+        }
         if (first >= total) return;
         int64_t need = frames + 2;
         if (need > static_cast<int64_t>(recScratchL.size())) need = static_cast<int64_t>(recScratchL.size());
@@ -417,7 +437,16 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
         if (primeLen < 1) primeLen = 1;
         if (primeLen > static_cast<int>(stretchInL.size())) primeLen = static_cast<int>(stretchInL.size());
         const int64_t first = static_cast<int64_t>(std::floor(startFrames));
-        readRecordingInto(first, ins[0], ins[1], primeLen);
+        if (first >= total) return;
+        // Prime only once the ring can actually supply the frames. Right after a seek or a loop
+        // wrap the ring has just been emptied and the streamer has not refilled it yet; priming
+        // on the zeros it returns would put the input position past frames that arrive a few
+        // milliseconds later, and they would then be dropped as stale — a ~100 ms hole on
+        // every jump. Nothing is lost by waiting: `read` releases only what is behind `first`.
+        int64_t need = total - first;
+        if (need > primeLen) need = primeLen;
+        const int32_t got = readRecordingInto(first, ins[0], ins[1], primeLen);
+        if (got < need) return;
         stretch.outputSeek(ins, primeLen);
         stretchInputPos = static_cast<double>(first) + primeLen;
         stretchInputAcc = 0;
@@ -846,7 +875,11 @@ int64_t idtap_engine_recording_wanted_position(const idtap_engine* e) {
 }
 
 void idtap_engine_recording_set_length(idtap_engine* e, int64_t total_frames) {
-    if (e) e->recordingLength.store(total_frames, std::memory_order_relaxed);
+    if (!e) return;
+    e->recordingLength.store(total_frames, std::memory_order_relaxed);
+    Command c; c.type = CommandType::RecordingReset;
+    e->commands.push(c);
+    e->reclaim();
 }
 
 void idtap_engine_recording_clear(idtap_engine* e) {
@@ -996,13 +1029,14 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
                 e->musicalFrames = e->loopStartFrames + (over > 0 ? over : 0);
                 e->resetVoices();
                 e->resetCursors();
-                e->recordingWanted.store(static_cast<int64_t>(e->musicalFrames),
-                                         std::memory_order_release);
-                e->recording.dropStale(static_cast<int64_t>(e->musicalFrames));
+                e->recordingJump(static_cast<int64_t>(e->musicalFrames));
             } else if (e->loopEnabled && e->musicalFrames > e->loopEndFrames) {
+                // The loop was enabled or moved with the playhead already past its end: a jump
+                // back to the start, which the recording has to be told about like a wrap.
                 e->musicalFrames = e->loopStartFrames;
                 e->resetVoices();
                 e->resetCursors();
+                e->recordingJump(static_cast<int64_t>(e->musicalFrames));
             }
         }
         done += sub;
