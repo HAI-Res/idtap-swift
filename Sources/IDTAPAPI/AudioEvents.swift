@@ -2,11 +2,17 @@
 // app's "register a new recording" flow builds up.
 //
 // The flow, in the order the routes are meant to be called:
-//   1. `initializeAudioEvent(name:eventType:)`   → an empty event, and its id
-//   2. `uploadRecording(… .createNew(audioEventID: id, trackIndex: n))`  (see Upload.swift)
+//   1. `initializeAudioEvent(name:eventType:)`   → an empty event, owned by the caller, and its id
+//   2. `uploadRecording(… .addToExisting(audioEventID: id, trackIndex: 0))`  (see Upload.swift;
+//      `uploadRecordingToNewAudioEvent` does 1 and 2 together)
 //   3. `saveAudioMetadata(id:updates:addMusicians:)` for the event's own fields
 //   4. `updateAudioRecording(…)` and `updateSaEstimate(…)` per track
-//   5. `cleanEmptyAudioEvent(id:)` if the user backs out before step 3
+//   5. `cleanEmptyAudioEvent(id:)` if the user backs out before step 2
+//
+// Step 1 is not optional. The server's upload route has an `audioEventType: 'create'` that
+// reads as "make the event for me", but it never writes a `userID`, so an event that comes
+// into being that way has no owner — and the route 404s after writing it (Upload.swift
+// header). Every event this client creates goes through `/initializeAudioEvent`.
 //
 // An event's `recordings` is an OBJECT keyed by track index ("0", "1", …), not an array,
 // and the same recording exists twice: once nested here and once as its own audioRecordings
@@ -45,6 +51,18 @@ public struct RecordingLocation: Codable, Sendable, Equatable {
     /// City, country — what a list row shows.
     public var displayString: String {
         [city, country].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
+/// A track's address inside its audio event: the event id and the track index that keys the
+/// event's `recordings` object. The two only make sense together — the server builds the
+/// Mongo path `recordings.<trackIndex>.<field>` from them, and a missing index would be
+/// spelled `recordings.undefined`.
+public struct AudioEventTrack: Sendable, Equatable, Hashable {
+    public var audioEventID: String
+    public var trackIndex: Int
+    public init(audioEventID: String, trackIndex: Int) {
+        self.audioEventID = audioEventID; self.trackIndex = trackIndex
     }
 }
 
@@ -152,7 +170,7 @@ struct AudioEventDocument: Decodable, Permissioned {
         // `recordings` is keyed by track index as a string, so the order of the object's
         // keys is not the track order — sort numerically, not lexically, or track 10 lands
         // between 1 and 2.
-        let table = ((try? c.decodeIfPresent([String: Nested].self, forKey: .recordings)) ?? [:]) ?? [:]
+        let table = (try? c.decodeIfPresent([String: Nested].self, forKey: .recordings)) ?? [:]
         recordings = table.compactMap { key, value -> AudioEventRecording? in
             guard let index = Int(key) else { return nil }
             return AudioEventRecording(trackIndex: index, audioFileID: value.audioFileId,
@@ -211,7 +229,11 @@ extension IDTAPClient {
 
     /// Write an audio event's own fields. Requires EDIT on the event when it exists — and
     /// note the route UPSERTS, so an id that is not there creates a document rather than
-    /// 404ing.
+    /// 404ing. **An upserted event has no owner**: the server `$set`s `updates` verbatim and
+    /// stamps nothing else (server.ts:1291-1301), so a document created this way has no
+    /// `userID`, no `permissions`, and nobody — including the caller — will ever pass
+    /// `canEdit` on it again. Only ever pass an id that came back from
+    /// `initializeAudioEvent` or `audioEvents()`.
     ///
     /// `updates` is a raw JSON object of dotted-or-nested Mongo paths (the server `$set`s it
     /// verbatim), so `recordings.0.musicians` is expressible. `addMusicians` are inserted
@@ -235,21 +257,25 @@ extension IDTAPClient {
                                             body: try JSONSerialization.data(withJSONObject: body))
     }
 
-    /// Update one recording's own document, and — when `audioEventID` and `trackIndex` are
-    /// given — the copy nested inside its audio event. Pass both or the two copies drift.
-    /// Requires EDIT on the recording.
+    /// Update one recording's own document, and — when `track` is given — the copy nested
+    /// inside its audio event. A recording that belongs to an event should always pass its
+    /// track, or the two copies drift. Requires EDIT on the recording.
+    ///
+    /// The event id and the track index travel as one value because the server needs both:
+    /// it writes `recordings.<parentTrackNum>.<field>` on the event and does not check that
+    /// the index was sent (server.ts:1431-1444). The web client throws when `ae_id` arrives
+    /// without `parentTrackNum`; a defaulted index here would silently overwrite track 0.
     @discardableResult
     public func updateAudioRecording(id: String,
                                      updates: Data,
-                                     audioEventID: String? = nil,
-                                     trackIndex: Int? = nil) async throws -> WriteResult {
+                                     track: AudioEventTrack? = nil) async throws -> WriteResult {
         guard let updateObject = try? JSONSerialization.jsonObject(with: updates) as? [String: Any] else {
             throw IDTAPAPIError.decoding("recording updates payload is not a JSON object")
         }
         var body: [String: Any] = ["_id": id, "updates": updateObject]
-        if let audioEventID {
-            body["ae_id"] = audioEventID
-            body["parentTrackNum"] = trackIndex ?? 0
+        if let track {
+            body["ae_id"] = track.audioEventID
+            body["parentTrackNum"] = track.trackIndex
         }
         return try await postWrite("/updateAudioRecording", body)
     }

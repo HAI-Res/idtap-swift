@@ -156,11 +156,20 @@ final class ClientIntegrationTests: XCTestCase {
         let list = try await client.transcriptions()
         let req = server.requests(path: "/getAllTranscriptions").first!
         XCTAssertEqual(req.query["sortKey"], "\"title\"", "the server JSON.parses this value")
-        XCTAssertEqual(req.query["sortDir"], "1")
+        XCTAssertEqual(req.query["sortDir"], "\"1\"",
+                       "the STRING \"1\": the server compares the parsed value === '1'")
         XCTAssertEqual(req.query["newPermissions"], "true")
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
         XCTAssertEqual(req.headers["x-idtap-client"], "web")
         XCTAssertEqual(list.count, 4)
+        // The mock sorts the way server.ts:486 does; a numeric sortDir would come back
+        // descending and this would fail. The document with no title sorts first, as a
+        // missing key does in Mongo; the summary's "Untitled" is a display fallback.
+        XCTAssertEqual(list.map(\.id), ["5c9edc8b9023a0974789ffff",     // (no title)
+                                        "63445d13dc8b9023a09747c2",     // Public read-only
+                                        "63445d13dc8b9023a09747a6",     // Raag Yaman — alap
+                                        "63445d13dc8b9023a09747b1"],    // Shared for editing
+                       "ascending by title, as asked")
     }
 
     func testTranscriptionsIdentifiesUsEvenWithoutAnExplicitRestore() async throws {
@@ -169,7 +178,8 @@ final class ClientIntegrationTests: XCTestCase {
         let client = makeClient()
         // deliberately no restoreSession(): canEdit must still be right
         let list = try await client.transcriptions()
-        XCTAssertTrue(list[0].canEdit, "the document we own")
+        let mine = try XCTUnwrap(list.first { $0.id == "63445d13dc8b9023a09747a6" })
+        XCTAssertTrue(mine.canEdit, "the document we own")
         XCTAssertEqual(client.currentUser?.uid, TranscriptionFixtures.me)
         XCTAssertEqual(server.requests(path: "/session/me").count, 1)
     }

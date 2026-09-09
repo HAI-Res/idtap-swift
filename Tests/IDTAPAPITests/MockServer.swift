@@ -81,6 +81,9 @@ final class MockServer: @unchecked Sendable {
     var requireAuthOnVerify = false
     /// The last multipart upload, parsed.
     var lastUpload: (fields: [String: String], fileName: String?, mimeType: String?, bytes: Data)?
+    /// Answer the next /newUploadFile with this status and nothing else, once — the server
+    /// falling over in process_audio.py, from the client's side.
+    var failNextUploadWith: Int?
     /// Keyed by the audioID the route is asked for.
     var transcriptionsOfAudioFile: [String: String] = [:]
     /// server path → bytes, for the static media routes.
@@ -144,6 +147,26 @@ final class MockServer: @unchecked Sendable {
         if (ep?["view"] as? [String])?.contains(meUID) == true { return true }
         if let p = doc["permissions"] as? String { return p == "Public" || p == "Publicly Editable" }
         return false
+    }
+
+    /// The list route's `.collation({locale: 'en'}).sort(...)`: case-insensitive on the key,
+    /// documents missing the key first (Mongo sorts null before everything), then reversed
+    /// for descending. Enough to make the direction observable from a test.
+    static func sorted(_ arrayJSON: String, by key: String, ascending: Bool) -> String {
+        guard let docs = try? JSONSerialization.jsonObject(with: Data(arrayJSON.utf8)) as? [[String: Any]] else {
+            return arrayJSON
+        }
+        let ordered = docs.sorted { a, b in
+            let x = (a[key] as? String)?.lowercased(), y = (b[key] as? String)?.lowercased()
+            switch (x, y) {
+            case (nil, nil): return false
+            case (nil, _): return true
+            case (_, nil): return false
+            case (let x?, let y?): return x < y
+            }
+        }
+        let out = ascending ? ordered : ordered.reversed()
+        return String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!
     }
 
     /// `$set` with a dotted Mongo path, which is how saveAudioMetadata addresses a nested
@@ -342,10 +365,17 @@ final class MockServer: @unchecked Sendable {
         case ("GET", "/getAllTranscriptions"):
             // The server JSON.parses these; a client that forgets the quotes gets a 500.
             guard let key = head.query["sortKey"], key.hasPrefix("\""), key.hasSuffix("\""),
-                  let dir = head.query["sortDir"], Int(dir) != nil else {
+                  let dir = head.query["sortDir"],
+                  let parsedDir = try? JSONSerialization.jsonObject(with: Data(dir.utf8),
+                                                                    options: .fragmentsAllowed) else {
                 respond(json(500, #"{"error":"SyntaxError: Unexpected token in JSON"}"#)); return
             }
-            respond(json(200, transcriptionsJSON))
+            // server.ts:486 — `sortDir === '1' ? 1 : -1` on the PARSED value. Only the JSON
+            // string "1" sorts ascending; the number 1 (or anything else) comes back
+            // descending, silently.
+            let ascending = (parsedDir as? String) == "1"
+            let sortKey = String(key.dropFirst().dropLast())
+            respond(json(200, MockServer.sorted(transcriptionsJSON, by: sortKey, ascending: ascending)))
 
         case ("POST", "/getOneTranscription"):
             guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
@@ -809,14 +839,80 @@ final class MockServer: @unchecked Sendable {
             }
             lastUpload = (fields: parsed.fields, fileName: file.fileName,
                           mimeType: file.mimeType, bytes: file.bytes)
-            // 'add' attaches to an EXISTING audio event and needs edit on it; 'create' does not
-            if parsed.fields["audioEventType"] == "add" {
-                guard let ae = audioEventDocs.first(where: { $0["_id"] as? String == parsed.fields["audioEventID"] }) else {
-                    respond(json(404, #"{"error":"audio event not found"}"#)); return
-                }
-                guard canEditDoc(ae) else { respond(json(403, #"{"error":"forbidden"}"#)); return }
+            if let status = failNextUploadWith {
+                failNextUploadWith = nil
+                respond(HTTPResponseBuilder.response(status: status, headers: extra)); return
             }
             let recID = mintID()
+            let eventType = parsed.fields["audioEventType"]
+            let aeID = parsed.fields["audioEventID"]
+            let recIdx = parsed.fields["recIdx"]
+            var parentTitle: String?
+            var aeUserID: String?
+            if eventType == "add" || eventType == "create" {
+                // server.ts:2057-2085. The nested track is written with $set on
+                // `recordings.<recIdx>.*` — `recordings.undefined.*` if recIdx was omitted,
+                // exactly as the real path string would read.
+                let trackKey = recIdx ?? "undefined"
+                let nested: [String: Any] = [
+                    "audioFileId": recID, "date": [:] as [String: Any], "location": [:] as [String: Any],
+                    "musicians": [:] as [String: Any], "raags": [:] as [String: Any], "octOffset": 0,
+                    "dateModified": "2026-01-01T00:00:00.000Z",
+                    "explicitPermissions": ["publicView": true, "edit": [String](), "view": [String]()],
+                ]
+                if let idx = audioEventDocs.firstIndex(where: { $0["_id"] as? String == aeID }) {
+                    // 'add' attaches to an EXISTING event and needs edit on it; 'create' skips the check
+                    if eventType == "add", !canEditDoc(audioEventDocs[idx]) {
+                        respond(json(403, #"{"error":"forbidden"}"#)); return
+                    }
+                    var recordings = audioEventDocs[idx]["recordings"] as? [String: Any] ?? [:]
+                    recordings[trackKey] = nested
+                    audioEventDocs[idx]["recordings"] = recordings
+                    parentTitle = audioEventDocs[idx]["name"] as? String
+                    aeUserID = audioEventDocs[idx]["userID"] as? String
+                } else if eventType == "add" {
+                    respond(json(404, #"{"error":"audio event not found"}"#)); return
+                } else {
+                    // 'create' on an id that is not there: `upsert: true` INSERTS an event
+                    // with only the nested track — the $set has no userID — and then
+                    // `returnOriginal: false` (not a mongodb 5.x option) is ignored, so the
+                    // pre-image comes back null and the route 404s after the write.
+                    audioEventDocs.append(["_id": aeID ?? "", "recordings": [trackKey: nested]])
+                    respond(HTTPResponseBuilder.response(status: 404, headers: extra,
+                                                         body: Data("Audio event not found".utf8)))
+                    return
+                }
+            }
+            var recording: [String: Any] = [
+                "_id": recID, "duration": 0, "saEstimate": 0, "saVerified": false, "octOffset": 0,
+                "collections": [String](), "musicians": [:] as [String: Any], "title": "",
+                "date": [:] as [String: Any], "location": [:] as [String: Any], "raags": [:] as [String: Any],
+                "userID": meUID, "dateModified": "2026-01-01T00:00:00.000Z",
+                "explicitPermissions": ["publicView": true, "edit": [String](), "view": [String]()],
+            ]
+            if let aeID { recording["parentID"] = aeID }
+            if let recIdx { recording["parentTrackNumber"] = recIdx }
+            if let parentTitle { recording["parentTitle"] = parentTitle }
+            if let aeUserID { recording["aeUserID"] = aeUserID }
+            recordingDocs.append(recording)
+            // process_audio.py (python/process_audio.py:61) is handed the form values as
+            // strings and skips the audioEvents upsert only for the literal 'undefined' —
+            // which is what an OMITTED field becomes. Any id present on a 'none' upload
+            // therefore upserts an ownerless event with a track in it. Reproduced so a test
+            // can assert that a standalone upload leaves audioEventDocs alone.
+            if eventType == "none", let aeID {
+                let trackKey = recIdx ?? "undefined"
+                let measured: [String: Any] = ["duration": 0, "saEstimate": 0, "saVerified": false]
+                if let idx = audioEventDocs.firstIndex(where: { $0["_id"] as? String == aeID }) {
+                    var recordings = audioEventDocs[idx]["recordings"] as? [String: Any] ?? [:]
+                    var nested = recordings[trackKey] as? [String: Any] ?? [:]
+                    for (k, v) in measured { nested[k] = v }
+                    recordings[trackKey] = nested
+                    audioEventDocs[idx]["recordings"] = recordings
+                } else {
+                    audioEventDocs.append(["_id": aeID, "recordings": [trackKey: measured]])
+                }
+            }
             let payload = "{\"name\":\"\(file.fileName ?? "")\",\"mimetype\":\"\(file.mimeType ?? "")\","
                 + "\"size\":\(file.bytes.count),\"audioFileId\":\"\(recID)\"}"
             respond(json(200, "{\"status\":true,\"message\":\"File is uploaded\",\"data\":\(payload)}"))

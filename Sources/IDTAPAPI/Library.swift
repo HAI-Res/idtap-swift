@@ -102,25 +102,30 @@ extension IDTAPClient {
     /// Copy an existing transcription. The caller must be able to VIEW the original; the
     /// copy is owned by the caller (server.ts:1911-1935). Returns the new id.
     ///
-    /// `legacyPermissions` is the old string field the server copies verbatim; pass
-    /// `permissions` to also set `explicitPermissions` on the copy. The display-name fields
-    /// come from the signed-in user, because they are what the list projection reads back.
+    /// `legacyPermissions` is the old string field the server copies verbatim; `permissions`
+    /// becomes the copy's `explicitPermissions` and defaults to private. It is always sent:
+    /// the server only replaces `explicitPermissions` when the body carries one
+    /// (server.ts:1929-1931) and otherwise the copy KEEPS THE ORIGINAL'S sharing — a clone
+    /// of a public transcription would be public, with the source's editors still on it.
+    /// The web app sends `{edit: [], view: [], publicView: false}` for the same reason. The
+    /// display-name fields come from the signed-in user, because they are what the list
+    /// projection reads back.
     @discardableResult
     public func cloneTranscription(id: String,
                                    title: String,
                                    legacyPermissions: String = "Private",
-                                   permissions: PermissionsUpdate? = nil) async throws -> String {
+                                   permissions: PermissionsUpdate = .private) async throws -> String {
         if currentUser == nil, isSignedIn { _ = await restoreSession() }
         guard let me = currentUser else { throw IDTAPAPIError.notSignedIn }
-        var body: [String: Any] = [
+        let body: [String: Any] = [
             "id": id,
             "title": title,
             "permissions": legacyPermissions,
             "name": me.name ?? "",
             "family_name": me.familyName ?? "",
             "given_name": me.givenName ?? "",
+            "explicitPermissions": permissions.wireDictionary,
         ]
-        if let permissions { body["explicitPermissions"] = permissions.wireDictionary }
         let data = try await transport.postJSON("/cloneTranscription",
                                                 body: try JSONSerialization.data(withJSONObject: body))
         return try IDTAPClient.insertedID(from: data, route: "/cloneTranscription")

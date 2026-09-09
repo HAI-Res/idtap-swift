@@ -44,8 +44,10 @@ final class ListCacheTests: XCTestCase {
         XCTAssertEqual(list.fetchedAt.timeIntervalSinceNow, 0, accuracy: 60)
         // Mongo dates carry milliseconds and JSONEncoder's .iso8601 silently drops them,
         // which would make the round trip lossy.
-        XCTAssertEqual(cached[0].dateModified?.timeIntervalSince1970 ?? 0, 1709370840.512, accuracy: 0.001)
-        XCTAssertTrue(list.summaries[0].canEdit, "permissions survive the round trip")
+        let mine = try XCTUnwrap(cached.first { $0.id == "63445d13dc8b9023a09747a6" })
+        XCTAssertEqual(mine.dateModified?.timeIntervalSince1970 ?? 0, 1709370840.512, accuracy: 0.001)
+        XCTAssertTrue(list.summaries.first { $0.id == mine.id }?.canEdit == true,
+                      "permissions survive the round trip")
     }
 
     func testOfflineFallsBackToTheCachedList() async throws {

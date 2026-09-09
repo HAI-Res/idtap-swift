@@ -1,12 +1,11 @@
 # IDTAPAPI — handoff
 
-Branch `pkg/api`. `swift build && swift test --filter IDTAPAPITests` → **155 tests, 0 failures.**
+Branch `pkg/api`. `swift build && swift test --filter IDTAPAPITests` → **182 tests, 0 failures.**
 
-> **⚠️ PAUSED MID-STEP.** Audio events and the catalogues (`AudioEvents.swift`,
-> `Catalogues.swift`) are written and compile, and the mock server has their routes, but
-> **they have no tests at all** — the 155 above do not touch them. Read
-> "[Audio events and catalogues: written, unverified](#audio-events-and-catalogues-written-unverified)"
-> before merging or building on that surface.
+A read-only audit of the whole route table against `server.ts` (2026-09-08) found two real
+bugs in the upload path and three risks; all are fixed and pinned by tests. They are listed
+under "[What the audit found](#what-the-audit-found-and-what-changed)" — read that before
+touching `Upload.swift`, `cloneTranscription` or the `/getAllTranscriptions` query.
 
 The swara.studio client: sign-in, every web route the app reads or writes, library and
 collection management, recording upload, an offline list cache, and a media cache. No
@@ -34,8 +33,8 @@ real server.
 | Recordings catalogue | `Recordings.swift` | real |
 | Collections: list, CRUD, membership | `Collections.swift` | real |
 | Recording upload (multipart, streamed) | `Upload.swift`, `Multipart.swift` | real |
-| Audio events (list, register, edit, delete) | `AudioEvents.swift` | **compiles, UNTESTED** |
-| Catalogues (musicians, ragas, locations…) | `Catalogues.swift` | **compiles, UNTESTED** |
+| Audio events (list, register, edit, delete) | `AudioEvents.swift` | real |
+| Catalogues (musicians, ragas, locations…) | `Catalogues.swift` | real |
 | Spectrogram / melograph jobs + polling | `Upload.swift` | real |
 | Media download + cache + resume | `Download.swift`, `MediaCache.swift` | real |
 | gunzip `spec_data.gz` → `spec_data.u8` | `Gzip.swift` | real (zlib) |
@@ -85,10 +84,28 @@ try await client.addAudioEvent(_:toCollection:)  / removeAudioEvent(_:fromCollec
 
 // uploading a recording
 try await client.uploadRecording(fileURL:attachment:mimeType:timeout:progress:) -> UploadedRecording
+    // attachment: .addToExisting(audioEventID:trackIndex:) or .standalone — there is no "create"
+try await client.uploadRecordingToNewAudioEvent(fileURL:name:eventType:…)   // initializeAudioEvent + add, track 0
 try await client.makeSpectrograms(recordingID:saEstimate:)
 try await client.makeMelograph(recordingID:saEstimate:)
 try await client.spectrogramExists(recordingID:) / melographExists(recordingID:)
 try await client.waitForArtefact(_:recordingID:timeout:pollInterval:toleratedFailures:onPoll:)
+
+// audio events (the concert/album a recording belongs to)
+try await client.audioEvents() / audioEventsJSON()                     // [AudioEventSummary], unfiltered
+try await client.initializeAudioEvent(name:eventType:)                 -> new id, owned by the caller
+try await client.saveAudioMetadata(id:updates:addMusicians:)           // needs EDIT on the event; UPSERTS
+try await client.updateAudioRecording(id:updates:track:)               // needs EDIT on the recording
+try await client.updateSaEstimate(audioEventID:trackIndex:recordingID:saEstimate:verified:octaveOffset:)
+try await client.deleteRecording(id:) / deleteAudioEvent(id:)          // OWNER only
+await client.cleanEmptyAudioEvent(id:timeout:)                         // Bool; see the server findings
+
+// catalogues (all reads public; all adds need a session)
+try await client.musicians() / sortedMusicians(verbose:) / gharanas()
+try await client.ragaNames() / instrumentNames(melodyOnly:) / eventTypeNames() / performanceSectionNames()
+try await client.locationCatalogue()                                    // continent → country → [city]
+try await client.addMusician(_:) / addGharana(name:members:) / addRaga(_:)
+try await client.addCountry(_:continent:) / addCity(_:country:continent:)
 
 // display presets
 try await client.savedDisplaySettings() / savedDisplaySettingsJSON()
@@ -113,7 +130,12 @@ instead of failing. Which right each route needs is **not** uniform:
 | `deleteCollection` | ownership of the collection |
 | all six `add…`/`remove…ToCollection` | edit **on the collection**, never on the member |
 | `uploadRecording(.addToExisting)` | edit on that **audio event** |
-| `uploadRecording(.createNew)` | nothing — it upserts an event owned by the uploader |
+| `uploadRecording(.standalone)` | a session, nothing else |
+| `initializeAudioEvent` | a session; the server stamps the caller as owner |
+| `saveAudioMetadata`, `updateSaEstimate` | edit on the **audio event** — owning the recording is not enough |
+| `updateAudioRecording` | edit on the **recording** |
+| `deleteRecording`, `deleteAudioEvent` | ownership |
+| every catalogue `add…` | a session; none of them de-duplicates |
 
 **Two `permissions` fields, two routes.** `/updateTranscriptionPermissions` writes the
 *legacy string* (`"Public"` / `"Publicly Editable"` / `"Private"`).
@@ -163,8 +185,12 @@ original initialisers still compile. New types: `PermissionsUpdate`, `WriteResul
 `UserSummary`, `CollectionSummary`, `CollectionDraft`, `RecordingSummary`,
 `RecordingMusician`, `DisplaySettingsSummary`, `CachedTranscriptionList`,
 `AudioEventAttachment`, `UploadedRecording`, `AudioUpload`, `UploadError`, `AudioFormat`,
+`AudioEventSummary`, `AudioEventRecording`, `AudioEventTrack`, `RecordingDate`,
+`RecordingLocation`, `Musician`, `MusicianDraft`, `Gharana`, `LocationCatalogue`,
 `ExplicitPermissions`, `PermissionsField`, `Permissioned`, `Authz`, `PKCE`, `Transport`,
-`MediaCache`, `TokenStore`.
+`MediaCache`, `TokenStore`. One removal: `AudioEventAttachment.createNew` (see the audit);
+`.standalone` lost its two associated values, and `UploadedRecording` gained
+`audioEventID` / `trackIndex`.
 
 ## Manual smoke against the real server
 
@@ -201,7 +227,11 @@ redirect for native sign-in`, branch `feat/native-auth-redirect`, worktree
   `JSON.parse` their query values, so those are JSON literals — quotes on the wire.
   `/getAllTranscriptionsOfAudioFile`, `/getRaagRule`, `/verifySpectrogram` read `req.query`
   directly and take plain strings. The mock rejects the wrong form, so a regression fails a
-  test rather than a production request.
+  test rather than a production request. **Pick the literal by what the server compares
+  against after parsing, not by what the value looks like:** `sortDir` is compared
+  `=== '1'` (server.ts:486), so it goes as the JSON *string* `"1"` — the number `1` parses
+  fine and silently sorts descending. The mock sorts the same way, so the list test asserts
+  the order. (An earlier version of this note said `1` without quotes; that was the bug.)
 - **Two routes take a JSON body on a DELETE** (`/oneTranscription`, `/deleteDisplaySettings`,
   and `/deleteCollection` makes three), hence `Transport.deleteJSON`.
 - **The upload MIME type is validated client-side first.** The server does
@@ -253,42 +283,93 @@ redirect for native sign-in`, branch `feat/native-auth-redirect`, worktree
 - **`/newUploadFile` already triggers a melograph and spectrogram-data run itself.**
   `makeSpectrograms` / `makeMelograph` are for re-running after the sa estimate is corrected,
   which is the usual reason — the spectrogram's axis is drawn relative to sa.
+- **`/getOneTranscription` and `/getRaagRule` answer an unknown id with HTTP 200 and the
+  body `null`** — `res.send(JSON.stringify(null))` and `res.json(null)` respectively — not
+  a 404. `transcriptionJSON(id:)` / `ragaRulesJSON(name:)` hand that `Data("null")` straight
+  back; a caller that decodes it must treat `null` as "not there", not as a decoding failure.
+- **`/updateTranscription` and `/insertNewTranscription` run `new Date(body.dateCreated)`**
+  (server.ts:346-347, 371), so the Piece JSON must carry `dateCreated` / `dateModified` as
+  something `Date` parses. `IDTAPCore`'s `Piece.toJSON` emits both through `WireDate.json`,
+  i.e. `yyyy-MM-ddTHH:mm:ss.SSSZ` — checked, it does. An epoch number would also parse; a
+  missing field would become `Invalid Date` and be stored as `null`.
+- **`/saveAudioMetadata` UPSERTS and stamps nothing.** An id that is not there creates a
+  document containing exactly the `updates` — no `userID`, no `permissions` — that nobody
+  can edit again. Only pass ids that came from `initializeAudioEvent` or `audioEvents()`.
 
-## Audio events and catalogues: written, unverified
+## What the audit found, and what changed
 
-Work was paused part-way through this step. What exists:
+A read-only review verified every route this package calls against `server.ts`,
+`serverCalls.ts` and `python/process_audio.py`. Everything below was confirmed by reading the
+server code, fixed here, and is pinned by a test against the mock (which now reproduces the
+server behaviour in question).
 
-**Implemented and compiling, with mock-server routes, but NOT covered by a single test:**
+1. **Standalone upload corrupted data.** `.standalone` used to carry an `audioEventID` and
+   a `recIdx` and send them. The server (server.ts:2141) passes the form values straight to
+   `process_audio.py`, whose only guard is `objectId != 'undefined'` — the string an
+   *omitted* field becomes. Any value at all, even `""`, made the script `update_one(…,
+   upsert=True)` an ownerless `audioEvents` document, and the recording's `parentID` pointed
+   at it. The web's `'none'` branch appends only the file, `audioEventType` and `userID`.
+   **Now:** `.standalone` has no payload and the form carries `audioEventType` and nothing
+   else. `testAStandaloneUploadSendsNoEventFields` asserts both the form and that no event
+   appears.
+2. **`.createNew` did not do what it said.** The server's `audioEventType: 'create'`
+   branch `$set`s the nested track and never writes `userID` (server.ts:2076-2085), then
+   calls `findOneAndUpdate` with `returnOriginal: false` — an option the mongodb 5.x driver
+   in `package.json` does not have (it became `returnDocument`), so an upsert that *inserts*
+   returns the null pre-image and the route answers **404 after having written an ownerless
+   event**. It only ever worked when the event already existed, which is why the web calls
+   `/initializeAudioEvent` first — at which point `create` is just `add` without the
+   permission check. **Now:** `.createNew` is gone. `uploadRecordingToNewAudioEvent` does
+   the two steps explicitly (`initializeAudioEvent`, then `.addToExisting(…, trackIndex: 0)`)
+   and the wire type `create` is never sent. The local MIME/readability checks run *before*
+   the event is created; a failure *after* it throws
+   `UploadError.newAudioEventUploadFailed(audioEventID:reason:)` naming the event left
+   behind, because `cleanEmptyAudioEvent` cannot remove a named event (see finding 2 below).
+3. **The transcription list came back descending.** `sortDir` was sent as the JSON number
+   `1`; the server compares the parsed value `=== '1'` (a string), so it never matched.
+   **Now:** the JSON string `"1"`, as the web sends. The mock sorts exactly as the server
+   does and the list test asserts the order.
+4. **A clone inherited the source's sharing.** `/cloneTranscription` copies the whole
+   document and replaces `explicitPermissions` only if the body has one
+   (server.ts:1929-1931); this client used to send it only when asked, so a clone of a
+   public transcription was public with the source's editors still on it. **Now:**
+   `permissions` defaults to `.private` and is always sent, as the web does.
+5. **`updateAudioRecording` defaulted a missing track index to 0**, which would overwrite
+   track 0's nested copy whenever the event id was given alone; the web throws in that case.
+   **Now:** the pair travels as one `AudioEventTrack?` and cannot be half-given.
 
-- `AudioEvents.swift` — `audioEvents()` / `audioEventsJSON()` (`AudioEventSummary` with its
-  tracks as `[AudioEventRecording]`), `initializeAudioEvent(name:eventType:)`,
-  `saveAudioMetadata(id:updates:addMusicians:)`, `updateAudioRecording(id:updates:audioEventID:trackIndex:)`,
-  `updateSaEstimate(audioEventID:trackIndex:recordingID:saEstimate:verified:octaveOffset:)`,
-  `deleteRecording(id:)`, `deleteAudioEvent(id:)`, `cleanEmptyAudioEvent(id:timeout:)`,
-  plus `RecordingDate` and `RecordingLocation`.
-- `Catalogues.swift` — `musicians()`, `sortedMusicians(verbose:)`, `gharanas()`,
-  `ragaNames()`, `instrumentNames(melodyOnly:)`, `eventTypeNames()`,
-  `performanceSectionNames()`, `locationCatalogue()`, and the five `add…` writes.
-  Types: `Musician`, `MusicianDraft`, `Gharana`, `LocationCatalogue`.
-- `MockServer` gained all of those routes, reproducing the server's behaviour including the
-  `/cleanEmptyDoc` hang described below.
-- `Recordings.swift` was refactored: the `musicians` / `raags` object decoding moved into a
-  shared `MusicianTable` so the soloist-first ordering cannot drift between an
-  audioRecordings document and the copy nested in an audio event. **That refactor IS covered**
-  — the nine `RecordingsTests` still pass.
+Also noted, not changed: `/getOneTranscription` and `/getRaagRule` answer unknown ids with
+`200 null`; `Piece.toJSON` emits ISO dates as the update routes require (both under "Server
+behaviours worth not rediscovering").
 
-**So: treat everything in those two files as a first draft.** The decoders in particular have
-never been run against even a fixture — `AudioEventDocument`, `Musician` (whose document keys
-have spaces and title case), and `LocationCatalogue` are exactly the kind of hand-written
-decoding that is wrong until a test says otherwise.
+## Audio events and catalogues
 
-**What is missing to finish the step:** a test file per file, in the shape of the existing
-ones — mapping a fixture document to a summary, the owner-vs-editor 403s
-(`saveAudioMetadata` and `updateSaEstimate` need edit on the EVENT; `deleteRecording` and
-`deleteAudioEvent` need ownership), the track-renumbering `deleteRecording` triggers, and the
-two different shapes `/getSortedMusicians` returns depending on `verbose`.
+`AudioEvents.swift` — `audioEvents()` / `audioEventsJSON()` (`AudioEventSummary` with its
+tracks as `[AudioEventRecording]`), `initializeAudioEvent(name:eventType:)`,
+`saveAudioMetadata(id:updates:addMusicians:)`, `updateAudioRecording(id:updates:track:)`,
+`updateSaEstimate(…)`, `deleteRecording(id:)`, `deleteAudioEvent(id:)`,
+`cleanEmptyAudioEvent(id:timeout:)`, plus `AudioEventTrack`, `RecordingDate` and
+`RecordingLocation`.
 
-### Two server findings from this step, worth acting on independently
+`Catalogues.swift` — `musicians()`, `sortedMusicians(verbose:)`, `gharanas()`, `ragaNames()`,
+`instrumentNames(melodyOnly:)`, `eventTypeNames()`, `performanceSectionNames()`,
+`locationCatalogue()`, and the five `add…` writes. Types: `Musician`, `MusicianDraft`,
+`Gharana`, `LocationCatalogue`.
+
+**Tested** (`AudioEventsTests`, 13; `CataloguesTests`, 10; plus the new upload flow in
+`UploadTests`): the fixture decode — `"event type"` with the space, `audioFileId` on the
+nested copy, `recordings` / `musicians` / `raags` as objects keyed by index and name, track
+`"10"` sorting after `"2"`, `{}` meaning "not filled in", string years and days; `canView` /
+`canEdit` / `isOwner` against the session; the owner-vs-editor 403s (`saveAudioMetadata` and
+`updateSaEstimate` need edit on the EVENT, `deleteRecording` and `deleteAudioEvent` need
+ownership); the track renumbering `deleteRecording` triggers; the two `/getSortedMusicians`
+shapes; the spaced document keys vs the camelCase `/addMusicianToDB` body; the location
+tree with stray fields; `initializeAudioEvent → addToExisting` as a round trip that reads
+back through `audioEvents()`; and `cleanEmptyAudioEvent` timing out on a freshly initialised
+event. `Recordings.swift`'s `MusicianTable` refactor is covered by both `RecordingsTests`
+and the audio-event decode.
+
+### Server findings worth acting on independently
 
 1. **`/updateAudioEvent` does not exist.** The route that writes an audio event's own fields
    is `/saveAudioMetadata` (`{_id, updates, addMusicians}`), which `$set`s `updates` verbatim
@@ -311,7 +392,9 @@ two different shapes `/getSortedMusicians` returns depending on `verbose`.
   no write path — save, upload, clone, delete — has been exercised against it at all.
 - No offline cache for recordings, collections, users or display presets — only the
   transcription list.
-- Audio events and the catalogues are written but UNTESTED — see the section above.
+- The server-side bugs the audit surfaced are worked around, not fixed: `create` on
+  `/newUploadFile` writes an ownerless event and 404s; `/saveAudioMetadata` upserts without an
+  owner; `/cleanEmptyDoc` never answers unless it deletes. None of those PRs has been written.
 - No saved queries, excel/json export, or instrumentation editing.
 - `/getGharana` (one musician's gharana) is not wrapped; `gharanas()` and `musicians()`
   between them cover it.
