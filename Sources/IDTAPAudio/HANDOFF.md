@@ -1,8 +1,8 @@
 # HANDOFF — IDTAPDSP + IDTAPAudio
 
-Owner: the `swift-audio` worker, branch `pkg/audio`. Updated 2026-09-05 after the merge of
-`origin/main` at `89600a7`. `swift test --filter IDTAPAudioTests` is green: 47 tests; the whole
-suite is 520, 2 skipped, 0 failures.
+Owner: the `swift-audio` worker, branch `pkg/audio`. Updated 2026-09-09 after the recording
+reader/streamer synchronisation fixes. `swift test --filter IDTAPAudioTests` is green: 58 tests;
+the whole suite is 551, 2 skipped, 0 failures.
 
 Read this next to `docs/briefs/audio.md`, which says what was asked for, and `PLAN.md`, which
 says why the engine is shaped this way.
@@ -224,7 +224,10 @@ sample for sample. `testLoopPassesAreIdentical` measures a maximum difference of
 1e-4 budget.
 
 Seeking binary-searches the segment cursors, resets every voice, publishes the recording
-position the streaming thread should re-seek to, and frees the ring (see below).
+position the streaming thread should re-seek to, and frees the ring (see below). Enabling or
+moving a loop while the playhead is already past its end jumps to the loop start and does all of
+the same — it used to reset the voices but leave the recording behind, which silenced it for good.
+A negative loop start is clamped to 0 (−1 is the "nothing wanted" sentinel on the recording side).
 
 Speed is clamped to 0.25 … 2.0. Transposition is cents, applied to the synths as a frequency
 multiplier and to the recording through the stretcher's pitch shift.
@@ -238,9 +241,12 @@ Swift decodes; the engine never touches the filesystem.
 `RecordingStreamer` opens the file with `AVAudioFile`, converts to interleaved stereo float at
 the engine's sample rate with `AVAudioConverter`, and pushes 1024-frame chunks into
 `RecordingRing` from a dedicated thread. **Each chunk carries the musical frame position of its
-first frame**, which is what lets the two sides resynchronise after a seek without either taking
-a lock: the reader drops chunks that are behind the position it wants, and — the case that took
-a fix — chunks that are *ahead* of it, which only a backwards seek can produce.
+first frame**, which is what lets the two sides resynchronise without either taking a lock: the
+reader releases chunks that are behind the position it wants and outputs silence until the
+writer has caught up. Chunks *ahead* of the reader are left in place — it will get to them. (An
+earlier version dropped them, on the theory that only a backwards seek could produce one; but the
+stretched reader legitimately runs ahead of the transport, and falling back to the plain path
+tripped the same rule and emptied the ring for good. See the next section.)
 
 `offsetSeconds` / `lengthSeconds` map the piece's excerpt onto the file: musical time 0 is
 `offsetSeconds` in, and both the decoder and `recordingLength` stop after `lengthSeconds`.
@@ -252,9 +258,45 @@ Two bugs worth knowing about, both now fixed and both found by the same test:
   recording was dead for the rest of the session. The converter is rebuilt on each seek instead.
 - **A seek used to leave the ring full of what had been buffered for the old position**, so the
   streaming thread had nowhere to put the new data and playback resumed with a gap.
-  `RecordingRing::dropStale` frees it at the moment of the seek. It is called **only** from the
-  seek and loop-wrap paths, never per render: the stretcher legitimately reads ahead of the
-  transport, so a call from the render path throws away exactly the frames it is about to need.
+  `RecordingRing::dropStale` frees it at the moment of the jump. It is called **only** from
+  `recordingJump`, never per render: the stretcher legitimately reads ahead of the transport, so
+  a call from the render path throws away exactly the frames it is about to need.
+
+### Keeping the reader and the streamer in step
+
+The two sides share nothing but the ring and one atomic, `recordingWanted`, which the streamer
+consumes on read. The streamer decodes forwards from wherever it was until told otherwise, so
+**every discontinuity in the reader's position has to be announced**, and all of them go through
+one helper, `idtap_engine::recordingJump(position)`: forget the stretcher's priming, publish the
+position, `dropStale`. Its callers are the seek, both loop-wrap branches, the stretched → plain
+switch in `renderRecording` (speed back to 1 with transposition 0: the stretched reader was
+`inputLatency + speed × outputLatency` ≈ 4560 frames ahead, and those frames are gone from the
+ring), and the `RecordingReset` command. A score swap is *not* a jump — the transport does not
+move — so `resetVoices` no longer clears `stretchActive`; it used to, and the re-prime at the
+transport position went the same way as the speed switch.
+
+A re-prime after a jump tolerates a starved ring. The jump has just emptied it and the streamer
+has not refilled it yet; the old code primed on the zeros `read` returned, put the input
+position `primeLen` frames ahead, and then dropped the real frames as stale when they arrived a
+few milliseconds later — a ~100 ms hole after every seek and on every pass of a loop at any
+speed other than 1. Now the prime only goes ahead once `read` has returned the frames it asked
+for (or what is left of the recording, near its end); until then the sub-block is silent and
+nothing is consumed, because `read` releases only what is behind the position asked for.
+
+A new recording is announced the same way. `recording_set_length` queues `RecordingReset`; the
+audio thread drops everything the ring holds — decoded from the *previous* recording, at
+positions that are still valid, so up to 1.3 s of the wrong file would otherwise play — and
+publishes the transport position. `RecordingStreamer.run` pushes nothing until it has been told
+a position once (it used to start at 0 on its own), and `stop()` waits for the thread to leave
+before `recording_clear`, so a late push from the old thread cannot land beside the new thread's
+— the ring is single-writer.
+
+What is deliberately *not* guarded: a jump nobody announced. The ring no longer drops ahead
+chunks as a safety net, so an unannounced backwards move now stalls on silence until the reader
+reaches the front chunk (a hole the size of the move), where before it emptied the ring and went
+silent until the next seek. Both are bugs; the new failure is the smaller one, and
+`RecordingSyncTests` exercises every jump site with a fake streamer serviced between render
+blocks, so a new one that forgets `recordingJump` should show up there.
 
 ### Opus
 
@@ -271,7 +313,8 @@ on iOS, so it is very likely fine there, but nobody has run it on a device yet.
 
 Signalsmith Stretch (MIT) is vendored in `src/stretch` together with the `signalsmith-linear`
 headers it needs; licences are in `Sources/IDTAPDSP/licenses/`. It is configured with
-`presetCheaper` and split computation, primed with `outputSeek` on every seek and loop wrap, and
+`presetCheaper` and split computation, primed with `outputSeek` after every jump once the ring
+can supply the priming frames (above), and
 **bypassed entirely when the speed is 1 and the transposition is 0** — which is the common case
 and, given what it costs, worth the branch. `StretchTests` pin that half speed and double speed
 keep the recording's pitch while varispeed would not.
@@ -328,6 +371,10 @@ int64_t idtap_debug_alloc_watch_end(void);
 int64_t idtap_debug_render_blocks(idtap_engine*, float* l, float* r, int32_t frames, int32_t blocks);
 ```
 
+`idtap_engine_recording_set_length` now also queues a ring reset and a wanted-position publish
+(documented in the header); `idtap_engine_recording_wanted_position` is published at every jump,
+not only after seeks. No signatures changed.
+
 On the Swift side: `AudioEngine.rawHandle`, `renderRaw`, `render(left:right:frames:)`,
 `renderOffline(duration:blockFrames:restart:)`, `unloadRecording`, `recordingLengthFrames`,
 `recordingSourceFormat`, and `AudioEngine.vowelIndex(for:)` — which is how Core should fill
@@ -335,7 +382,7 @@ On the Swift side: `AudioEngine.rawHandle`, `renderRaw`, `render(left:right:fram
 
 ---
 
-## Tests — 47 in `Tests/IDTAPAudioTests`
+## Tests — 58 in `Tests/IDTAPAudioTests`
 
 | file | what it holds |
 |---|---|
@@ -344,7 +391,8 @@ On the Swift side: `AudioEngine.rawHandle`, `renderRaw`, `render(left:right:fram
 | `VowelTests` (3) | every vowel's F1 F2 F3 against the table, the 300 ms onglide, the two held rows |
 | `ArticulationTests` (5) | burst amplitudes, dampen mute and release, overlapping dampens, consonant, dampen decay profile |
 | `TransportTests` (8) | loop containment, loop determinism, bit-exact block-size independence (twice), half speed, seek, transposition, pause |
-| `RecordingTests` (3) | playback and seeking around a banded fixture, gain and muting, the excerpt window |
+| `RecordingTests` (4) | playback and seeking around a banded fixture, gain and muting, the excerpt window, switching recordings |
+| `RecordingSyncTests` (9) | every jump of the recording reader against a fake streamer: speed → 1 and transposition → 0 while playing, a score swap while stretched, a loop enabled behind the playhead, no hole after a seek or a wrap at half speed, a new recording requested from the transport, switching recordings, a negative loop start |
 | `StretchTests` (5) | unity bypass, half and double speed keep pitch, transposition, musical time under stretch |
 | `RealtimeSafetyTests` (3) | zero allocations in render, the hook's own self-check, score swaps while playing |
 | `PerformanceTests` (1) | the table above; prints, never asserts |
@@ -454,9 +502,13 @@ Worth being clear about, because a naive diff would be worse than nothing:
 - **Klatt AGC**, as above — a fixed trim in place of klatt-syn's offline normalisation.
 - **iOS is untested.** The code paths are there (`AVAudioSession .playback`, the same
   AudioToolbox codecs) but nothing has run on a device or a simulator.
-- **`idtap_engine_recording_clear` while stretched** leaves `stretchActive` set until the next
-  seek. Harmless — `recordingLength == 0` short-circuits the recording path before it is read —
-  but it is a stale flag and would confuse the next person to touch that function.
+- **The stretched → plain switch has a short hole** — the streamer's own latency, a few
+  milliseconds for a local file — because the frames between the transport and the stretcher's
+  lookahead have already left the ring and must be decoded again. Keeping the last ~5000 frames
+  around would close it; nobody has asked.
+- **A starved ring at speed ≠ 1 stays silent until it holds the priming frames** (~100 ms of
+  input), where the plain path plays whatever has arrived. That is the cost of not priming on
+  zeros; it only shows with a decoder slower than the WAV/Opus ones measured here.
 - **The jor string has no separate voice.** `strings[1]` on a sitar track runs the same
   `KSVoice` as `strings[0]`, where the web bypasses the DC blocker and tracking low-pass for the
   jor. Nobody has said whether that difference is audible.

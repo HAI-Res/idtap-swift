@@ -130,6 +130,27 @@ final class RecordingTests: XCTestCase {
                        "quarter gain gave \(quarter) against \(full)")
     }
 
+    /// Loading a second recording must not play out what the first had buffered — the ring held
+    /// 1.3 s of it. The second "file" is the same fixture opened at a 2 s offset, so at musical
+    /// 0.4 s the first plays its 500 Hz band and the second its 2000 Hz band. No seek in
+    /// between: the app loads and plays on, and a seek would have cleaned the ring by itself.
+    func testLoadingAnotherRecordingDropsTheFirstOnesBuffer() async throws {
+        let url = try writeFixture()
+        let e = try AudioEngine(sampleRate: 48_000)
+        try await e.loadRecording(url: url)
+        XCTAssertEqual(bandAfterSeeking(e, to: 0.0), 500, accuracy: 20)   // transport now 0.4 s
+
+        try await e.loadRecording(url: url, offsetSeconds: 2.0)
+        var l = [Float](repeating: 0, count: 512)
+        var r = [Float](repeating: 0, count: 512)
+        e.render(left: &l, right: &r, frames: 512)   // publishes the transport to the streamer
+        Thread.sleep(forTimeInterval: 0.15)
+        let out = renderPlaying(e, seconds: 0.4)
+        XCTAssertGreaterThan(rms(out[4_800...]), 0.05, "the second recording did not start")
+        let hz = spectralPeakHz(out, sampleRate: 48_000, from: 4_800, count: 8_192, minHz: 200, maxHz: 8_000)
+        XCTAssertEqual(hz, 2000, accuracy: 30, "the first recording is still coming out of the ring")
+    }
+
     /// The excerpt window: musical time 0 is `offsetSeconds` into the file, and the recording
     /// ends after `lengthSeconds`.
     func testExcerptOffsetMapsMusicalTimeOntoTheFile() async throws {
