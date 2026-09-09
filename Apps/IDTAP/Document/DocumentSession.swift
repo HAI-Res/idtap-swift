@@ -322,9 +322,21 @@ final class DocumentSession {
         if sargamMagnet, let raga = piece?.model?.raga {
             opts.sargamMagnetLogFreqs = raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
         }
+        opts.timeAttachThreshold = timeAttachThreshold
         applyEdit("Move point", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts) }
         selectedDot = handle.index
         if let a = applied { auditionPitch(track: loc.track, logFreq: a.logFreq) }
+    }
+
+    /// The timeline's width in points, reported by the host view; nil before the first layout.
+    var timelinePixelWidth: CGFloat?
+
+    /// The web's `minAttachTrajDur`: 0.05 s at its initial zoom of 165.15 px/s, scaled with the
+    /// zoom so the attachment distance stays a constant ~8 px on screen.
+    var timeAttachThreshold: Double {
+        guard let w = timelinePixelWidth, w > 0, viewport.timeSpan > 0 else { return 0.05 }
+        let pxPerSecond = Double(w) / viewport.timeSpan
+        return 0.05 * 165.15131294660856 / pxPerSecond
     }
 
     func clickHandle(_ handle: DragHandle) {
@@ -349,7 +361,9 @@ final class DocumentSession {
             if shifted, dir == .left || dir == .right { selectDot(dir); return }
             if let dot = selectedDot {
                 var applied: (time: Double, logFreq: Double)? = nil
-                applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet) }
+                        var opts = DragDotOptions()
+                opts.timeAttachThreshold = timeAttachThreshold
+                applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet, options: opts) }
                 if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
                 return
             }

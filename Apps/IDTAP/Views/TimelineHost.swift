@@ -108,6 +108,7 @@ struct TimelineHost: View {
                         if extend { document.selection.formUnion(ids) } else { document.selection = Set(ids) }
                     },
                     onRegionChange: { r in document.regionChanged(r) })
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { document.timelinePixelWidth = $0 }
                 // The web's vertical scrollbar column: two step buttons.
                 VStack(spacing: 0) {
                     Text("▲").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
