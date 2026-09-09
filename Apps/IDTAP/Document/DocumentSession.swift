@@ -363,6 +363,7 @@ final class DocumentSession {
                 var applied: (time: Double, logFreq: Double)? = nil
                         var opts = DragDotOptions()
                 opts.timeAttachThreshold = timeAttachThreshold
+                opts.meterMagnet = meterMagnet
                 applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet, options: opts) }
                 if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
                 return

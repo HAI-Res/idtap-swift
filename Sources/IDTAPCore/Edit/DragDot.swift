@@ -19,6 +19,9 @@ public struct DragDotOptions: Equatable, Sendable {
     public var timeAttachThreshold = 0.05
     /// Sargam magnet: when set, the dot's log-frequency snaps to the closest of these.
     public var sargamMagnetLogFreqs: [Double]? = nil
+    /// Meter magnet (nudge only): a left/right nudge jumps to the adjacent corporeal pulse of
+    /// a meter the dot lies within, instead of moving 10 ms (web `getAdjacentMeterPulse`).
+    public var meterMagnet = false
 
     public init() {}
 }
@@ -156,14 +159,16 @@ public extension Piece {
         var newLogFreq = lfs.indices.contains(idx) ? lfs[idx] : (lfs.last ?? log2(raga.fundamental))
         switch dir {
         case .left:
-            newTime = constrainDragDotTime(at: loc, dot: idx, time: curTime - amt, options: options)
+            let target = (options.meterMagnet ? adjacentMeterPulse(to: curTime, .left) : nil) ?? (curTime - amt)
+            newTime = constrainDragDotTime(at: loc, dot: idx, time: target, options: options)
             if idx == 0 {
                 (newTime, newLogFreq) = snapToNeighbours(at: loc, dot: idx, traj: traj, time: newTime, logFreq: newLogFreq,
                                                          options: options, attachAcrossSilence: true, snapToAdjacent: false)
                 newTime = constrainDragDotTime(at: loc, dot: idx, time: newTime, options: options)
             }
         case .right:
-            newTime = constrainDragDotTime(at: loc, dot: idx, time: curTime + amt, options: options)
+            let target = (options.meterMagnet ? adjacentMeterPulse(to: curTime, .right) : nil) ?? (curTime + amt)
+            newTime = constrainDragDotTime(at: loc, dot: idx, time: target, options: options)
             if idx == Piece.lastPitchDot(traj) {
                 (newTime, newLogFreq) = snapToNeighbours(at: loc, dot: idx, traj: traj, time: newTime, logFreq: newLogFreq,
                                                          options: options, attachAcrossSilence: true, snapToAdjacent: false)
@@ -216,6 +221,23 @@ public extension Piece {
     }
 
     // MARK: - Internals
+
+    /// `getAdjacentMeterPulse`: over every meter whose corporeal pulses span `time`, the nearest
+    /// pulse strictly before (left) or after (right) it; nil when none.
+    func adjacentMeterPulse(to time: Double, _ dir: NudgeDirection) -> Double? {
+        let eps = 1e-6
+        var result: Double? = nil
+        for meter in meters {
+            let corp = meter.realCorpTimes
+            guard let start = corp.first, let end = corp.last, time >= start - eps, time <= end + eps else { continue }
+            if dir == .right {
+                if let next = corp.first(where: { $0 > time + eps }), result.map({ next < $0 }) ?? true { result = next }
+            } else {
+                if let prev = corp.last(where: { $0 < time - eps }), result.map({ prev > $0 }) ?? true { result = prev }
+            }
+        }
+        return result
+    }
 
     /// The dot that carries the trajectory's last pitch (the web's `pitches.length - 1`). A
     /// fixed shape stores one pitch here where the web stores two, so its last pitch dot is 1.

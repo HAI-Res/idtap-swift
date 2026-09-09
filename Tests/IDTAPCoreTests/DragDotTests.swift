@@ -216,6 +216,27 @@ final class DragDotTests: XCTestCase {
         XCTAssertThrowsError(try p.nudgeDragDot(at: fixedS, dot: 0, .down, sargamMagnet: true))
     }
 
+    /// With the meter magnet on, a left/right nudge lands on the adjacent corporeal pulse of a
+    /// meter the dot lies in (web getAdjacentMeterPulse); without one in reach, the 10 ms step.
+    func testMeterMagnetNudgeJumpsToTheAdjacentPulse() throws {
+        var p = EditFixtures.sitarPiece()
+        // Pulses every 0.25 s from 3.0 to 4.75 (4 × 60/240, 2 repetitions).
+        try p.addMeter(Meter(hierarchy: [.count(4)], startTime: 3, tempo: 240, repetitions: 2))
+        XCTAssertEqual(p.meters[0].realCorpTimes.prefix(3).map { ($0 * 1e9).rounded() / 1e9 }, [3, 3.25, 3.5])
+        var opts = DragDotOptions()
+        opts.meterMagnet = true
+        var r = try p.nudgeDragDot(at: krintin, dot: 1, .right, options: opts)   // from 3.2
+        XCTAssertEqual(r.time, 3.25, accuracy: 1e-9)
+        r = try p.nudgeDragDot(at: krintin, dot: 1, .right, options: opts)
+        XCTAssertEqual(r.time, 3.5, accuracy: 1e-9)
+        r = try p.nudgeDragDot(at: krintin, dot: 1, .left, options: opts)
+        XCTAssertEqual(r.time, 3.25, accuracy: 1e-9)
+        // Outside every meter the ordinary step applies (the bend's end at 1.0).
+        r = try p.nudgeDragDot(at: bend, dot: 1, .right, options: opts)
+        XCTAssertEqual(r.time, 1.01, accuracy: 1e-9)
+        assertSettled(p)
+    }
+
     func testSlopeNudgeClampsInLogSpace() throws {
         var p = EditFixtures.sitarPiece()
         p.phraseGrid[0][0].trajectories[0] = Trajectory(id: 2, pitches: [EditFixtures.pitch(0), EditFixtures.pitch(4)], durTot: 1)
