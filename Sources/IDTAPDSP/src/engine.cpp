@@ -83,6 +83,9 @@ struct StringVoice {
     size_t segCursor = 0;
     size_t artCursor = 0;
     size_t startedSegment = static_cast<size_t>(-1);
+    // The sarangi's last sounding frequency and gain: held through silence so the loop rings out.
+    double sarangiHoldHz = 0;
+    float sarangiHoldGain = 0;
 };
 
 struct TrackVoice {
@@ -198,6 +201,8 @@ void resetTrackVoices(TrackVoice& tv, double sr) {
         s.sarangi.reset();
         s.klatt.reset();
         s.startedSegment = static_cast<size_t>(-1);
+        s.sarangiHoldHz = 0;
+        s.sarangiHoldGain = 0;
     }
     if (tv.hasChikari) tv.chikari.reset();
     tv.pendingCount = 0;
@@ -547,11 +552,18 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                     }
                     case IDTAP_INSTRUMENT_SARANGI: {
                         const double tm = tCellMid;
-                        const double f = sounding ? log2ToHz(seg.logFreqAt(tm)) * ratio : 0.0;
+                        // Like the sitar, the string rings on into silence: the web fades only
+                        // the bow (Synths.vue:902-915) while the freq and gain automations hold
+                        // their last values, so the 0.98-feedback loop decays at its own pitch
+                        // and level. Zeroing the gain here cut the tail with a click.
                         const float env = sounding ? edgeEnvelope(seg, tm) : 0.0f;
                         const float bow = sounding ? 0.5f * env : 0.0f;
-                        const float gain = sounding ? seg.gainAt(tm) : 0.0f;
-                        sv.sarangi.beginSubBlock(f > 0 ? f : 110.0, bow, gain, rampFrames);
+                        if (sounding) {
+                            sv.sarangiHoldHz = log2ToHz(seg.logFreqAt(tm)) * ratio;
+                            sv.sarangiHoldGain = seg.gainAt(tm);
+                        }
+                        const double f = sv.sarangiHoldHz;
+                        sv.sarangi.beginSubBlock(f > 0 ? f : 110.0, bow, sv.sarangiHoldGain, rampFrames);
                         for (int32_t i = 0; i < frames; ++i) {
                             const float y = sv.sarangi.process(noiseBase + i) * kSarangiTrim * sGain;
                             outL[i] += y;
