@@ -147,7 +147,9 @@ public final class Transport: @unchecked Sendable {
 }
 
 /// The server reads `sortKey`/`sortDir`/`newPermissions` with `JSON.parse`, so the query
-/// values are JSON literals — `"title"` with the quotes, `1` without.
+/// values are JSON literals — `"title"` with the quotes, `true` without. Pick the literal by
+/// what the server COMPARES against after parsing, not by what the value looks like:
+/// `sortDir` is compared to the string `'1'`, so it goes as `"1"`, quotes included.
 public enum JSONQuery {
     public static func string(_ s: String) -> String { "\"\(s)\"" }
     public static func number(_ n: Int) -> String { String(n) }

@@ -74,7 +74,24 @@ final class LibraryTests: XCTestCase {
             with: server.requests(path: "/cloneTranscription")[0].body) as? [String: Any])
         XCTAssertEqual(body["name"] as? String, "Jon Myers")
         XCTAssertEqual(body["permissions"] as? String, "Private", "a copy is private by default")
-        XCTAssertNil(body["explicitPermissions"], "not sent unless asked for")
+        // The server only replaces explicitPermissions when the body has one; otherwise the
+        // copy keeps the SOURCE's sharing. The private default must therefore always go.
+        let ep = try XCTUnwrap(body["explicitPermissions"] as? [String: Any], "always sent")
+        XCTAssertEqual(ep["publicView"] as? Bool, false)
+        XCTAssertEqual(ep["edit"] as? [String], [])
+        XCTAssertEqual(ep["view"] as? [String], [])
+        let copied = try XCTUnwrap(doc(id)?["explicitPermissions"] as? [String: Any])
+        XCTAssertEqual(copied["publicView"] as? Bool, false,
+                       "a clone of a public transcription is not itself public")
+    }
+
+    func testCloneOfASharedDocumentDoesNotInheritItsEditors() async throws {
+        let client = makeClient()
+        _ = await client.restoreSession()
+        let id = try await client.cloneTranscription(id: "t-shared", title: "Mine now")
+        let ep = try XCTUnwrap(doc(id)?["explicitPermissions"] as? [String: Any])
+        XCTAssertEqual(ep["edit"] as? [String], [], "the source's editors do not follow the copy")
+        XCTAssertEqual(doc(id)?["userID"] as? String, me)
     }
 
     func testCloneCanSetExplicitPermissions() async throws {

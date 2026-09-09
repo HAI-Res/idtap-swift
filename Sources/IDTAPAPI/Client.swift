@@ -270,11 +270,13 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
     // MARK: - documents
 
     public func transcriptions() async throws -> [TranscriptionSummary] {
-        // The server JSON.parses these three query values (server.ts:430-436), so they are
-        // JSON literals, quotes and all.
+        // The server JSON.parses these three query values (server.ts:430-439), so they are
+        // JSON literals, quotes and all. `sortDir` is the STRING "1": after the parse the
+        // server compares `=== '1'` (server.ts:486), so the number 1 never matches and the
+        // list comes back descending. The web sends JSON.stringify('1') for the same reason.
         let data = try await transport.get("/getAllTranscriptions", query: [
             URLQueryItem(name: "sortKey", value: JSONQuery.string("title")),
-            URLQueryItem(name: "sortDir", value: JSONQuery.number(1)),
+            URLQueryItem(name: "sortDir", value: JSONQuery.string("1")),
             URLQueryItem(name: "newPermissions", value: JSONQuery.bool(true)),
         ])
         let docs = try IDTAPJSON.decoder().decode([TranscriptionDocument].self, from: data)

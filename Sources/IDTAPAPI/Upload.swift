@@ -1,10 +1,27 @@
 // Uploading a recording, and the visualisation jobs that follow it.
 //
 // `/newUploadFile` is a multipart form: the audio under the field name `audioFile`, plus
-// `audioEventID`, `recIdx` and `audioEventType`. The server writes an audioRecordings
-// document, moves the file into place, runs `process_audio.py`, and only THEN answers — so
-// this is a request that can legitimately take many minutes and must not inherit the
-// one-minute default timeout.
+// `audioEventType` and — only when attaching to an event — `audioEventID` and `recIdx`. The
+// server writes an audioRecordings document, moves the file into place, runs
+// `process_audio.py`, and only THEN answers — so this is a request that can legitimately
+// take many minutes and must not inherit the one-minute default timeout.
+//
+// Two of the server's three `audioEventType` values are usable from here:
+//
+// - `add` attaches to an EXISTING event (`.addToExisting`). The server checks EDIT on it.
+// - `none` uploads with no event (`.standalone`). The form must then carry NO `audioEventID`
+//   and NO `recIdx`: server.ts:2141 passes whatever it got straight to `process_audio.py`,
+//   whose only guard is the literal string `'undefined'` (python/process_audio.py:61) — that
+//   is what an omitted form field becomes. Any other value makes the script upsert an
+//   audioEvents document with no owner, and the recording gets that as its `parentID`.
+// - `create` is NOT exposed. It looks like "upsert a new event owned by me" but is not:
+//   the `$set` (server.ts:2076-2085) never writes `userID`, and `returnOriginal: false`
+//   is not an option the mongodb 5.x driver knows (it became `returnDocument`), so an
+//   upsert that inserts returns the pre-image — null — and the route answers 404 AFTER
+//   having written an ownerless event. It only "works" when the event already exists,
+//   which is why the web app calls `/initializeAudioEvent` first and `create` is then just
+//   `add` without the permission check. `uploadRecordingToNewAudioEvent` does the same two
+//   steps explicitly and uses `add`.
 //
 // The body is streamed from a temp file rather than assembled in memory: a concert
 // recording is hundreds of megabytes, and `Data(contentsOf:)` on one is how an iPad gets
@@ -13,28 +30,23 @@
 import Foundation
 
 public enum AudioEventAttachment: Sendable, Equatable {
-    /// Attach to an existing audio event. Requires EDIT on that event (server.ts:2069-2073).
+    /// Attach to an existing audio event as track `trackIndex`. Requires EDIT on that event
+    /// (server.ts:2069-2073). For a brand-new event, call `initializeAudioEvent` first — or
+    /// use `uploadRecordingToNewAudioEvent`, which does both.
     case addToExisting(audioEventID: String, trackIndex: Int)
-    /// Upsert a brand-new audio event owned by the uploader; no permission check.
-    case createNew(audioEventID: String, trackIndex: Int)
     /// Upload with no audio event at all — the server skips the event bookkeeping entirely.
-    case standalone(audioEventID: String, trackIndex: Int)
+    /// Carries no id on purpose: sending one would make `process_audio.py` upsert a phantom
+    /// event (see the file header).
+    case standalone
 
-    var wireType: String {
+    /// The form fields other than the file itself. `.standalone` sends the type and
+    /// nothing else — the absence of `audioEventID` / `recIdx` is load-bearing.
+    var formFields: [String: String] {
         switch self {
-        case .addToExisting: return "add"
-        case .createNew: return "create"
-        case .standalone: return "none"
-        }
-    }
-    var audioEventID: String {
-        switch self {
-        case .addToExisting(let id, _), .createNew(let id, _), .standalone(let id, _): return id
-        }
-    }
-    var trackIndex: Int {
-        switch self {
-        case .addToExisting(_, let i), .createNew(_, let i), .standalone(_, let i): return i
+        case .addToExisting(let id, let track):
+            return ["audioEventID": id, "recIdx": String(track), "audioEventType": "add"]
+        case .standalone:
+            return ["audioEventType": "none"]
         }
     }
 }
@@ -46,6 +58,9 @@ public struct UploadedRecording: Sendable, Equatable {
     public var name: String?
     public var mimeType: String?
     public var size: Int64?
+    /// The event the recording was attached to and its track index; nil for `.standalone`.
+    public var audioEventID: String? = nil
+    public var trackIndex: Int? = nil
 }
 
 public enum UploadError: Error, Equatable {
@@ -55,6 +70,12 @@ public enum UploadError: Error, Equatable {
     case unsupportedAudioType(String)
     case fileUnreadable(String)
     case rejected(String)
+    /// `uploadRecordingToNewAudioEvent` created the event but the upload into it failed.
+    /// The event is still there, owned by the caller and with nothing in it (unless the
+    /// failure was a client-side timeout while the server was still processing).
+    /// `deleteAudioEvent(id:)` removes it; `cleanEmptyAudioEvent` will NOT, because a named
+    /// event already has too many keys for that route to count as empty.
+    case newAudioEventUploadFailed(audioEventID: String, reason: String)
 }
 
 public enum AudioUpload {
@@ -90,13 +111,7 @@ extension IDTAPClient {
                                 mimeType: String? = nil,
                                 timeout: TimeInterval = 10 * 60,
                                 progress: ((Double) -> Void)? = nil) async throws -> UploadedRecording {
-        let type = mimeType ?? AudioUpload.mimeType(forPathExtension: fileURL.pathExtension) ?? ""
-        guard AudioUpload.supportedMIMETypes.contains(type) else {
-            throw UploadError.unsupportedAudioType(type.isEmpty ? fileURL.pathExtension : type)
-        }
-        guard FileManager.default.isReadableFile(atPath: fileURL.path) else {
-            throw UploadError.fileUnreadable(fileURL.path)
-        }
+        let type = try Self.validatedUpload(fileURL: fileURL, mimeType: mimeType)
 
         let data = try await transport.uploadMultipart(
             path: "/newUploadFile",
@@ -104,11 +119,7 @@ extension IDTAPClient {
             fieldName: "audioFile",
             fileName: fileURL.lastPathComponent,
             mimeType: type,
-            fields: [
-                "audioEventID": attachment.audioEventID,
-                "recIdx": String(attachment.trackIndex),
-                "audioEventType": attachment.wireType,
-            ],
+            fields: attachment.formFields,
             timeout: timeout,
             progress: progress)
 
@@ -123,10 +134,55 @@ extension IDTAPClient {
               let id = payload["audioFileId"] as? String, !id.isEmpty else {
             throw IDTAPAPIError.decoding("/newUploadFile returned no audioFileId")
         }
-        return UploadedRecording(audioFileID: id,
-                                 name: payload["name"] as? String,
-                                 mimeType: payload["mimetype"] as? String,
-                                 size: (payload["size"] as? NSNumber)?.int64Value)
+        var uploaded = UploadedRecording(audioFileID: id,
+                                         name: payload["name"] as? String,
+                                         mimeType: payload["mimetype"] as? String,
+                                         size: (payload["size"] as? NSNumber)?.int64Value)
+        if case .addToExisting(let eventID, let track) = attachment {
+            uploaded.audioEventID = eventID
+            uploaded.trackIndex = track
+        }
+        return uploaded
+    }
+
+    /// Register a new audio event and upload its first track — the web app's "new
+    /// recording" flow, as two explicit steps: `initializeAudioEvent(name:eventType:)`, then
+    /// `uploadRecording(… .addToExisting(audioEventID: id, trackIndex: 0))`. The result's
+    /// `audioEventID` is the event to pass on to `saveAudioMetadata` / `updateSaEstimate`.
+    ///
+    /// The event is created before the upload starts, so a failed upload leaves an empty
+    /// event behind; the error names it (`UploadError.newAudioEventUploadFailed`) so the
+    /// caller can `deleteAudioEvent(id:)` or retry into it with `.addToExisting`.
+    @discardableResult
+    public func uploadRecordingToNewAudioEvent(fileURL: URL,
+                                               name: String? = nil,
+                                               eventType: String? = nil,
+                                               mimeType: String? = nil,
+                                               timeout: TimeInterval = 10 * 60,
+                                               progress: ((Double) -> Void)? = nil) async throws -> UploadedRecording {
+        // Refuse locally BEFORE creating the event, so an unsupported file leaves nothing behind.
+        let type = try Self.validatedUpload(fileURL: fileURL, mimeType: mimeType)
+        let eventID = try await initializeAudioEvent(name: name, eventType: eventType)
+        do {
+            return try await uploadRecording(fileURL: fileURL,
+                                             attachment: .addToExisting(audioEventID: eventID, trackIndex: 0),
+                                             mimeType: type, timeout: timeout, progress: progress)
+        } catch {
+            throw UploadError.newAudioEventUploadFailed(audioEventID: eventID, reason: "\(error)")
+        }
+    }
+
+    /// The local checks every upload runs first: a MIME type the server's `getSuffix` knows,
+    /// and a file we can actually open. Returns the type to put on the wire.
+    static func validatedUpload(fileURL: URL, mimeType: String?) throws -> String {
+        let type = mimeType ?? AudioUpload.mimeType(forPathExtension: fileURL.pathExtension) ?? ""
+        guard AudioUpload.supportedMIMETypes.contains(type) else {
+            throw UploadError.unsupportedAudioType(type.isEmpty ? fileURL.pathExtension : type)
+        }
+        guard FileManager.default.isReadableFile(atPath: fileURL.path) else {
+            throw UploadError.fileUnreadable(fileURL.path)
+        }
+        return type
     }
 
     // MARK: - visualisation jobs

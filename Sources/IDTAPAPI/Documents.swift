@@ -105,6 +105,15 @@ public enum IDTAPJSON {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
+    /// A field that is a number in some documents and a string in others — which is most
+    /// of the hand-entered metadata (`year`, `day`, track numbers).
+    static func looseInt<K: CodingKey>(in container: KeyedDecodingContainer<K>, forKey key: K) -> Int? {
+        if let n = try? container.decodeIfPresent(Int.self, forKey: key) { return n }
+        if let d = try? container.decodeIfPresent(Double.self, forKey: key) { return Int(d) }
+        if let s = try? container.decodeIfPresent(String.self, forKey: key) { return Int(s) }
+        return nil
+    }
+
     static let plainISO: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
