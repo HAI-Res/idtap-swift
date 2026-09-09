@@ -1060,6 +1060,15 @@ final class DocumentSession {
         guard let engine else { return }
         isPlaying = engine.isPlaying
         let t = engine.musicalTime
+        // The web's source node ends at the end of the recording and the player pauses and
+        // returns to the start (EditorAudioPlayer.vue `ended`); the engine itself never stops.
+        if isPlaying, loopRegion == nil, let piece, t >= piece.duration - 1e-6 {
+            engine.pause()
+            engine.seek(to: 0)
+            isPlaying = false
+            playheadTime = 0
+            return
+        }
         // Block mode: only publish on the second boundary so nothing re-draws in between.
         if playheadStyle == .block {
             if floor(t) != floor(playheadTime) || !isPlaying { playheadTime = t }
