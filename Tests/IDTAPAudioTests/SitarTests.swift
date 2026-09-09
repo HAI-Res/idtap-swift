@@ -57,4 +57,21 @@ final class SitarTests: XCTestCase {
         XCTAssertEqual(peakLevel(Array(out[0..<11_900])), 0, accuracy: 1e-9)
         XCTAssertGreaterThan(peakLevel(out), 0.001)
     }
+
+    /// A NaN control point (nothing Core emits, but nothing the engine should die of) holds the
+    /// string instead of poisoning its delay line until the next seek.
+    func testNaNControlPointDoesNotKillTheString() throws {
+        var lf = [Float](repeating: lg(220), count: 201)
+        lf[100] = .nan
+        let seg = ScoreSegment(start: 0, duration: 2.0, logFreq: lf,
+                               articulations: [ScoreArticulation(time: 0.05, kind: .pluck, amplitude: 0.5)],
+                               vowel: nil, fromSilence: true, toSilence: true)
+        let score = Score(duration: 2.0, tracks: [ScoreTrack(instrument: .sitar, instrumentationName: "Sitar",
+                                                             strings: [ScoreString(segments: [seg])])])
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.load(score: score)
+        let out = e.renderOffline(duration: 2.0)
+        XCTAssertTrue(allFinite(out))
+        XCTAssertGreaterThan(rms(out[60_000..<84_000]), 0.0005, "the string went silent after the NaN")
+    }
 }

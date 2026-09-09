@@ -1,5 +1,7 @@
 #include "ks.h"
 
+#include <cmath>
+
 namespace idtap {
 
 void KSVoice::init(double sampleRate, double lowPassHz) {
@@ -64,7 +66,9 @@ void KSVoice::beginSubBlock(double frequencyHz, int32_t rampFrames, int32_t adva
         cutoff_ = kBaseCutoff;
     }
 
-    if (frequencyHz <= 0) {   // hold: silence on this string, or a stopped transport
+    // Hold: silence on this string, or a stopped transport. A NaN slips through every
+    // comparison below and would poison the delay length for good, so it holds too.
+    if (!(frequencyHz > 0) || !std::isfinite(frequencyHz)) {
         delayInc_ = 0;
         return;
     }
