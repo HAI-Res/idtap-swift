@@ -58,6 +58,8 @@ public struct DisplayMarker: Equatable, Sendable {
     public var logFreq: Double?      // nil = spans full height (phrase divisions, meter)
     public var text: String?
     public var layer: Int            // meter layer or track index
+    /// The string a glyph belongs to; second-string glyphs take the darkened colour.
+    public var string: Int
     /// Label placement for sargam labels, as renderSargam chooses it: 0 below, 1 above,
     /// 2 above-left, 3 below-left, 4 above-right, 5 below-right. nil = renderer's default.
     public var position: Int?
@@ -66,8 +68,8 @@ public struct DisplayMarker: Equatable, Sendable {
     /// Phrase the marker belongs to (phrase divisions, section starts, chikaris, labels); nil
     /// for meter pulses and track-level markers.
     public var phraseIdx: Int?
-    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0, position: Int? = nil, trajectoryID: String? = nil, phraseIdx: Int? = nil) {
-        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer; self.position = position; self.trajectoryID = trajectoryID; self.phraseIdx = phraseIdx
+    public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0, string: Int = 0, position: Int? = nil, trajectoryID: String? = nil, phraseIdx: Int? = nil) {
+        self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer; self.string = string; self.position = position; self.trajectoryID = trajectoryID; self.phraseIdx = phraseIdx
     }
 }
 

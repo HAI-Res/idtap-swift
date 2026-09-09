@@ -191,8 +191,9 @@ final class DisplayDescriptionTests: XCTestCase {
         XCTAssertEqual(vowels.map(\.time), [0, 2])
         XCTAssertEqual(vowels[0].logFreq!, log2(240), accuracy: 1e-12)
         let consonants = markers(d, .consonant)
-        // The English transliteration of a consonant is its bare letter, as in the web.
-        XCTAssertEqual(consonants.map(\.text), ["k", "t"])
+        // Both consonants get a diamond; only the ending one is labelled (its English
+        // transliteration, the bare letter), the starting one lives in the vowel label "kā".
+        XCTAssertEqual(consonants.map(\.text), [nil, "t"])
         XCTAssertEqual(consonants.map(\.time), [0, 3])
         XCTAssertTrue(markers(d, .pluck).isEmpty)
         XCTAssertEqual(d.trajectories.count, 3, "monophonic: one string")

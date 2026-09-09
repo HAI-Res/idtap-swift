@@ -272,7 +272,11 @@ public struct TimelineRenderer {
                 // renderVowel / renderEndingConsonant: 15 pt, centred, 14 pt above the curve.
                 // Devanagari and IPA arrive as plain text; CoreText substitutes the fonts.
                 // The web app strokes a selected trajectory's phoneme in the track's selection
-                // colour and leaves the fill black; so does this.
+                // colour and leaves the fill black; so does this. A consonant also gets its
+                // diamond (renderConsonantSymbols), text or no text.
+                if m.kind == .consonant, options.glyphMarkers {
+                    drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m, selected: m.isSelected(in: selection))
+                }
                 guard options.phonemes, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
                 let p = viewport.point(time: m.time, logFreq: lf, in: rect)
                 let isSelected = m.isSelected(in: selection)
@@ -296,7 +300,7 @@ public struct TimelineRenderer {
                                  selected: Bool = false) {
         guard let lf = m.logFreq else { return }
         let p = viewport.point(time: m.time, logFreq: lf, in: rect)
-        let color = style.color(track: m.layer, string: 0, selected: selected)
+        let color = style.color(track: m.layer, string: m.string, selected: selected)
         ctx.saveGState()
         ctx.setStrokeColor(color)
         ctx.setFillColor(color)
@@ -348,13 +352,40 @@ public struct TimelineRenderer {
             ctx.closePath()
             ctx.fillPath()
         case .slide:
+            // renderKrintin's slides: a vertical 20 pt black arrow at the pitch just before the
+            // slide, pointing the way the pitch goes (`text` is "up" or "down"), arrowhead on the end.
+            let up = (m.text == "up")
+            let dy: CGFloat = up ? -10 : 10
+            ctx.setStrokeColor(style.articulationColor)
+            ctx.setFillColor(style.articulationColor)
+            ctx.setLineWidth(1.5)
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: p.x - style.markerSize, y: p.y + style.markerSize / 2))
-            ctx.addLine(to: CGPoint(x: p.x + style.markerSize, y: p.y - style.markerSize / 2))
+            ctx.move(to: CGPoint(x: p.x, y: p.y - dy))
+            ctx.addLine(to: CGPoint(x: p.x, y: p.y + dy))
             ctx.strokePath()
+            let tip = CGPoint(x: p.x, y: p.y + dy)
+            ctx.beginPath()
+            ctx.move(to: tip)
+            ctx.addLine(to: CGPoint(x: tip.x - 3, y: tip.y - dy / 4))
+            ctx.addLine(to: CGPoint(x: tip.x + 3, y: tip.y - dy / 4))
+            ctx.closePath()
+            ctx.fillPath()
+        case .consonant:
+            // renderConsonantSymbols: d3.symbolDiamond at area 40, filled in the track colour.
+            let tan30 = tan(CGFloat.pi / 6)
+            let hy = sqrt(40 / (2 * tan30)), hx = hy * tan30
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: p.x, y: p.y - hy))
+            ctx.addLine(to: CGPoint(x: p.x + hx, y: p.y))
+            ctx.addLine(to: CGPoint(x: p.x, y: p.y + hy))
+            ctx.addLine(to: CGPoint(x: p.x - hx, y: p.y))
+            ctx.closePath()
+            ctx.fillPath()
         case .chikari:
-            // renderChikari: d3.symbolX at area 80, 3 pt stroke, round caps.
-            let r = sqrt(style.chikariSymbolArea) / 2
+            // renderChikari: d3.symbolX at area 80, 3 pt stroke, round caps. d3 v7's X spans
+            // ±sqrt(size − min(size/6, 1.7)) · 0.6189.
+            let a = style.chikariSymbolArea
+            let r = sqrt(a - min(a / 6, 1.7)) * 0.6189
             ctx.setLineWidth(3)
             ctx.beginPath()
             ctx.move(to: CGPoint(x: p.x - r, y: p.y - r)); ctx.addLine(to: CGPoint(x: p.x + r, y: p.y + r))

@@ -55,6 +55,8 @@ public struct DisplayDescription: Equatable, Sendable {
         public var text: String?
         /// Meter layer for pulses; track index for everything else.
         public var layer: Int
+        /// The string a glyph sits on (second-string glyphs are drawn darker, as the web does).
+        public var string: Int = 0
         /// Sargam labels only: where the web puts the text relative to the curve
         /// (TranscriptionLayer.vue `renderSargam` positions 0…5: 0 below, 1 above, 2 above-left,
         /// 3 below-left, 4 above-right, 5 below-right). nil for every other kind.
@@ -214,7 +216,7 @@ public struct DisplayDescription: Equatable, Sendable {
                     } else if instrument.isVocal {
                         glyphs = consonantSymbols(traj, start: start, track: t)
                     }
-                    for i in glyphs.indices { glyphs[i].phraseIdx = p }
+                    for i in glyphs.indices { glyphs[i].phraseIdx = p; glyphs[i].string = s }
                     markers.append(contentsOf: glyphs)
                 }
             }
@@ -328,14 +330,15 @@ public struct DisplayDescription: Equatable, Sendable {
 
     // MARK: Vocal (renderConsonantSymbols, allDisplayVowels, allDisplayEndingConsonants)
 
-    /// A diamond at the start when `"0.00"` is a consonant and at the end when `"1.00"` is;
-    /// the text is the consonant's English transliteration, which is what the ending-consonant
-    /// label shows (the starting one is folded into the vowel label, as in the web).
+    /// A diamond at the start when `"0.00"` is a consonant and at the end when `"1.00"` is
+    /// (renderConsonantSymbols). Only the ending one carries text — its English transliteration,
+    /// which is what `renderEndingConsonant` shows; the starting consonant is folded into the
+    /// vowel label ("kā") and has no label of its own.
     static func consonantSymbols(_ traj: Trajectory, start: Double, track: Int) -> [Marker] {
         var out: [Marker] = []
         if let a = traj.articulations["0.00"], a.name == "consonant" {
             out.append(Marker(kind: .consonant, time: start, logFreq: traj.compute(0, logScale: true),
-                              text: a.engTrans ?? a.stroke, layer: track, trajectoryID: traj.uniqueId))
+                              text: nil, layer: track, trajectoryID: traj.uniqueId))
         }
         if let b = traj.articulations["1.00"], b.name == "consonant" {
             out.append(Marker(kind: .consonant, time: start + traj.durTot,

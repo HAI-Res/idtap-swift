@@ -216,7 +216,15 @@ Two findings worth keeping, both counter-intuitive and both benchmarked in `Draw
 - `PitchAxisView` falls back to octave ticks in Hz when the piece has no sargam lines; the web
   app has a richer axis (pitch class, western pitch, solfege) that `DisplayMarker`/`SargamLine`
   cannot express yet.
-- Selection rendering is a colour change only; the web app also thickens. Trivial when wanted.
+- Selection rendering is a colour change only, which is also all the web app does.
+- Deliberate differences from TranscriptionLayer.vue found by the 2026-09-09 audit and kept:
+  meter pulses are bottom ticks scaled by layer (web: full-height lines, width by layer, capped
+  at `maxMetricLayer`); phrase divisions are thin dashed grey with a separate solid line for a
+  section start (web: solid 2 px / 4 px in the track colour, none at t = 0); the krintin family
+  gets a start tick the web lacks. Hit-testing differs in priority: here the curve beats a
+  chikari drawn on it and a label marker is a target at its anchor (web: DOM order puts the
+  chikari on top and labels deselect), and meter pulses are targets in every mode (web: only
+  in Meter mode, ±3 px). Drag-dot hit radius is 8 pt (web ±4 px).
 - Nothing has run on an iPad. The touch metrics are arithmetic and the UIKit paths are
   compiler-checked; the first real session will decide whether 22 pt is generous or mean, and
   whether one finger for both scrolling and handle dragging is the right split.

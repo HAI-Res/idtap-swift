@@ -78,7 +78,10 @@ final class MarkerRenderingTests: XCTestCase {
     func testBolAndPhonemesSitAboveTheNote() throws {
         for (kind, text) in [(DisplayMarker.Kind.bol, "dha"), (.vowel, "a"), (.consonant, "k")] {
             let marker = DisplayMarker(kind: kind, time: noteTime, logFreq: noteLogFreq, text: text)
-            let ink = try XCTUnwrap(inkBounds([marker]), "\(kind) drew nothing")
+            // A consonant also draws its diamond on the note; measure the label alone.
+            var opts = DisplayOptions()
+            opts.glyphMarkers = false
+            let ink = try XCTUnwrap(inkBounds([marker], options: opts), "\(kind) drew nothing")
             XCTAssertLessThan(ink.midY, notePoint.y, "\(kind) should sit above the curve")
             XCTAssertEqual(abs(ink.midY - notePoint.y), 14.5, accuracy: 6, "\(kind)")
         }
@@ -146,7 +149,46 @@ final class MarkerRenderingTests: XCTestCase {
         XCTAssertEqual(ink.width, ink.height, accuracy: 2)
         XCTAssertEqual(ink.midX, notePoint.x, accuracy: 1)
         XCTAssertEqual(ink.midY, notePoint.y, accuracy: 1)
-        XCTAssertEqual(ink.width, sqrt(80) + 3, accuracy: 3)
+        XCTAssertEqual(ink.width, 2 * sqrt(80 - 1.7) * 0.6189 + 3, accuracy: 2, "d3 v7 symbolX extent plus the stroke")
+    }
+
+    func testSlideArrowPointsTheWayThePitchGoes() throws {
+        let up = try XCTUnwrap(inkBounds([DisplayMarker(kind: .slide, time: noteTime, logFreq: noteLogFreq, text: "up")]))
+        let down = try XCTUnwrap(inkBounds([DisplayMarker(kind: .slide, time: noteTime, logFreq: noteLogFreq, text: "down")]))
+        // Both are the same 20 pt vertical line through the note; the arrowhead is what differs.
+        XCTAssertEqual(up.height, 21, accuracy: 3)
+        XCTAssertEqual(up.midX, notePoint.x, accuracy: 1)
+        XCTAssertEqual(up.midY, notePoint.y, accuracy: 2)
+        XCTAssertEqual(down.midY, notePoint.y, accuracy: 2)
+        XCTAssertLessThan(up.width, 9)
+        // The head is 6 pt wide: find which end is wide.
+        func headIsAtTop(_ text: String) -> Bool {
+            let ctx = makeBitmapContext(width: size, height: size)
+            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)); ctx.fill(rect)
+            var r = TimelineRenderer(style: CanvasStyle(), options: DisplayOptions(), flipped: false)
+            r.options.spectrogram = false
+            let piece = DisplayPiece(duration: 10, trajectories: [], sargamLines: [], markers: [DisplayMarker(kind: .slide, time: noteTime, logFreq: noteLogFreq, text: text)])
+            r.drawMarkers(in: ctx, rect: rect, viewport: viewport, cache: DisplayCache(piece: piece))
+            let bytes = ctx.data!.bindMemory(to: UInt8.self, capacity: size * size * 4)
+            func dark(_ x: Int, _ y: Int) -> Bool { let i = ((size - 1 - y) * size + x) * 4; return bytes[i] < 240 }
+            let x = Int(notePoint.x.rounded()), y = Int(notePoint.y.rounded())
+            return dark(x - 2, y - 8) || dark(x + 2, y - 8)
+        }
+        XCTAssertTrue(headIsAtTop("up"))
+        XCTAssertFalse(headIsAtTop("down"))
+    }
+
+    func testConsonantDiamondSitsOnTheNoteWithOptionalLabel() throws {
+        let bare = try XCTUnwrap(inkBounds([DisplayMarker(kind: .consonant, time: noteTime, logFreq: noteLogFreq)]))
+        // d3.symbolDiamond(40): about 6.8 wide and 11.8 tall, centred on the note.
+        XCTAssertEqual(bare.width, 7, accuracy: 2)
+        XCTAssertEqual(bare.height, 12, accuracy: 2)
+        XCTAssertEqual(bare.midX, notePoint.x, accuracy: 1)
+        XCTAssertEqual(bare.midY, notePoint.y, accuracy: 1)
+        // With text the label sits above the diamond, so the ink reaches higher.
+        let labelled = try XCTUnwrap(inkBounds([DisplayMarker(kind: .consonant, time: noteTime, logFreq: noteLogFreq, text: "t")]))
+        XCTAssertLessThan(labelled.minY, bare.minY - 6)
+        XCTAssertEqual(labelled.maxY, bare.maxY, accuracy: 1)
     }
 
     func testMarkersWithoutAPitchDrawNothingAsGlyphs() {
