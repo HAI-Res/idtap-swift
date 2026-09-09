@@ -1,0 +1,103 @@
+import SwiftUI
+import IDTAPCanvas
+
+/// The web app's look, taken from its stylesheets: black chrome, the #202621 panels with white
+/// text, lightgrey-bordered tiles, an aliceblue plot with tan axes, Avenir/Helvetica.
+enum WebTheme {
+    static let black = Color.black
+    static let panel = Color(red: 0x20 / 255, green: 0x26 / 255, blue: 0x21 / 255)        // #202621
+    static let tileSelected = Color(red: 0x40 / 255, green: 0x4d / 255, blue: 0x43 / 255)  // #404d43
+    static let progressTrack = Color(red: 0x24 / 255, green: 0x24 / 255, blue: 0x24 / 255) // #242424
+    static let button = Color(red: 0x9c / 255, green: 0x9c / 255, blue: 0x9c / 255)        // scrollDragColor
+    static let buttonHover = Color(red: 0xaa / 255, green: 0xaa / 255, blue: 0xaa / 255)
+    static let axisBackground = Color(red: 0xf0 / 255, green: 0xf0 / 255, blue: 0xf0 / 255) // #f0f0f0
+    static let cornerBox = Color(red: 0.83, green: 0.83, blue: 0.83)                        // lightgray
+    static let text = Color.white
+    static let secondaryText = Color(white: 0.75)
+
+    static let navHeight: CGFloat = 40
+    static let modeTileSize: CGFloat = 30
+    static let controlBoxWidth: CGFloat = 240
+    static let playerHeight: CGFloat = 100
+    static let controlsHeight: CGFloat = 200
+    static let axisThickness: CGFloat = 20
+    static let scrollBar: CGFloat = 20
+
+    static func font(_ size: CGFloat = 13, weight: Font.Weight = .regular) -> Font {
+        .custom("Avenir", size: size).weight(weight)
+    }
+
+    /// Canvas colours as the web editor's defaults (EditorComponent data()).
+    static func canvasStyle() -> CanvasStyle {
+        var s = CanvasStyle()
+        s.background = CGColor(red: 0xf0 / 255, green: 0xf8 / 255, blue: 0xff / 255, alpha: 1)      // aliceblue
+        s.sargamLineColor = CGColor(gray: 0x80 / 255, alpha: 1)                                     // grey
+        s.melographColor = CGColor(red: 0, green: 0x64 / 255, blue: 0, alpha: 1)                    // darkgreen
+        s.playheadColor = CGColor(gray: 0, alpha: 1)                                                 // black
+        s.meterPulseColor = CGColor(red: 0x0d / 255, green: 0x3d / 255, blue: 0x0e / 255, alpha: 1)  // #0D3D0E
+        s.labelColor = CGColor(gray: 0, alpha: 1)
+        s.axisColor = CGColor(gray: 0, alpha: 1)
+        s.phraseDivisionColor = CGColor(gray: 0.2, alpha: 1)
+        s.sectionStartColor = CGColor(gray: 0, alpha: 1)
+        return s
+    }
+}
+
+/// One of the web's SVG icons from `Resources/icons`, drawn white on black like the web's
+/// brightness filter.
+struct WebIcon: View {
+    let name: String
+    var size: CGFloat = 40
+    var body: some View {
+        Group {
+            if let url = Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "Resources/icons")
+                ?? Bundle.main.url(forResource: name, withExtension: "svg")
+                ?? Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Resources/icons")
+                ?? Bundle.main.url(forResource: name, withExtension: "png"),
+               let image = NSImage(contentsOf: url) {
+                Image(nsImage: image)
+                    .renderingMode(.template)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .foregroundStyle(.white)
+            } else {
+                Image(systemName: "questionmark.square").resizable().aspectRatio(contentMode: .fit).foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// A plain square checkbox, drawn rather than borrowed, so it reads the same on the dark
+/// panels as the web app's own checkboxes do.
+struct WebCheckbox: View {
+    @Binding var isOn: Bool
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2)
+            .stroke(Color(white: 0.83), lineWidth: 1)
+            .background(RoundedRectangle(cornerRadius: 2).fill(isOn ? Color(white: 0.85) : Color.clear))
+            .frame(width: 14, height: 14)
+            .overlay {
+                if isOn {
+                    Image(systemName: "checkmark")
+                        .resizable().aspectRatio(contentMode: .fit)
+                        .foregroundStyle(.black).frame(width: 9, height: 9)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { isOn.toggle() }
+    }
+}
+
+/// The web's grey rounded button.
+struct WebButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(WebTheme.font(12))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(configuration.isPressed ? WebTheme.buttonHover : WebTheme.button)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+    }
+}

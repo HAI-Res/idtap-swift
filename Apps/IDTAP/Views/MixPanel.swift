@@ -1,71 +1,116 @@
 import SwiftUI
 import IDTAPCanvas
 
+/// SynthesisControls.vue: one 200-pt box per instrument (name, Sonify, short horizontal
+/// sliders), then the right-hand column group of VERTICAL sliders — mixed synth gain,
+/// recording gain, pitch shift, region speed, metronome.
 struct MixPanel: View {
     @Bindable var document: DocumentSession
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Mix").font(.headline)
-            gainRow("Recording", value: Binding(get: { document.recordingGain }, set: { document.recordingGain = $0 }))
-            gainRow("Master", value: Binding(get: { document.masterGain }, set: { document.masterGain = $0 }))
-            Divider()
+        HStack(alignment: .top, spacing: 0) {
             ForEach(document.piece?.tracks ?? []) { track in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("\(track.id + 1). \(track.name)").font(.subheadline.weight(.medium))
-                        Spacer()
-                        Toggle("Show", isOn: Binding(get: { !document.hiddenTracks.contains(track.id) },
-                                                     set: { if $0 { document.hiddenTracks.remove(track.id) } else { document.hiddenTracks.insert(track.id) } }))
-                        Toggle("Sound", isOn: Binding(get: { !document.mutedTracks.contains(track.id) },
-                                                      set: { if $0 { document.mutedTracks.remove(track.id) } else { document.mutedTracks.insert(track.id) } }))
-                    }
-                    .toggleStyle(.checkbox)
-                    gainRow("Main", value: Binding(get: { document.trackGains[track.id] ?? 1 }, set: { document.setTrackGain(track.id, $0) }))
-                    if track.hasSecondString {
-                        gainRow("Second string", value: Binding(get: { document.secondStringGains[track.id] ?? 1 }, set: { document.setSecondStringGain(track.id, $0) }))
-                    }
-                    if track.hasChikari {
-                        gainRow("Chikari", value: Binding(get: { document.chikariGains[track.id] ?? 1 }, set: { document.setChikariGain(track.id, $0) }))
-                    }
+                instrumentBox(track)
+            }
+            otherControls
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func instrumentBox(_ track: LoadedTrack) -> some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 2) {
+                Text(track.name).font(WebTheme.font(15))
+                HStack(spacing: 6) {
+                    Toggle("Show", isOn: Binding(get: { !document.hiddenTracks.contains(track.id) },
+                                                 set: { if $0 { document.hiddenTracks.remove(track.id) } else { document.hiddenTracks.insert(track.id) } }))
+                    Toggle("Sonify", isOn: Binding(get: { !document.mutedTracks.contains(track.id) },
+                                                   set: { if $0 { document.mutedTracks.remove(track.id) } else { document.mutedTracks.insert(track.id) } }))
+                }
+                .toggleStyle(.checkbox).font(WebTheme.font(11))
+            }
+            .frame(height: 54)
+            Divider().background(Color.white.opacity(0.5))
+            VStack(spacing: 6) {
+                sliderRow("Volume", value: Binding(get: { document.trackGains[track.id] ?? 1 }, set: { document.setTrackGain(track.id, $0) }))
+                if track.hasSecondString {
+                    sliderRow("Second", value: Binding(get: { document.secondStringGains[track.id] ?? 1 }, set: { document.setSecondStringGain(track.id, $0) }))
+                }
+                if track.hasChikari {
+                    sliderRow("Chikari", value: Binding(get: { document.chikariGains[track.id] ?? 1 }, set: { document.setChikariGain(track.id, $0) }))
                 }
             }
-            Divider()
-            HStack {
-                Text("Tuning").font(.subheadline.weight(.medium))
-                Spacer()
-                if document.isEditable {
-                    Text("Sa").foregroundStyle(.secondary)
-                    TextField("Hz", value: Binding(get: { document.piece?.fundamental ?? 0 }, set: { document.setSaFrequency($0) }), format: .number.precision(.fractionLength(2)))
-                        .frame(width: 80)
-                    Button("Reset") { document.resetTunings() }
-                }
-            }
-            if let tones = document.piece?.score.tuningTones, !tones.isEmpty {
-                Text("Sliders: drone level · steppers: cents from equal temperament").font(.caption).foregroundStyle(.secondary)
-                ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
-                    HStack {
-                        Text(tone.label).frame(width: 28, alignment: .leading)
-                        Text(String(format: "%.1f Hz", tone.frequency)).font(.caption.monospaced()).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
-                        Slider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) }, set: { document.setTuningGain(i, Float($0)) }), in: 0...1)
-                        if document.isEditable {
-                            Stepper(value: Binding(get: { document.centsDeviation(at: i) }, set: { document.setCentsDeviation(at: i, $0) }), in: -100...100, step: 1) {
-                                Text(String(format: "%+.0f¢", document.centsDeviation(at: i))).font(.caption.monospaced()).frame(width: 44)
-                            }
-                        }
-                    }
-                }
-            } else {
-                Text("No tuning tones").foregroundStyle(.secondary)
-            }
+            .padding(.top, 6)
+            Spacer(minLength: 0)
+        }
+        .frame(width: 210)
+        .overlay(Rectangle().frame(width: 1).foregroundStyle(Color.white.opacity(0.5)), alignment: .leading)
+    }
+
+    /// The web's controlRow: a 90-pt right-aligned label and a 110-pt slider.
+    private func sliderRow(_ label: String, value: Binding<Float>) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(WebTheme.font(12)).frame(width: 70, alignment: .trailing)
+            Slider(value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Float($0) }), in: 0...1)
+                .frame(width: 110)
         }
     }
 
-    private func gainRow(_ label: String, value: Binding<Float>) -> some View {
-        HStack {
-            Text(label).frame(width: 100, alignment: .leading)
-            Slider(value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Float($0) }), in: 0...1.5)
-            Text(String(format: "%.2f", value.wrappedValue)).font(.caption.monospaced()).frame(width: 36)
+    private var otherControls: some View {
+        HStack(alignment: .top, spacing: 18) {
+            if (document.piece?.tracks.count ?? 0) > 1 {
+                VerticalSliderColumn(label: "Mixed Synth Gain",
+                                     value: Binding(get: { Double(document.masterGain) }, set: { document.masterGain = Float($0) }),
+                                     range: 0...1, readout: String(format: "%.2f", document.masterGain))
+            }
+            VerticalSliderColumn(label: "Recording Gain",
+                                 value: Binding(get: { Double(document.recordingGain) }, set: { document.recordingGain = Float($0) }),
+                                 range: 0...1, readout: String(format: "%.2f", document.recordingGain))
+            VerticalSliderColumn(label: "Pitch Shift",
+                                 value: Binding(get: { document.transpositionCents }, set: { document.transpositionCents = $0 }),
+                                 range: -200...200,
+                                 readout: String(format: "%+.0f¢", document.transpositionCents),
+                                 toggle: Binding(get: { document.transpositionCents != 0 },
+                                                 set: { if !$0 { document.transpositionCents = 0 } }),
+                                 disabled: document.isPlaying)
+            VerticalSliderColumn(label: "Region Speed",
+                                 value: Binding(get: { log2(document.speed) }, set: { document.speed = pow(2, $0) }),
+                                 range: -1...1,
+                                 readout: String(format: "%.2f×", document.speed),
+                                 toggle: Binding(get: { document.speed != 1 }, set: { if !$0 { document.speed = 1 } }),
+                                 disabled: document.isPlaying)
+            VerticalSliderColumn(label: "Metronome",
+                                 value: Binding(get: { Double(document.metronomeGain) }, set: { document.metronomeGain = Float($0) }),
+                                 range: 0...1,
+                                 readout: String(format: "%.2f", document.metronomeGain),
+                                 toggle: $document.metronomeEnabled)
+        }
+        .padding(.leading, 18)
+        .overlay(Rectangle().frame(width: 1).foregroundStyle(Color.white.opacity(0.5)), alignment: .leading)
+    }
+}
+
+/// One `sliderCol` from the web: label on top, an optional checkbox, then a VERTICAL slider.
+struct VerticalSliderColumn: View {
+    let label: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var readout: String
+    var toggle: Binding<Bool>? = nil
+    var disabled = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(label).font(WebTheme.font(12)).frame(width: 92).multilineTextAlignment(.center)
+            if let toggle {
+                Toggle("", isOn: toggle).toggleStyle(.checkbox).labelsHidden().disabled(disabled)
+            }
+            Slider(value: $value, in: range)
+                .frame(width: 104)
+                .rotationEffect(.degrees(-90))          // static rotation, no animation
+                .frame(width: 24, height: 104)
+                .disabled(disabled || (toggle.map { !$0.wrappedValue } ?? false))
+            Text(readout).font(.system(size: 11, design: .monospaced)).foregroundStyle(WebTheme.secondaryText)
         }
     }
 }
@@ -95,6 +140,8 @@ struct DisplayPanel: View {
             Divider()
             Toggle("Spectrogram", isOn: $document.showSpectrogram)
             Toggle("Melograph", isOn: $document.showMelograph)
+            Toggle("Wheel scrolling", isOn: $document.wheelScrolling)
+                .help("Off by default: the view moves only in steps (arrow keys, axis buttons, overview strip)")
             Toggle("Sargam lines", isOn: $document.showSargamLines)
             Toggle("Labels", isOn: $document.showLabels)
             Toggle("Phonemes and bols", isOn: $document.showPhonemes)

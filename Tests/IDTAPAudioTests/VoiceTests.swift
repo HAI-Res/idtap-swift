@@ -17,6 +17,31 @@ final class VoiceTests: XCTestCase {
         XCTAssertLessThan(peakLevel(out), 1.0)
     }
 
+    /// Synths.vue fades only the bow into silence; freq and gain hold, so the 0.98-feedback loop
+    /// rings out. A zeroed gain cut the tail with a step at every note end.
+    func testSarangiRingsOutIntoSilence() throws {
+        let note = ScoreSegment(start: 0, duration: 0.5, logFreq: [Float](repeating: lg(220), count: 101),
+                                articulations: [], vowel: nil, fromSilence: true, toSilence: true)
+        let rest = ScoreSegment(start: 0.5, duration: 0.5, silent: true)
+        let score = Score(duration: 1.0,
+                          tracks: [ScoreTrack(instrument: .sarangi, instrumentationName: "Sarangi",
+                                              strings: [ScoreString(segments: [note, rest])])])
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.load(score: score)
+        let out = e.renderOffline(duration: 1.0)
+        XCTAssertTrue(allFinite(out))
+        let end = 24_000
+        let sustain = rms(out[(end - 4_800)..<(end - 480)])          // last 90 ms of bowing
+        let tail = rms(out[(end + 960)..<(end + 2_400)])             // 20-50 ms after the bow stops
+        XCTAssertGreaterThan(tail, sustain * 0.2, "the string is cut off instead of ringing out (sustain \(sustain), tail \(tail))")
+        // No step at the boundary: the largest sample-to-sample jump right after the end is no
+        // bigger than what the bowed sustain itself contains.
+        func maxJump(_ r: Range<Int>) -> Float { zip(out[r], out[(r.lowerBound + 1)...]).map { abs($0 - $1) }.max() ?? 0 }
+        XCTAssertLessThanOrEqual(maxJump(end..<(end + 480)), maxJump((end - 4_800)..<(end - 480)) * 1.5)
+        // And it is a decay, not a stuck note.
+        XCTAssertLessThan(rms(out[(end + 19_200)..<(end + 24_000)]), tail)
+    }
+
     func testVocalRendersCleanly() throws {
         for vowel in Int32(0)..<11 {
             let e = try AudioEngine(sampleRate: 48_000)

@@ -9,7 +9,7 @@ import AppKit
 struct TimelineHost: View {
     @Bindable var document: DocumentSession
 
-    private var style: CanvasStyle { CanvasStyle() }
+    private var style: CanvasStyle { WebTheme.canvasStyle() }
 
     private var options: DisplayOptions {
         var o = DisplayOptions()
@@ -48,13 +48,41 @@ struct TimelineHost: View {
             regionMode: document.editMode == .region,
             tooltipText: document.tooltipText,
             legendText: document.legendText,
-            pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) })
+            pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },
+            wheelScrollingEnabled: document.wheelScrolling)
     }
 
     var body: some View {
         let axisWidth: CGFloat = 44
-        let axisHeight: CGFloat = 22
+        let axisHeight: CGFloat = WebTheme.axisThickness
         VStack(spacing: 0) {
+            // Renderer.vue: the x axis is sticky at the TOP of the plot, the y axis on the left,
+            // with the zoom boxes in the corner.
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    Text("+").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                        .onTapGesture { document.zoomVertical(by: 1.25) }
+                    Text("−").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                        .onTapGesture { document.zoomVertical(by: 1 / 1.25) }
+                }
+                .font(WebTheme.font(12)).foregroundStyle(.black)
+                .frame(width: axisWidth, height: axisHeight).background(WebTheme.cornerBox)
+                TimeAxisRepresentable(viewport: document.viewport, style: style,
+                                      labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
+                                      timeOffset: document.showRealTime ? (document.piece?.excerpt?.start ?? 0) : 0,
+                                      region: document.loopRegion,
+                                      onScrub: { t in document.seek(to: t) },
+                                      onRegionChange: { r in document.regionChanged(r) })
+                    .frame(height: axisHeight)
+                HStack(spacing: 0) {
+                    Text("−").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                        .onTapGesture { document.zoom(by: 1 / 1.5) }
+                    Text("+").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                        .onTapGesture { document.zoom(by: 1.5) }
+                }
+                .font(WebTheme.font(12)).foregroundStyle(.black)
+                .frame(width: WebTheme.scrollBar, height: axisHeight).background(WebTheme.cornerBox)
+            }
             HStack(spacing: 0) {
                 PitchAxisRepresentable(viewport: document.viewport, style: style,
                                        sargamLines: document.piece?.display.sargamLines ?? [])
@@ -80,17 +108,32 @@ struct TimelineHost: View {
                         if extend { document.selection.formUnion(ids) } else { document.selection = Set(ids) }
                     },
                     onRegionChange: { r in document.regionChanged(r) })
+                // The web's vertical scrollbar column: two step buttons.
+                VStack(spacing: 0) {
+                    Text("▲").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
+                        .onTapGesture { document.stepScrollVertical(0.5) }
+                    Spacer()
+                    Text("▼").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
+                        .onTapGesture { document.stepScrollVertical(-0.5) }
+                }
+                .font(WebTheme.font(9)).foregroundStyle(.black)
+                .frame(width: WebTheme.scrollBar).background(Color(white: 0.83))
             }
+            // The horizontal scrollbar row: the overview strip, which jumps rather than slides.
             HStack(spacing: 0) {
-                Color.clear.frame(width: axisWidth, height: axisHeight)
-                TimeAxisRepresentable(viewport: document.viewport, style: style,
-                                      labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
-                                      timeOffset: document.showRealTime ? (document.piece?.excerpt?.start ?? 0) : 0,
-                                      region: document.loopRegion,
-                                      onScrub: { t in document.seek(to: t) },
-                                      onRegionChange: { r in document.regionChanged(r) })
-                    .frame(height: axisHeight)
+                Color(white: 0.5).frame(width: axisWidth)
+                OverviewStripRepresentable(
+                    viewport: document.viewport,
+                    displayPiece: document.piece?.display,
+                    spectrogram: document.spectrogram,
+                    showsSpectrogram: document.showSpectrogram,
+                    colormap: Colormap(rawValue: document.colormap) ?? .viridis,
+                    intensityPower: document.intensity,
+                    style: style,
+                    onCenterRequest: { t in document.centerViewport(on: t) })
+                Color(white: 0.5).frame(width: WebTheme.scrollBar)
             }
+            .frame(height: 44)
         }
     }
 }

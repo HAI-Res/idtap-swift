@@ -117,26 +117,42 @@ public struct DisplayDescription: Equatable, Sendable {
     }
 
     /// Rebuilds only what an edit could have touched: the named phrases of `track`, every phrase
-    /// of that track whose start time moved since `previous` was built, the track's label pass
-    /// (sargam labels, bols, chikaris — cheap, no sampling) and the meter pulses. Falls back to
-    /// rebuilding the whole track when its phrase count changed (indices would have shifted).
+    /// of that track whose start time moved since `previous` was built or whose trajectories or
+    /// section flag differ from what was drawn for it (a nudged division moves a trajectory into
+    /// a neighbour whose start does not move), the track's label pass (sargam labels, bols,
+    /// chikaris — cheap, no sampling) and the meter pulses. Falls back to rebuilding the whole
+    /// track when its phrase count changed (indices would have shifted). Items drawn for phrases
+    /// that no longer exist are dropped. `changedPhrases` is still needed for edits that change a
+    /// trajectory in place (drag dot, retype, vowel…); structure is detected here.
     public static func update(_ previous: DisplayDescription, for piece: Piece, track t: Int,
                               changedPhrases: Set<Int>, minDrawDur: Double = defaultMinDrawDur) -> DisplayDescription {
         guard piece.phraseGrid.indices.contains(t) else { return build(piece, minDrawDur: minDrawDur) }
-        let starts = piece.phraseGrid[t].map { $0.startTime ?? 0 }
+        let phrases = piece.phraseGrid[t]
+        let starts = phrases.map { $0.startTime ?? 0 }
         let old = previous.phraseStarts.indices.contains(t) ? previous.phraseStarts[t] : []
-        var affected = changedPhrases.filter { piece.phraseGrid[t].indices.contains($0) }
+        var affected = changedPhrases.filter { phrases.indices.contains($0) }
         if old.count != starts.count || previous.phraseStarts.count != piece.phraseGrid.count {
-            affected = Set(piece.phraseGrid[t].indices)
+            affected = Set(phrases.indices)
         } else {
             for (p, st) in starts.enumerated() where abs(st - old[p]) > 1e-9 { affected.insert(p) }
+            var drawnIds: [Int: Set<String>] = [:]
+            for pl in previous.trajectories where pl.track == t { drawnIds[pl.phraseIdx, default: []].insert(pl.id) }
+            let drawnSections = Set(previous.markers.filter { $0.layer == t && $0.kind == .sectionStart }.compactMap(\.phraseIdx))
+            let strings = stringCount(piece, track: t)
+            for (p, phrase) in phrases.enumerated() where !affected.contains(p) {
+                let ids = Set(phrase.trajectoryGrid.prefix(strings).flatMap { $0.map(\.uniqueId) })
+                if ids != drawnIds[p] ?? [] || (phrase.isSectionStart == true) != drawnSections.contains(p) {
+                    affected.insert(p)
+                }
+            }
         }
         var d = previous
         d.duration = piece.durTot ?? 0
         d.sargamLines = sargamLines(piece.raga)
-        d.trajectories.removeAll { $0.track == t && ($0.phraseIdx < 0 || affected.contains($0.phraseIdx)) }
+        func stale(_ phraseIdx: Int) -> Bool { !phrases.indices.contains(phraseIdx) || affected.contains(phraseIdx) }
+        d.trajectories.removeAll { $0.track == t && stale($0.phraseIdx) }
         d.markers.removeAll { m in
-            m.kind == .meterPulse || (m.layer == t && (m.phraseIdx == nil || affected.contains(m.phraseIdx!)))
+            m.kind == .meterPulse || (m.layer == t && (m.phraseIdx == nil || stale(m.phraseIdx!)))
         }
         let items = phraseItems(piece, track: t, phrases: affected, minDrawDur: minDrawDur)
         d.trajectories.append(contentsOf: items.polylines)
@@ -159,13 +175,19 @@ public struct DisplayDescription: Equatable, Sendable {
         return d
     }
 
+    /// How many strings of a track are drawn (both for a polyphonic instrument).
+    static func stringCount(_ piece: Piece, track t: Int) -> Int {
+        let instrument = piece.instrumentation.indices.contains(t) ? piece.instrumentation[t] : .sitar
+        return instrument.isPolyphonic ? 2 : 1
+    }
+
     /// Polylines and per-phrase markers for the given phrases of a track.
     static func phraseItems(_ piece: Piece, track t: Int, phrases: Set<Int>,
                             minDrawDur: Double) -> (polylines: [Polyline], markers: [Marker]) {
         var polylines: [Polyline] = []
         var markers: [Marker] = []
         let instrument = piece.instrumentation.indices.contains(t) ? piece.instrumentation[t] : .sitar
-        let stringCount = instrument.isPolyphonic ? 2 : 1
+        let stringCount = stringCount(piece, track: t)
         for p in phrases.sorted() {
             let phrase = piece.phraseGrid[t][p]
             let phraseStart = phrase.startTime ?? 0

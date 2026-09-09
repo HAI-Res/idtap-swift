@@ -56,10 +56,15 @@ struct IDTAPApp: App {
                 Button("Insert Fixed Left") { model.document?.insertFixed(left: true) }
                 Button("Insert Fixed Right") { model.document?.insertFixed(left: false) }
                 Divider()
-                Button("Slope Up") { model.document?.nudgeSelectedSlope(up: true) }
-                    .keyboardShortcut("]", modifiers: [])
-                Button("Slope Down") { model.document?.nudgeSelectedSlope(up: false) }
-                    .keyboardShortcut("[", modifiers: [])
+                Button("Slope Up (⌥→ / ⌥↑ with a trajectory)") { model.document?.nudgeSelectedSlope(up: true) }
+                Button("Slope Down (⌥← / ⌥↓ with a trajectory)") { model.document?.nudgeSelectedSlope(up: false) }
+                Divider()
+                Button("Next Trajectory / Phrase") { model.document?.tabKey(backwards: false) }
+                    .keyboardShortcut(.tab, modifiers: [])
+                    .disabled(model.document == nil)
+                Button("Previous Trajectory / Phrase") { model.document?.tabKey(backwards: true) }
+                    .keyboardShortcut(.tab, modifiers: [.shift])
+                    .disabled(model.document == nil)
                 Divider()
                 Button("Clear Selection / Points") { model.document?.selection = []; model.document?.clearPendingPoints() }
                     .keyboardShortcut(.escape, modifiers: [])
@@ -81,26 +86,40 @@ struct IDTAPApp: App {
                     .keyboardShortcut(.downArrow, modifiers: [.command])
                     .disabled(model.document == nil)
                 Divider()
-                Button("Left (scroll, or nudge selected point)") { model.document?.arrowKey(.left) }
+                Button("Left (scroll · nudge dot · ⌥ slope)") { model.document?.arrowKey(.left) }
                     .keyboardShortcut(.leftArrow, modifiers: [])
                     .disabled(model.document == nil)
-                Button("Right (scroll, or nudge selected point)") { model.document?.arrowKey(.right) }
+                Button("Right (scroll · nudge dot · ⌥ slope)") { model.document?.arrowKey(.right) }
                     .keyboardShortcut(.rightArrow, modifiers: [])
                     .disabled(model.document == nil)
-                Button("Nudge Point Up") { model.document?.arrowKey(.up) }
+                Button("Up (scroll · nudge dot · ⌥ slope)") { model.document?.arrowKey(.up) }
                     .keyboardShortcut(.upArrow, modifiers: [])
-                    .disabled(model.document?.selectedDot == nil)
-                Button("Nudge Point Down") { model.document?.arrowKey(.down) }
+                    .disabled(model.document == nil)
+                Button("Down (scroll · nudge dot · ⌥ slope)") { model.document?.arrowKey(.down) }
                     .keyboardShortcut(.downArrow, modifiers: [])
-                    .disabled(model.document?.selectedDot == nil)
-                Button("Nudge Left ×5") { model.document?.arrowKey(.left, alted: true) }
+                    .disabled(model.document == nil)
+                Button("⌥ Left: nudge ×5 / slope down") { model.document?.arrowKey(.left, alted: true) }
                     .keyboardShortcut(.leftArrow, modifiers: [.option])
-                Button("Nudge Right ×5") { model.document?.arrowKey(.right, alted: true) }
+                Button("⌥ Right: nudge ×5 / slope up") { model.document?.arrowKey(.right, alted: true) }
                     .keyboardShortcut(.rightArrow, modifiers: [.option])
+                Button("⌥ Up: nudge ×5 / slope up") { model.document?.arrowKey(.up, alted: true) }
+                    .keyboardShortcut(.upArrow, modifiers: [.option])
+                Button("⌥ Down: nudge ×5 / slope down") { model.document?.arrowKey(.down, alted: true) }
+                    .keyboardShortcut(.downArrow, modifiers: [.option])
+                Button("Select Previous Dot") { model.document?.arrowKey(.left, shifted: true) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.shift])
+                Button("Select Next Dot") { model.document?.arrowKey(.right, shifted: true) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.shift])
                 Button("Snap Up to Raga Degree") { model.document?.arrowKey(.up, sargam: true) }
                     .keyboardShortcut(.upArrow, modifiers: [.shift])
                 Button("Snap Down to Raga Degree") { model.document?.arrowKey(.down, sargam: true) }
                     .keyboardShortcut(.downArrow, modifiers: [.shift])
+                Button("Scroll Left Half a View") { model.document?.scrollView(byFraction: -0.5) }
+                    .keyboardShortcut("[", modifiers: [])
+                    .disabled(model.document == nil)
+                Button("Scroll Right Half a View") { model.document?.scrollView(byFraction: 0.5) }
+                    .keyboardShortcut("]", modifiers: [])
+                    .disabled(model.document == nil)
                 Button("Zoom In") { model.document?.zoom(by: 1.5) }
                     .keyboardShortcut("=", modifiers: [.command])
                     .disabled(model.document == nil)
@@ -119,7 +138,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if let doc = model.document {
-                PlayerView(document: doc)
+                EditorScreen(document: doc)
             } else {
                 LibraryView()
             }
@@ -322,6 +341,25 @@ struct RootView: View {
             }
             if let sp = env["IDTAP_SPEED"].flatMap(Double.init) { doc.speed = sp }
             if env["IDTAP_PLAY"] != nil { doc.togglePlay() }
+            // IDTAP_SNAPSHOT=path writes a PNG of the window after `IDTAP_SNAPSHOT_DELAY`
+            // seconds (default 3), through the real view hierarchy, and exits.
+            if let out = env["IDTAP_SNAPSHOT"] {
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
+                await MainActor.run {
+                    guard let window = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
+                          let view = window.contentView,
+                          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                        log("snapshot: no window"); exit(2)
+                    }
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    guard let data = rep.representation(using: .png, properties: [:]) else { log("snapshot: no png"); exit(2) }
+                    try? data.write(to: URL(fileURLWithPath: out))
+                    log("snapshot: wrote \(out) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+                }
+                exit(0)
+                #endif
+            }
             if let secs = env["IDTAP_EXIT_AFTER"].flatMap(Double.init) {
                 try? await Task.sleep(for: .seconds(secs))
                 log("demo: t=\(doc.engineTime) playhead=\(doc.playheadTime) playing=\(doc.isPlaying) viewport=\(doc.viewport.timeStart)-\(doc.viewport.timeEnd)")
