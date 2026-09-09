@@ -339,21 +339,55 @@ final class DocumentSession {
         }
     }
 
-    /// Arrow keys: nudge the selected dot when there is one, otherwise step the view.
-    /// `alted` multiplies the step ×5; `sargam` (⌘) snaps up/down to raga degrees.
-    func arrowKey(_ dir: NudgeDirection, alted: Bool = false, sargam: Bool = false) {
-        guard let dot = selectedDot, let id = selection.first, selection.count == 1,
-              let model = piece?.model, let loc = model.location(ofTrajectory: id) else {
-            switch dir {
-            case .left: stepScroll(-1)
-            case .right: stepScroll(1)
-            case .up, .down: break
+    /// Arrow keys, in the web's order (TranscriptionLayer.vue handleKeydown): a selected dot is
+    /// nudged (⌥ ×5; `sargam` snaps up/down to raga degrees); with one trajectory selected but
+    /// no dot, ⌥ nudges its slope and ⇧←/→ selects an end dot; otherwise the view steps by a
+    /// tenth of its width or height.
+    func arrowKey(_ dir: NudgeDirection, alted: Bool = false, shifted: Bool = false, sargam: Bool = false) {
+        let single = selection.count == 1 ? selection.first : nil
+        if let id = single, let model = piece?.model, let loc = model.location(ofTrajectory: id) {
+            if shifted, dir == .left || dir == .right { selectDot(dir); return }
+            if let dot = selectedDot {
+                var applied: (time: Double, logFreq: Double)? = nil
+                applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet) }
+                if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
+                return
             }
+            if alted { nudgeSelectedSlope(up: dir == .right || dir == .up); return }
+        }
+        switch dir {
+        case .left: scrollView(byFraction: -0.1)
+        case .right: scrollView(byFraction: 0.1)
+        case .up: stepScrollVertical(0.2)    // web verticalMoveGraph(0.1) of the (taller) range
+        case .down: stepScrollVertical(-0.2)
+        }
+    }
+
+    /// ⇧← / ⇧→ (web selectDragDot): the first or last dot when none is selected, else the neighbour.
+    func selectDot(_ dir: NudgeDirection) {
+        let count = dragHandles.count
+        guard count > 0 else { return }
+        if let d = selectedDot {
+            selectedDot = dir == .left ? max(0, d - 1) : min(count - 1, d + 1)
+        } else {
+            selectedDot = dir == .left ? 0 : count - 1
+        }
+    }
+
+    /// Tab / ⇧Tab (web selectNextTraj / selectPrevTraj, else moveToNext/PrevPhrase): with one
+    /// trajectory selected, select its sounding neighbour on the same string; otherwise jump a phrase.
+    func tabKey(backwards: Bool) {
+        guard let model = piece?.model, selection.count == 1, let id = selection.first,
+              let loc = model.location(ofTrajectory: id) else {
+            if backwards { goToPreviousPhrase() } else { goToNextPhrase() }
             return
         }
-        var applied: (time: Double, logFreq: Double)? = nil
-        applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet) }
-        if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
+        let all = model.allTrajectories(track: loc.track, stringIdx: loc.stringIdx).filter { $0.id != 12 }
+        guard let i = all.firstIndex(where: { $0.uniqueId == id }) else { return }
+        let j = backwards ? i - 1 : i + 1
+        guard all.indices.contains(j) else { return }
+        selectedDot = nil
+        selection = [all[j].uniqueId]
     }
 
     private func auditionPitch(track: Int, logFreq: Double) {
@@ -1039,10 +1073,11 @@ final class DocumentSession {
 
     // MARK: Viewport (quantised)
 
-    func stepScroll(_ direction: Double) {
+    /// Web horizontalMoveGraph: shift the view by `fraction` of its width (0.1 per arrow, 0.5 per bracket).
+    func scrollView(byFraction fraction: Double) {
         guard let piece else { return }
         let span = viewport.timeSpan
-        var start = viewport.timeStart + direction * span * 0.85
+        var start = viewport.timeStart + fraction * span
         start = min(max(0, start), max(0, piece.duration - span))
         viewport.timeStart = start
         viewport.timeEnd = start + span
@@ -1068,10 +1103,11 @@ final class DocumentSession {
         viewport.logFreqMax = mid + clamped / 2
     }
 
-    func stepScrollVertical(_ direction: Double) {
+    /// Shift the view by `fraction` of its height (the side buttons use half a view).
+    func stepScrollVertical(_ fraction: Double) {
         let span = viewport.logFreqSpan
-        viewport.logFreqMin += direction * span * 0.5
-        viewport.logFreqMax += direction * span * 0.5
+        viewport.logFreqMin += fraction * span
+        viewport.logFreqMax += fraction * span
     }
 
     /// Overview strip click: put `t` in the middle of the view (one jump).

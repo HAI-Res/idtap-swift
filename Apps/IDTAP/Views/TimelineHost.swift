@@ -111,10 +111,10 @@ struct TimelineHost: View {
                 // The web's vertical scrollbar column: two step buttons.
                 VStack(spacing: 0) {
                     Text("▲").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
-                        .onTapGesture { document.stepScrollVertical(1) }
+                        .onTapGesture { document.stepScrollVertical(0.5) }
                     Spacer()
                     Text("▼").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
-                        .onTapGesture { document.stepScrollVertical(-1) }
+                        .onTapGesture { document.stepScrollVertical(-0.5) }
                 }
                 .font(WebTheme.font(9)).foregroundStyle(.black)
                 .frame(width: WebTheme.scrollBar).background(Color(white: 0.83))
