@@ -8,6 +8,8 @@ const f = raga.fundamental;
 const P = (swara: number, oct = 0, raised = true, logOffset = 0) =>
   new Pitch({ swara, oct, raised, fundamental: f, ratios, logOffset });
 
+// `vibObj` is v2 (idtap-contract PROP-6): {rate, extentStart, extentEnd, vertOffset, phase}. The v1
+// heal is golden-tested separately from idtap-platform/src/ts/tests/fixtures/vibrato-v2-golden.json.
 type Case = { name: string, id: number, pitches: any[], durArray?: number[], slope?: number, vibObj?: any };
 
 const twoPitch = () => [P(0), P(2)];
@@ -43,10 +45,12 @@ const cases: Case[] = [
   { name: 'id11-slide-custom', id: 11, pitches: twoPitch(), durArray: [0.3, 0.7] },
   { name: 'id12-silent', id: 12, pitches: [] },
   { name: 'id13-vibrato-default', id: 13, pitches: [P(2)] },
+  // The healed forms of the former v1 inputs {periods: 3, initUp: false, …} and {periods: 5,
+  // initUp: true, …} over durTot 2: rate = periods / 2, phase = initUp ? pi : 0.
   { name: 'id13-vibrato-custom', id: 13, pitches: [P(2)],
-    vibObj: { periods: 3, vertOffset: 0.01, initUp: false, extent: 0.08 } },
+    vibObj: { rate: 1.5, extentStart: 0.08, extentEnd: 0.08, vertOffset: 0.01, phase: 0 } },
   { name: 'id13-vibrato-clamped-offset', id: 13, pitches: [P(6, -1)],
-    vibObj: { periods: 5, vertOffset: 0.9, initUp: true, extent: 0.04 } },
+    vibObj: { rate: 2.5, extentStart: 0.04, extentEnd: 0.04, vertOffset: 0.9, phase: Math.PI } },
   { name: 'id6-zero-duration-drop', id: 6, pitches: fourPitch(), durArray: [0.5, 0, 0.5] },
 ];
 

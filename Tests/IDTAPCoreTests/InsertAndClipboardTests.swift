@@ -55,10 +55,11 @@ final class InsertTrajectoryFromPointsTests: XCTestCase {
         // A vibrato with its own parameters.
         var q = EditFixtures.sitarPiece()
         var v = NewTrajectoryOptions()
-        v.vibObj = VibratoObject(periods: 3, vertOffset: 0, initUp: false, extent: 0.02)
+        v.vibObj = VibratoObject(rate: 3, extentStart: 0.02, extentEnd: 0.02, vertOffset: 0, phase: 0)
         try q.insertTrajectory(track: 0, points: [.init(time: 1.1, logFreq: sa), .init(time: 1.4, logFreq: sa)], id: 13, options: v)
         t = q.phraseGrid[0][0].trajectories[2]
-        XCTAssertEqual(t.vibObj.periods, 3)
+        XCTAssertEqual(t.vibObj.rate, 3)
+        XCTAssertEqual(t.vibObj.phase, 0)
         XCTAssertEqual(t.durArray!, [1])
         // Three points for a multi-bend: the durArray comes from the points.
         var r = EditFixtures.sitarPiece()

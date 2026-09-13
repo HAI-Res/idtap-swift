@@ -152,6 +152,12 @@ final class ContractConformanceTests: XCTestCase {
             let ja = a.toJSON()
             let b = Trajectory.fromJSON(ja, ratios: fx.contextRatios, fundamental: fx.contextFundamental)
             XCTAssertEqual(ja.serialized(), b.toJSON().serialized(), "\(fx.name) trajectory encode is not stable")
+            // PROP-6b: the wire carries a vibObj only on a vibrato, and then always the v2 shape.
+            XCTAssertEqual(ja["vibObj"] != nil, a.id == 13, "\(fx.name) vibObj presence")
+            if a.id == 13 {
+                XCTAssertEqual(Set(ja["vibObj"]?.objectValue?.keys.map { $0 } ?? []),
+                               ["rate", "extentStart", "extentEnd", "vertOffset", "phase"], "\(fx.name) vibObj keys")
+            }
             checked += 1
         }
         for fx in try Contract.fixtures("raga") {

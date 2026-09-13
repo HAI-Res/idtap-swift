@@ -45,7 +45,7 @@ final class TrajectoryTests: XCTestCase {
                 durArray: c.doubles("inputDurArray"),
                 slope: c.double("slope"),
                 fundID12: id == 12 ? raga.fundamental : nil,
-                vibObj: c["vibObj"].map(VibratoObject.fromJSON),
+                vibObj: c["vibObj"].map { VibratoObject.fromJSON($0, durTot: 2.0) },
                 uniqueId: "u-\(name)"
             )
 

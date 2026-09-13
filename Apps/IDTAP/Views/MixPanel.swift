@@ -157,29 +157,69 @@ extension Array {
 
 import IDTAPCore
 
-/// Vibrato parameters of the selected trajectory (id 13). Each change is one undoable edit.
+/// Vibrato parameters of the selected trajectory (id 13), v2 per idtap-contract PROP-5. Each
+/// change is one undoable edit. The wire is log2 and radians; the panel shows Hz, cents (1 log2 =
+/// 1200 c), the offset as a fraction of the larger extent, and the phase as "starts upward".
 struct VibratoPanel: View {
     @Bindable var document: DocumentSession
+    /// The Ramp toggle is on when the extents differ, or when the user has just turned it on and
+    /// not yet moved the End stepper (both extents still equal). Off writes extentEnd = extentStart.
+    @State private var rampOn = false
 
     var body: some View {
         let v = document.selectedTrajectory?.vibObj ?? VibratoObject()
+        let ramp = rampOn || v.extentEnd != v.extentStart
+        let ref = max(v.extentStart, v.extentEnd)
         VStack(alignment: .leading, spacing: 10) {
             Text("Vibrato").font(.headline)
-            row("Periods", value: v.periods, range: 1...40, step: 1) { document.setVibratoSelected(VibratoObject(periods: $0, vertOffset: v.vertOffset, initUp: v.initUp, extent: v.extent)) }
-            row("Extent (log2)", value: v.extent, range: 0...0.5, step: 0.005) { document.setVibratoSelected(VibratoObject(periods: v.periods, vertOffset: v.vertOffset, initUp: v.initUp, extent: $0)) }
-            row("Offset (log2)", value: v.vertOffset, range: -0.25...0.25, step: 0.005) { document.setVibratoSelected(VibratoObject(periods: v.periods, vertOffset: $0, initUp: v.initUp, extent: v.extent)) }
-            Toggle("Starts upward", isOn: Binding(get: { v.initUp }, set: { document.setVibratoSelected(VibratoObject(periods: v.periods, vertOffset: v.vertOffset, initUp: $0, extent: v.extent)) }))
+            row("Rate (Hz)", value: v.rate, range: 1...12, step: 0.1, format: "%.1f") { x in
+                document.setVibratoSelected(v.changed { $0.rate = x })
+            }
+            row(ramp ? "Extent start (c)" : "Extent (c)", value: v.extentStart * 1200, range: 0...200, step: 1, format: "%.0f") { cents in
+                document.setVibratoSelected(v.changed { $0.extentStart = cents / 1200; if !ramp { $0.extentEnd = $0.extentStart } })
+            }
+            Toggle("Ramp", isOn: Binding(get: { ramp }, set: { on in
+                rampOn = on
+                if !on { document.setVibratoSelected(v.changed { $0.extentEnd = $0.extentStart }) }
+            }))
                 .toggleStyle(.checkbox)
+                .help("Let the extent change linearly over the trajectory")
+            if ramp {
+                row("Extent end (c)", value: v.extentEnd * 1200, range: 0...200, step: 1, format: "%.0f") { cents in
+                    document.setVibratoSelected(v.changed { $0.extentEnd = cents / 1200 })
+                }
+            }
+            row("Offset", value: ref > 0 ? v.vertOffset / ref : 0, range: -1...1, step: 0.01, format: "%.2f") { fraction in
+                document.setVibratoSelected(v.changed { $0.vertOffset = ref * fraction })
+            }
+            Toggle("Starts upward", isOn: Binding(get: { Self.startsUpward(v.phase) }, set: { up in
+                document.setVibratoSelected(v.changed { $0.phase = up ? .pi : 0 })
+            }))
+                .toggleStyle(.checkbox)
+                .help("Phase π (up) or 0 (down); a continuous phase from a machine transcription is kept until this is changed")
         }
     }
 
-    private func row(_ label: String, value: Double, range: ClosedRange<Double>, step: Double, set: @escaping (Double) -> Void) -> some View {
+    /// An arbitrary phase reads as "up" when closer to π than to 0.
+    static func startsUpward(_ phase: Double) -> Bool {
+        let p = (phase.truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+        return p > .pi / 2 && p < 3 * .pi / 2
+    }
+
+    private func row(_ label: String, value: Double, range: ClosedRange<Double>, step: Double, format: String, set: @escaping (Double) -> Void) -> some View {
         HStack {
-            Text(label).frame(width: 100, alignment: .leading)
+            Text(label).frame(width: 110, alignment: .leading)
             Stepper(value: Binding(get: { value }, set: set), in: range, step: step) {
-                Text(String(format: step >= 1 ? "%.0f" : "%.3f", value)).font(.caption.monospaced()).frame(width: 60, alignment: .trailing)
+                Text(String(format: format, value)).font(.caption.monospaced()).frame(width: 60, alignment: .trailing)
             }
         }
+    }
+}
+
+
+private extension VibratoObject {
+    func changed(_ change: (inout VibratoObject) -> Void) -> VibratoObject {
+        var c = self; change(&c); return c
     }
 }
 

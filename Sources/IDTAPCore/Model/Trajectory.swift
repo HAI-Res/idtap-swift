@@ -30,29 +30,74 @@ public enum Instrument: String, Equatable, Sendable, CaseIterable {
     public var isPolyphonic: Bool { self == .sitar || self == .sarangi }
 }
 
+/// Vibrato parameters (idtap-contract PROP-6, v2). Units on the wire are log2, as `logFreqs`;
+/// the UI shows cents (1 log2 = 1200 c, so the default 0.05 is 60 c peak-to-peak).
 public struct VibratoObject: Equatable, Sendable {
-    public var periods: Double
+    /// Oscillation rate in Hz, independent of `durTot`.
+    public var rate: Double
+    /// Peak-to-peak excursion (log2) at x = 0.
+    public var extentStart: Double
+    /// Peak-to-peak excursion (log2) at x = 1; linear in x between.
+    public var extentEnd: Double
+    /// Centre offset (log2) from `logFreqs[0]`, clamped to ±half the local extent when drawn.
     public var vertOffset: Double
-    public var initUp: Bool
-    public var extent: Double
+    /// Phase at x = 0 in radians; v1's `initUp` heals to π (up) or 0 (down).
+    public var phase: Double
 
-    public init(periods: Double = 8, vertOffset: Double = 0, initUp: Bool = true, extent: Double = 0.05) {
-        self.periods = periods
+    public init(rate: Double = 5.5, extentStart: Double = 0.05, extentEnd: Double = 0.05,
+                vertOffset: Double = 0, phase: Double = .pi) {
+        self.rate = rate
+        self.extentStart = extentStart
+        self.extentEnd = extentEnd
         self.vertOffset = vertOffset
-        self.initUp = initUp
-        self.extent = extent
+        self.phase = phase
     }
 
-    public static func fromJSON(_ obj: JSONValue) -> VibratoObject {
-        VibratoObject(periods: obj.double("periods") ?? 8,
-                      vertOffset: obj.double("vertOffset") ?? 0,
-                      initUp: obj.bool("initUp") ?? true,
-                      extent: obj.double("extent") ?? 0.05)
+    /// v1 is detected by the presence of `periods` and healed losslessly (`Trajectory.healVibObj`
+    /// in the reference): `rate = periods / durTot` keeps the cycle count exactly, equal extents
+    /// and a phase in {0, π} make the v2 curve term-for-term the v1 curve. The old sliders stored
+    /// strings ("3.5", "0.055") as often as numbers, so every v1 field is coerced like `Number()`.
+    public static func fromJSON(_ obj: JSONValue, durTot: Double = 1.0) -> VibratoObject {
+        if obj["periods"] != nil {
+            let extent = numeric(obj["extent"]) ?? 0.05
+            return VibratoObject(rate: (numeric(obj["periods"]) ?? 8) / durTot,
+                                 extentStart: extent,
+                                 extentEnd: extent,
+                                 vertOffset: numeric(obj["vertOffset"]) ?? 0,
+                                 phase: truthy(obj["initUp"]) ? .pi : 0)
+        }
+        return VibratoObject(rate: numeric(obj["rate"]) ?? 5.5,
+                             extentStart: numeric(obj["extentStart"]) ?? 0.05,
+                             extentEnd: numeric(obj["extentEnd"]) ?? 0.05,
+                             vertOffset: numeric(obj["vertOffset"]) ?? 0,
+                             phase: numeric(obj["phase"]) ?? .pi)
+    }
+
+    /// JavaScript `Number()` on a number or a string; nil for anything else.
+    private static func numeric(_ v: JSONValue?) -> Double? {
+        switch v {
+        case .number(let d)?: return d
+        case .string(let s)?:
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? 0 : Double(t)
+        default: return nil
+        }
+    }
+
+    /// JavaScript truthiness, for a legacy `initUp` that may have been stored as anything.
+    private static func truthy(_ v: JSONValue?) -> Bool {
+        switch v {
+        case .bool(let b)?: return b
+        case .number(let d)?: return d != 0 && !d.isNaN
+        case .string(let s)?: return !s.isEmpty
+        default: return false
+        }
     }
 
     public func toJSON() -> JSONValue {
-        .object(["periods": .number(periods), "vertOffset": .number(vertOffset),
-                 "initUp": .bool(initUp), "extent": .number(extent)])
+        .object(["rate": .number(rate), "extentStart": .number(extentStart),
+                 "extentEnd": .number(extentEnd), "vertOffset": .number(vertOffset),
+                 "phase": .number(phase)])
     }
 }
 
@@ -445,35 +490,46 @@ public struct Trajectory: Equatable, Sendable {
     /// Silent: holds the piece fundamental so the contour stays defined across the gap.
     func id12(_ x: Double) -> Double { fundID12 ?? .nan }
 
-    /// Vibrato. The first and last half-period are ramped between the trajectory's own pitch and
-    /// the vibrato extreme, so the shape starts and ends on the notated pitch rather than
-    /// jumping into full excursion.
+    /// Vibrato v2 (idtap-contract PROP-6), ported term-for-term from trajectory.ts `id13`:
+    ///
+    ///     P    = rate · durTot            cycles over the trajectory (computed as ≥ 1)
+    ///     A(x) = (extentStart + (extentEnd − extentStart) · x) / 2
+    ///     core = logFreqs[0] + clamp(vertOffset, ±A(x)) + A(x) · cos(2π P x + phase)
+    ///
+    /// The curve always attaches at an extreme so the note starts and ends on its notated pitch:
+    /// x₁ is the first extreme of the cosine at least a quarter period in, x₂ the last extreme at
+    /// least a quarter period before the end. A raised cosine carries logFreqs[0] out to core(x₁)
+    /// and core(x₂) back home; both joins are at zero slope, so the attach is smooth for any phase.
     func id13(_ x: Double) -> Double {
-        let periods = vibObj.periods
-        guard periods > 0 else { return pow(2, lf(0)) }
-        var vertOffset = vibObj.vertOffset
-        let extent = vibObj.extent
-        if abs(vertOffset) > extent / 2 {
-            vertOffset = (vertOffset < 0 ? -1 : (vertOffset > 0 ? 1 : 0)) * extent / 2
+        let rate = vibObj.rate, extentStart = vibObj.extentStart, extentEnd = vibObj.extentEnd
+        let vertOffset = vibObj.vertOffset, phase = vibObj.phase
+        let lf0 = lf(0)
+        var P = rate * durTot
+        if !(P >= 1) { P = 1 }
+        func core(_ xx: Double) -> Double {
+            let A = (extentStart + (extentEnd - extentStart) * xx) / 2
+            var vo = vertOffset
+            if abs(vo) > A { vo = (vo < 0 ? -1 : (vo > 0 ? 1 : 0)) * A }
+            return lf0 + vo + A * cos(2 * Double.pi * P * xx + phase)
         }
-        var out = cos(x * 2 * Double.pi * periods + (vibObj.initUp ? 1 : 0) * Double.pi)
-        let edge = 1 / (2 * periods)
-        if x < edge {
-            let start = lf(0)
-            let end = log2(id13(edge))
-            let middle = (end + start) / 2
-            let ext = abs(end - start) / 2
-            out = out * ext + middle
-            return pow(2, out)
-        } else if x > 1 - edge {
-            let start = log2(id13(1 - edge))
-            let end = lf(0)
-            let middle = (end + start) / 2
-            let ext = abs(end - start) / 2
-            out = out * ext + middle
-            return pow(2, out)
+        // extremes of cos(2π P x + phase) sit at x = (k − phase/π) / (2P), k integer
+        let ph = phase / Double.pi
+        let k1 = ceil(0.5 + ph)
+        let k2 = floor(2 * P - 0.5 + ph)
+        let x1 = (k1 - ph) / (2 * P)
+        var x2 = (k2 - ph) / (2 * P)
+        if x2 < x1 { x2 = x1 }
+        let y: Double
+        if x <= x1 {
+            let end = core(x1)
+            y = lf0 + (end - lf0) * (1 - cos(Double.pi * x / x1)) / 2
+        } else if x >= x2 {
+            let start = core(x2)
+            y = start + (lf0 - start) * (1 - cos(Double.pi * (x - x2) / (1 - x2))) / 2
+        } else {
+            y = core(x)
         }
-        return pow(2, out * extent / 2 + vertOffset + lf(0))
+        return pow(2, y)
     }
 
     // MARK: - Wire
@@ -511,7 +567,7 @@ public struct Trajectory: Equatable, Sendable {
             articulations: obj["articulations"] == nil ? nil : articulations,
             num: obj.int("num"),
             fundID12: obj.double("fundID12"),
-            vibObj: obj["vibObj"].map(VibratoObject.fromJSON),
+            vibObj: obj["vibObj"].map { VibratoObject.fromJSON($0, durTot: obj.double("durTot") ?? 1.0) },
             instrumentation: inst,
             vowel: obj.string("vowel"),
             vowelIpa: obj.string("vowelIpa"),
@@ -535,7 +591,7 @@ public struct Trajectory: Equatable, Sendable {
     }
 
     /// Stripped form: `name` is derived from `id`, `instrumentation` is inherited from the piece,
-    /// `tags` defaults to [] (TRAJ-1).
+    /// `tags` defaults to [] (TRAJ-1), `vibObj` is written only for id 13 (PROP-6b).
     public func toJSON() -> JSONValue {
         var arts: [String: JSONValue] = [:]
         for (k, a) in articulations { arts[k] = a.toJSON() }
@@ -549,7 +605,8 @@ public struct Trajectory: Equatable, Sendable {
             ("startTime", .optional(startTime)),
             ("num", .optional(num)),
             ("fundID12", .optional(fundID12)),
-            ("vibObj", vibObj.toJSON()),
+            // PROP-6b: only meaningful on a vibrato; loaders accept one on any id and ignore it.
+            ("vibObj", id == 13 ? vibObj.toJSON() : nil),
             ("vowel", .optional(vowel)),
             ("startConsonant", .optional(startConsonant)),
             ("startConsonantHindi", .optional(startConsonantHindi)),
