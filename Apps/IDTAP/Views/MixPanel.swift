@@ -157,7 +157,7 @@ extension Array {
 
 import IDTAPCore
 
-/// Vibrato parameters of the selected trajectory (id 13), v2 per idtap-contract PROP-5. Each
+/// Vibrato parameters of the selected trajectory (id 13), v2 per idtap-contract PROP-6. Each
 /// change is one undoable edit. The wire is log2 and radians; the panel shows Hz, cents (1 log2 =
 /// 1200 c), the offset as a fraction of the larger extent, and the phase as "starts upward".
 struct VibratoPanel: View {
