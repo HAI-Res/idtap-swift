@@ -6,6 +6,19 @@ import XCTest
 /// Mirrors `idtap-platform/src/ts/tests/contract-conformance.test.ts`.
 final class ContractConformanceTests: XCTestCase {
 
+    /// The contract version this port was built against (idtap-contract README "Versioning").
+    /// Bumped only in the commit that implements the new semantics; a minor bump in the contract
+    /// fails here until the port catches up. 0.2.0 is PROP-6: the vibObj v2 heal and the
+    /// `id == 13` canonical rule.
+    static let contractVersion = "0.2.0"
+
+    func testContractVersionMatchesExactly() throws {
+        guard Contract.requireFixtures(self) else { return }
+        let manifest = try JSONValue.parse(Data(contentsOf: Contract.directory.appendingPathComponent("contract.json")))
+        XCTAssertEqual(manifest["version"]?.stringValue, Self.contractVersion,
+                       "contract.json version must equal CONTRACT_VERSION exactly; update the port, then the constant")
+    }
+
     func testContractFixturesArePresent() {
         if Contract.isRequired {
             XCTAssertTrue(Contract.isPresent,
@@ -68,6 +81,23 @@ final class ContractConformanceTests: XCTestCase {
                 XCTAssertNil(t.toJSON()["tags"], "\(fx.name) must not re-emit tags")
                 let reloaded = Trajectory.fromJSON(t.toJSON())
                 XCTAssertEqual(reloaded.tags, wantTags.compactMap(\.stringValue), "\(fx.name) tags")
+            }
+            // PROP-6 (contract 0.2.0): the loaded vibObj (healed when the wire was v1), the curve
+            // in Hz at the fixture's sample points, and whether the canonical form carries a
+            // vibObj at all (only when id == 13). `attach` and `v1Equivalent` are informational.
+            if let wantVib = e["vibObj"] {
+                let v = t.vibObj
+                assertRelativelyEqual([v.rate, v.extentStart, v.extentEnd, v.vertOffset, v.phase],
+                                      ["rate", "extentStart", "extentEnd", "vertOffset", "phase"].map { wantVib.double($0) ?? .nan },
+                                      fx.tolerance, "\(fx.name) vibObj")
+            }
+            if let xs = e["curveX"]?.arrayValue?.compactMap(\.doubleValue) {
+                let want = (e["curveFrequencies"]?.arrayValue ?? []).compactMap(\.doubleValue)
+                XCTAssertEqual(want.count, xs.count, "\(fx.name) curve length")
+                assertRelativelyEqual(xs.map { t.compute($0) }, want, fx.tolerance, "\(fx.name) curveFrequencies")
+            }
+            if let inCanonical = e["vibObjInCanonical"]?.boolValue {
+                XCTAssertEqual(t.toJSON()["vibObj"] != nil, inCanonical, "\(fx.name) vibObjInCanonical")
             }
         }
     }
