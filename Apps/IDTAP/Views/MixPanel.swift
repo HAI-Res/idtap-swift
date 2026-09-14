@@ -159,7 +159,9 @@ import IDTAPCore
 
 /// Vibrato parameters of the selected trajectory (id 13), v2 per idtap-contract PROP-6. Each
 /// change is one undoable edit. The wire is log2 and radians; the panel shows Hz, cents (1 log2 =
-/// 1200 c), the offset as a fraction of the larger extent, and the phase as "starts upward".
+/// 1200 c), the offset as a fraction of the larger HALF-extent (±1 is as far as the centre can
+/// move, because id13 clamps vertOffset to ±A(x) = ±extent/2; scaling by the full extent, as v1
+/// did, left the outer half of the control a dead zone), and the phase as "starts upward".
 struct VibratoPanel: View {
     @Bindable var document: DocumentSession
     /// The Ramp toggle is on when the extents differ, or when the user has just turned it on and
@@ -169,7 +171,7 @@ struct VibratoPanel: View {
     var body: some View {
         let v = document.selectedTrajectory?.vibObj ?? VibratoObject()
         let ramp = rampOn || v.extentEnd != v.extentStart
-        let ref = max(v.extentStart, v.extentEnd)
+        let ref = max(v.extentStart, v.extentEnd) / 2
         VStack(alignment: .leading, spacing: 10) {
             Text("Vibrato").font(.headline)
             row("Rate (Hz)", value: v.rate, range: 1...12, step: 0.1, format: "%.1f") { x in
@@ -189,7 +191,8 @@ struct VibratoPanel: View {
                     document.setVibratoSelected(v.changed { $0.extentEnd = cents / 1200 })
                 }
             }
-            row("Offset", value: ref > 0 ? v.vertOffset / ref : 0, range: -1...1, step: 0.01, format: "%.2f") { fraction in
+            // A stored offset beyond the clamp reads back as ±1.
+            row("Offset", value: ref > 0 ? min(1, max(-1, v.vertOffset / ref)) : 0, range: -1...1, step: 0.01, format: "%.2f") { fraction in
                 document.setVibratoSelected(v.changed { $0.vertOffset = ref * fraction })
             }
             Toggle("Starts upward", isOn: Binding(get: { Self.startsUpward(v.phase) }, set: { up in
