@@ -25,9 +25,12 @@ final class TrajectoryTests: XCTestCase {
         let raga = goldenRaga()
         XCTAssertEqual(raga.fundamental, g["fundamental"]?.doubleValue)
         assertRelativelyEqual(raga.stratifiedRatios.flatMap(\.flattened),
-                              flattenNumbers(g["ratios"]), 1e-15, "golden ratios")
+                              flattenNumbers(g["ratios"]), 1e-12, "golden ratios")
     }
 
+    /// Golden doubles are matched to 1e-12 relative, not exactly: the golden was dumped on macOS
+    /// and libm's cos/pow differ from Linux's in the last bit (the platform's own golden test hit
+    /// one ulp on every case on Linux CI and uses the same tolerance).
     func testComputeMatchesTheReferenceImplementation() throws {
         let g = try JSONValue.parse(TrajectoryGolden.json)
         let raga = goldenRaga()
@@ -52,7 +55,7 @@ final class TrajectoryTests: XCTestCase {
             // The constructor's own decisions: the settled durArray, the surviving pitches, and
             // the articulations the shape implies (keys included).
             if let wantDur = c.doubles("durArray") {
-                assertRelativelyEqual(t.durArray ?? [], wantDur, 1e-15, "\(name) durArray")
+                assertRelativelyEqual(t.durArray ?? [], wantDur, 1e-12, "\(name) durArray")
             } else {
                 XCTAssertNil(t.durArray, "\(name) durArray should be nil")
             }
@@ -64,7 +67,7 @@ final class TrajectoryTests: XCTestCase {
                 XCTAssertEqual(t.articulations[k]?.name, v.stringValue, "\(name) articulation @\(k)")
             }
             assertRelativelyEqual(t.logFreqs, (c.array("logFreqs") ?? []).compactMap(\.doubleValue),
-                                  1e-15, "\(name) logFreqs")
+                                  1e-12, "\(name) logFreqs")
 
             // …and then the shape itself.
             guard id != 12 else {
@@ -74,8 +77,8 @@ final class TrajectoryTests: XCTestCase {
             let wantValues = (c.array("values") ?? []).compactMap(\.doubleValue)
             let wantLog = (c.array("logValues") ?? []).compactMap(\.doubleValue)
             for (i, x) in xs.enumerated() {
-                assertRelativelyEqual(t.compute(x), wantValues[i], 1e-14, "\(name) compute(\(x))")
-                assertRelativelyEqual(t.compute(x, logScale: true), wantLog[i], 1e-14,
+                assertRelativelyEqual(t.compute(x), wantValues[i], 1e-12, "\(name) compute(\(x))")
+                assertRelativelyEqual(t.compute(x, logScale: true), wantLog[i], 1e-12,
                                       "\(name) compute(\(x), log)")
             }
             _ = t

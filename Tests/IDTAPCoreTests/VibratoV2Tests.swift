@@ -4,7 +4,9 @@ import XCTest
 /// Vibrato v2 (idtap-contract PROP-6) against the reference implementation's own golden fixture
 /// (`VibratoV2Golden`, copied from idtap-platform's vibrato-v2-golden.json): the v2 curve for
 /// arbitrary rate, extent ramp and phase, and the lossless heal of every stored v1 shape —
-/// numbers or strings, integer or not — to 1e-9 relative, at 21 and at 201 sample points.
+/// numbers or strings, integer or not — to 1e-9 relative, at 21 and at 201 sample points. No
+/// golden double is compared exactly: libm's cos/pow differ by an ulp between macOS (where the
+/// fixture was dumped) and Linux, so the tightest tolerance used is 1e-12 relative.
 final class VibratoV2Tests: XCTestCase {
 
     private struct Golden {
@@ -33,7 +35,7 @@ final class VibratoV2Tests: XCTestCase {
         let raga = Raga(name: "Yaman", fundamental: 246)
         XCTAssertEqual(raga.fundamental, g.fundamental)
         assertRelativelyEqual(raga.stratifiedRatios.flatMap(\.flattened), g.ratios.flatMap(\.flattened),
-                              1e-15, "golden ratios")
+                              1e-12, "golden ratios")
         XCTAssertEqual(g.cases.count, 8)
         XCTAssertEqual(g.xs21.count, 21)
         XCTAssertEqual(g.xs201.count, 201)
@@ -47,16 +49,16 @@ final class VibratoV2Tests: XCTestCase {
             let name = c.string("name") ?? "?"
             let t = load(c, g)
             XCTAssertEqual(t.id, 13, name)
-            XCTAssertEqual(t.durTot, c.double("durTot"), name)
+            assertRelativelyEqual(t.durTot, c.double("durTot") ?? .nan, 1e-12, "\(name) durTot")
             assertRelativelyEqual(t.logFreqs, (c.array("logFreqs") ?? []).compactMap(\.doubleValue),
-                                  1e-15, "\(name) logFreqs")
+                                  1e-12, "\(name) logFreqs")
 
             let want = c["vibObj"] ?? .null
             assertRelativelyEqual([t.vibObj.rate, t.vibObj.extentStart, t.vibObj.extentEnd,
                                    t.vibObj.vertOffset, t.vibObj.phase],
                                   [want.double("rate") ?? .nan, want.double("extentStart") ?? .nan,
                                    want.double("extentEnd") ?? .nan, want.double("vertOffset") ?? .nan,
-                                   want.double("phase") ?? .nan], 1e-15, "\(name) vibObj")
+                                   want.double("phase") ?? .nan], 1e-12, "\(name) vibObj")
 
             for (xs, key) in [(g.xs21, "values21"), (g.xs201, "values201")] {
                 let wantValues = (c.array(key) ?? []).compactMap(\.doubleValue)
@@ -65,18 +67,20 @@ final class VibratoV2Tests: XCTestCase {
                     assertRelativelyEqual(t.compute(x), wantValues[i], 1e-9, "\(name) compute(\(x))")
                 }
             }
-            // The fixture's inputs carry no `articulations` key. The TS loader always hands the
-            // constructor an articulations object (so: none), where the Swift loader passes nil
-            // (so: the sitar default pluck). That predates PROP-6 and is not what this test pins,
-            // so articulations are set aside; everything else, vibObj included, must match.
-            XCTAssertEqual(Self.withoutArticulations(t.toJSON()).serialized(),
-                           Self.withoutArticulations(c["json"] ?? .null).serialized(), "\(name) toJSON")
+            // The wire form, byte for byte, minus two keys. `vibObj` is compared numerically above
+            // (its healed rate is a computed double). `articulations`: the fixture's inputs carry
+            // no such key, and the TS loader always hands the constructor an articulations object
+            // (so: none) where the Swift loader passes nil (so: the sitar default pluck). That
+            // predates PROP-6 and is not what this test pins.
+            XCTAssertEqual(Self.without(["articulations", "vibObj"], t.toJSON()).serialized(),
+                           Self.without(["articulations", "vibObj"], c["json"] ?? .null).serialized(), "\(name) toJSON")
+            XCTAssertNotNil(t.toJSON()["vibObj"], "\(name) toJSON carries a vibObj")
         }
     }
 
-    private static func withoutArticulations(_ v: JSONValue) -> JSONValue {
+    private static func without(_ keys: [String], _ v: JSONValue) -> JSONValue {
         guard case .object(var o) = v else { return v }
-        o.removeValue(forKey: "articulations")
+        for k in keys { o.removeValue(forKey: k) }
         return .object(o)
     }
 
@@ -119,6 +123,8 @@ final class VibratoV2Tests: XCTestCase {
         // `initUp: false` heals to phase 0; a missing one is falsy, as in the reference.
         XCTAssertEqual(VibratoObject.fromJSON(.object(["periods": .number(2), "initUp": .bool(false)]), durTot: 1).phase, 0)
         XCTAssertEqual(VibratoObject.fromJSON(.object(["periods": .number(2)]), durTot: 1).phase, 0)
+        // A missing vertOffset heals to 0 (the reference's `Number(vibObj.vertOffset ?? 0)`).
+        XCTAssertEqual(VibratoObject.fromJSON(.object(["periods": .number(2), "extent": .number(0.05)]), durTot: 1).vertOffset, 0)
     }
 
     /// PROP-6b: `vibObj` is written only for id 13; loaders accept one on any id and ignore it.
