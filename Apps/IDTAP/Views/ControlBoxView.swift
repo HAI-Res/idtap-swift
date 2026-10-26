@@ -56,7 +56,13 @@ struct TrajSelectPanelView: View {
     @Bindable var document: DocumentSession
     private let tile = (WebTheme.controlBoxWidth - 16 - 3) / 4
 
-    private var shapes: [Int] { Trajectory.names.indices.filter { $0 != 12 } }
+    private var shapes: [Int] {
+        let m = document.piece?.model
+        guard let m, m.instrumentation.indices.contains(document.editingTrack) else {
+            return Trajectory.names.indices.filter { $0 != 12 }
+        }
+        return m.instrumentation[document.editingTrack].possibleTrajectoryIDs
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

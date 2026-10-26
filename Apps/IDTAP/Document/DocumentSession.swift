@@ -67,7 +67,7 @@ final class DocumentSession {
     // Control-box checkboxes (EditorComponent.vue's controlBox)
     var playheadReturn = false
     var meterMagnet = false
-    var sargamMagnet = false
+    var sargamMagnet = true   // EditorComponent opens with sargamMagnetMode on
     var uniformVowel = false
     var loadedDateModifiedText: String {
         guard let d = loadedDateModified else { return "" }

@@ -191,4 +191,31 @@ final class RagaTests: XCTestCase {
         // Aligned counts, so the stored ratios map positionally onto the Bhairav degrees.
         XCTAssertEqual(grafted.stratifiedRatios[1][0], 1.05)
     }
+
+    /// RAGA-4: the DB's "Yaman" gained komal ma (8 pitches) after pieces were saved with 7
+    /// ratios. A stored rule set must survive the DB fetch; only a legacy piece is healed.
+    func testDBRulesNeverReplaceAStoredRuleSet() throws {
+        let piece = try JSONValue.parse("""
+        {"title":"t","durTot":2,"instrumentation":["Sitar"],
+         "raga":{"name":"Yaman","fundamental":246,"ratios":[1,1.12,1.26,1.41,1.5,1.68,1.88],
+                 "ruleSet":{"sa":true,"re":{"lowered":false,"raised":true},"ga":{"lowered":false,"raised":true},
+                            "ma":{"lowered":false,"raised":true},"pa":true,
+                            "dha":{"lowered":false,"raised":true},"ni":{"lowered":false,"raised":true}}}}
+        """)
+        let dbYaman = try JSONValue.parse("""
+        {"rules":{"sa":true,"re":{"lowered":false,"raised":true},"ga":{"lowered":false,"raised":true},
+                  "ma":{"lowered":true,"raised":true},"pa":true,
+                  "dha":{"lowered":false,"raised":true},"ni":{"lowered":false,"raised":true}}}
+        """)
+        let kept = Piece.fromJSON(piece, ragaRules: dbYaman)
+        XCTAssertEqual(kept.raga.ruleSetNumPitches, 7, "the DB rules replaced the piece's own")
+        XCTAssertEqual(kept.raga.sargamLetters, ["S", "R", "G", "M", "P", "D", "N"])
+
+        // A legacy piece (no ruleSet) still takes the DB rules.
+        guard case .object(var obj) = piece, case .object(var raga)? = obj["raga"] else { return XCTFail() }
+        raga["ruleSet"] = nil
+        obj["raga"] = .object(raga)
+        let healed = Piece.fromJSON(.object(obj), ragaRules: dbYaman)
+        XCTAssertEqual(healed.raga.ruleSetNumPitches, 8)
+    }
 }

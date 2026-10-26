@@ -426,6 +426,12 @@ public struct Raga: Equatable, Sendable {
     /// Rule-set grafting, as `EditorComponent.vue` does before `Piece.fromJSON`: the raga's
     /// current rules are fetched from `/getRaagRule` by name and injected into the raw JSON.
     /// Accepts either the endpoint's `{rules: …}` envelope or a bare rule-set object.
+    /// True when the serialized raga carries a usable rule set (ruleSetHeal.ts `hasStoredRuleSet`).
+    public static func hasStoredRuleSet(_ ragaJSON: JSONValue) -> Bool {
+        guard let rs = ragaJSON["ruleSet"]?.objectValue else { return false }
+        return !rs.isEmpty
+    }
+
     public static func graftRuleSet(into ragaJSON: JSONValue, rules: JSONValue) -> JSONValue {
         let ruleSet = rules["rules"] ?? rules
         guard ruleSet.objectValue != nil, var obj = ragaJSON.objectValue else { return ragaJSON }

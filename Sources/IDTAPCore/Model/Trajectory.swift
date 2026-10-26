@@ -30,6 +30,19 @@ public enum Instrument: String, Equatable, Sendable, CaseIterable {
     public var isPolyphonic: Bool { self == .sitar || self == .sarangi }
 }
 
+public extension Instrument {
+    /// The trajectory shapes the editor offers for this instrument (piece.ts `possibleTrajs`).
+    /// The web lists them as tile indices in which 12 stands for id 13, because id 12 is
+    /// silence; these are the real ids. Only the plucked instruments get the krintin family.
+    var possibleTrajectoryIDs: [Int] {
+        switch self {
+        case .vocalM, .vocalF, .bansuri, .sarangi, .violin: return [0, 1, 2, 3, 4, 5, 6, 13]
+        case .harmonium: return [0, 13]
+        default: return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13]
+        }
+    }
+}
+
 /// Vibrato parameters (idtap-contract PROP-6, v2). Units on the wire are log2, as `logFreqs`;
 /// the UI shows cents (1 log2 = 1200 c, so the default 0.05 is 60 c peak-to-peak).
 public struct VibratoObject: Equatable, Sendable {

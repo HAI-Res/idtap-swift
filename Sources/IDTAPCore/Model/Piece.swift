@@ -478,11 +478,14 @@ public struct Piece: Equatable, Sendable {
     ]
 
     /// Loads a transcription document, healing it forward. `ragaRules` is the `/getRaagRule`
-    /// response for this piece's raga; the web editor injects it into the raw JSON before
-    /// deserializing (EditorComponent.vue), and so does this.
+    /// response for this piece's raga. Like the web's `healLegacyRuleSet` it is a legacy heal
+    /// only: it fills in a rule set for a piece saved before `ruleSet` was serialized and never
+    /// replaces a stored one. The DB rules for a name can change after a piece was saved
+    /// (Yaman gained komal ma on 2025-10-02) and the piece's ratios are indexed against the
+    /// rule set it was saved with (contract DIVERGENCES RAGA-4).
     public static func fromJSON(_ obj: JSONValue, ragaRules: JSONValue? = nil) -> Piece {
         var ragaJSON = obj["raga"]
-        if let ragaRules, let existing = ragaJSON {
+        if let ragaRules, let existing = ragaJSON, !Raga.hasStoredRuleSet(existing) {
             ragaJSON = Raga.graftRuleSet(into: existing, rules: ragaRules)
         }
         let raga = ragaJSON.map(Raga.fromJSON) ?? Raga()
