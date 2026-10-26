@@ -323,13 +323,7 @@
                 ],
                 "slope": 2,
                 "startTime": 0,
-                "uniqueId": "t0",
-                "vibObj": {
-                  "extent": 0.05,
-                  "initUp": true,
-                  "periods": 8,
-                  "vertOffset": 0
-                }
+                "uniqueId": "t0"
               },
               {
                 "articulations": {
@@ -346,13 +340,7 @@
                 "pitches": [],
                 "slope": 2,
                 "startTime": 1,
-                "uniqueId": "t1",
-                "vibObj": {
-                  "extent": 0.05,
-                  "initUp": true,
-                  "periods": 8,
-                  "vertOffset": 0
-                }
+                "uniqueId": "t1"
               },
               {
                 "articulations": {
@@ -390,13 +378,7 @@
                 ],
                 "slope": 2,
                 "startTime": 1.5,
-                "uniqueId": "t2",
-                "vibObj": {
-                  "extent": 0.05,
-                  "initUp": true,
-                  "periods": 8,
-                  "vertOffset": 0
-                }
+                "uniqueId": "t2"
               }
             ],
             [
@@ -415,13 +397,7 @@
                 "pitches": [],
                 "slope": 2,
                 "startTime": 0,
-                "uniqueId": "j0",
-                "vibObj": {
-                  "extent": 0.05,
-                  "initUp": true,
-                  "periods": 8,
-                  "vertOffset": 0
-                }
+                "uniqueId": "j0"
               }
             ]
           ],
@@ -580,13 +556,7 @@
                 ],
                 "slope": 2,
                 "startTime": 0,
-                "uniqueId": "t3",
-                "vibObj": {
-                  "extent": 0.05,
-                  "initUp": true,
-                  "periods": 8,
-                  "vertOffset": 0
-                }
+                "uniqueId": "t3"
               },
               {
                 "articulations": {
@@ -624,13 +594,7 @@
                 ],
                 "slope": 2,
                 "startTime": 1,
-                "uniqueId": "t4",
-                "vibObj": {
-                  "extent": 0.05,
-                  "initUp": true,
-                  "periods": 8,
-                  "vertOffset": 0
-                }
+                "uniqueId": "t4"
               }
             ],
             [
@@ -670,13 +634,7 @@
                 ],
                 "slope": 2,
                 "startTime": 0,
-                "uniqueId": "j1",
-                "vibObj": {
-                  "extent": 0.05,
-                  "initUp": true,
-                  "periods": 8,
-                  "vertOffset": 0
-                }
+                "uniqueId": "j1"
               }
             ]
           ],

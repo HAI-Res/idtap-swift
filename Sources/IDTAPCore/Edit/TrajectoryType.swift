@@ -1,7 +1,9 @@
 // mutateTraj (TranscriptionLayer.vue:7878): re-type a trajectory by round-tripping it through
 // its JSON with a new id, so the constructor re-derives everything the id implies — durArray
-// defaults for the new shape, the krintin family's implied articulations, a fresh `vibObj`
-// for a vibrato — while pitches, duration, slope, phonemes and identity carry over.
+// defaults for the new shape, the krintin family's implied articulations, the default v2
+// `vibObj` for a vibrato (the wire carries one only on id 13, PROP-6b, so a tuned vibrato does
+// not survive a retype away and back) — while pitches, duration, slope, phonemes and identity
+// carry over.
 
 import Foundation
 
