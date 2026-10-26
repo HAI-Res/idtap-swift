@@ -183,8 +183,14 @@ struct RootView: View {
                 }
                 let id = "local:" + url.lastPathComponent
                 (model.client as? DemoAwareClient)?.localDocuments[id] = data
-                summary = TranscriptionSummary(id: id, title: url.lastPathComponent, audioID: nil, instrumentation: [],
-                                               ragaName: nil, userID: nil, dateModified: nil, canEdit: false)
+                // A real document names its recording and raga; the media and rule routes are
+                // public, so the normal open path fetches them without a sign-in.
+                let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let audioID = env["IDTAP_NO_MEDIA"] == nil ? doc?["audioID"] as? String : nil
+                let ragaName = (doc?["raga"] as? [String: Any])?["name"] as? String
+                summary = TranscriptionSummary(id: id, title: (doc?["title"] as? String) ?? url.lastPathComponent,
+                                               audioID: audioID, instrumentation: [],
+                                               ragaName: ragaName, userID: nil, dateModified: nil, canEdit: false)
             } else if env["IDTAP_DEMO"] == nil && env["IDTAP_OPEN"] == nil { return }
             log("demo: opening \(summary.title)")
             await model.open(summary)

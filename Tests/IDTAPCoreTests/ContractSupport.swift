@@ -14,7 +14,7 @@ enum Contract {
             return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
         }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        return home.appendingPathComponent("Documents/2026/idtap_project/idtap-contract")
+        return home.appendingPathComponent("Documents/2026/MIT/projects/idtap/idtap-contract")
     }()
 
     static let isPresent: Bool = {

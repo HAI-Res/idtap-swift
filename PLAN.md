@@ -1,7 +1,7 @@
 # idtap-swift — engineering plan
 
 Native macOS editor and iPad player for IDTAP. Scoping study (the why): the artifact
-"IDTAP in Swift" (2026-09-04) and `~/Documents/2026/idtap_project/idtap-swift-port-scope.html`.
+"IDTAP in Swift" (2026-09-04) and `~/Documents/2026/MIT/projects/idtap/idtap-swift-port-scope.html`.
 This file is the how. It is kept current; HANDOFF.md is the where-we-are.
 
 ## Non-negotiables
@@ -34,7 +34,7 @@ Shared files (`Sources/IDTAPScore/Score.swift`, `Sources/IDTAPDSP/include/idtap_
 interfaces. A worker may ADD to them (new fields with defaults, new functions). A worker may
 not rename or remove without messaging the integrator (`SendMessage` to `idtap-platform-56`).
 
-Workers work in git worktrees under `~/Documents/2026/idtap_project/idtap-swift-wt/<name>` on
+Workers work in git worktrees under `~/Documents/2026/MIT/projects/idtap/idtap-swift-wt/<name>` on
 their branch and never touch another package's directory. The integrator merges branches into
 main as they go green (fast-forward or merge commit; no rebasing other people's branches).
 
@@ -70,14 +70,14 @@ M4 Editor interactions (separate plan, after Jon has used M2).
 
 ## Test data
 
-Fixtures live OUTSIDE the repo at `~/Documents/2026/idtap_project/idtap-fixtures/` (override
+Fixtures live OUTSIDE the repo at `~/Documents/2026/MIT/projects/idtap/idtap-fixtures/` (override
 with `IDTAP_FIXTURES`). `scripts/pull-fixtures.sh` fills it from the CSAIL box; it needs an
 interactive shell with the 1Password ssh agent, so Jon runs it. Until it has run, tests use
-synthetic data and the contract fixtures at `~/Documents/2026/idtap_project/idtap-contract`
+synthetic data and the contract fixtures at `~/Documents/2026/MIT/projects/idtap/idtap-contract`
 (override with `IDTAP_CONTRACT_DIR`).
 
 The reference web implementation is read-only at
-`~/Documents/2026/idtap_project/idtap-platform` (`src/ts/model`, `src/js/meter.ts`,
+`~/Documents/2026/MIT/projects/idtap/idtap-platform` (`src/ts/model`, `src/js/meter.ts`,
 `src/audioWorklets`, `src/comps/editor/**`, `server/*.ts`). Read it; never edit it from here.
 
 ## Day-one spikes (folded into the briefs)

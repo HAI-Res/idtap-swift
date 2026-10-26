@@ -137,7 +137,7 @@ per-period parameter there, quantising the rendered pitch to a staircase — abo
 150 Hz and 24 cents at 600 Hz. For a transcription player whose whole job is to reproduce a
 pitch contour that is not acceptable, so **the glottal source runs on accumulated phase**, using
 the closed form of KLGLOTT88 derived in the Python port at
-`~/Documents/2026/idtap_project/autotranscribe-synth-loss/src/atsl/synth/source.py`:
+`~/Documents/2026/MIT/projects/idtap/autotranscribe-synth-loss/src/atsl/synth/source.py`:
 
 ```
 g(x) = (5/3)x − (5/2)x² − (5/2)x/L      on x = frac/ρ ∈ [0, 1), zero on the closed phase
@@ -439,7 +439,7 @@ and asserts it is finite, audible and unclipped — which is worth having on its
 fixture that quietly stopped sounding would make a comparison pass for the wrong reason.
 
 **A worktree for the web side**, empty apart from the branch:
-`~/Documents/2026/idtap_project/idtap-swift-wt/platform-synth`, branch `feat/synth-conformance`,
+`~/Documents/2026/MIT/projects/idtap/idtap-swift-wt/platform-synth`, branch `feat/synth-conformance`,
 off `idtap-platform` at `40b99980`. No commits on it. `Fixtures/synth/web/` is gitignored.
 
 ### Not done: the web renderer and the comparison

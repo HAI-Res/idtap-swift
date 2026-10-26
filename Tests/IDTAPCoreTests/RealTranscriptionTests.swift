@@ -9,7 +9,7 @@ final class RealTranscriptionTests: XCTestCase {
             return URL(fileURLWithPath: (o as NSString).expandingTildeInPath)
         }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/2026/idtap_project/idtap-fixtures")
+            .appendingPathComponent("Documents/2026/MIT/projects/idtap/idtap-fixtures")
     }()
 
     func testDecodeGraftBuildEveryTranscription() throws {
@@ -43,8 +43,30 @@ final class RealTranscriptionTests: XCTestCase {
             XCTAssertGreaterThan(piece.durTot ?? 0, 0, name)
             XCTAssertEqual(score.tracks.count, piece.instrumentation.count, name)
             // The whole document survives a wire trip.
+            // Except the reference's own drift on multi-track pieces (Core HANDOFF divergence 5):
+            // each decode appends a sectionCatGrid row per extra track, and the second decode
+            // marks those tracks' first phrases as section starts.
             let again = Piece.fromJSON(piece.toJSON(), ragaRules: rules)
-            XCTAssertEqual(again.toJSON().serialized(), piece.toJSON().serialized(), "\(name) round trip")
+            XCTAssertEqual(Self.withoutSectionDrift(again.toJSON(), tracks: piece.instrumentation.count).serialized(),
+                           Self.withoutSectionDrift(piece.toJSON(), tracks: piece.instrumentation.count).serialized(),
+                           "\(name) round trip")
         }
+    }
+
+    static func withoutSectionDrift(_ json: JSONValue, tracks: Int) -> JSONValue {
+        guard tracks > 1, case .object(var obj) = json else { return json }
+        obj["sectionCatGrid"] = obj["sectionCatGrid"].flatMap { $0.arrayValue }.map { .array(Array($0.prefix(1))) }
+        obj["adHocSectionCatGrid"] = obj["adHocSectionCatGrid"].flatMap { $0.arrayValue }.map { .array(Array($0.prefix(1))) }
+        if let grid = obj["phraseGrid"]?.arrayValue {
+            obj["phraseGrid"] = .array(grid.enumerated().map { t, phrases in
+                guard t > 0, let ps = phrases.arrayValue else { return phrases }
+                return .array(ps.map { p in
+                    guard case .object(var po) = p else { return p }
+                    po["isSectionStart"] = nil
+                    return .object(po)
+                })
+            })
+        }
+        return .object(obj)
     }
 }

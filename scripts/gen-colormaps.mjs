@@ -16,9 +16,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const d3Path = process.env.D3_SCALE_CHROMATIC ??
-  join(homedir(), 'Documents/2026/idtap_project/idtap-platform/node_modules/d3-scale-chromatic');
+  join(homedir(), 'Documents/2026/MIT/projects/idtap/idtap-platform/node_modules/d3-scale-chromatic');
 const d3ColorPath = process.env.D3_COLOR ??
-  join(homedir(), 'Documents/2026/idtap_project/idtap-platform/node_modules/d3-color');
+  join(homedir(), 'Documents/2026/MIT/projects/idtap/idtap-platform/node_modules/d3-color');
 
 const d3 = await import(pathToFileURL(join(d3Path, 'src/index.js')).href);
 const { rgb } = await import(pathToFileURL(join(d3ColorPath, 'src/index.js')).href);

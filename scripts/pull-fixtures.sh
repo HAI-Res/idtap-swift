@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Pull test fixtures (transcription docs, raga docs, recording docs, media) from the CSAIL box
-# into ~/Documents/2026/idtap_project/idtap-fixtures (override with IDTAP_FIXTURES).
+# into ~/Documents/2026/MIT/projects/idtap/idtap-fixtures (override with IDTAP_FIXTURES).
 #
 # Run from an INTERACTIVE shell — it needs the 1Password ssh agent for `ssh idtap-csail`.
 #   bash scripts/pull-fixtures.sh
 # Add transcription ids as arguments to pull more.
 set -euo pipefail
 
-DEST="${IDTAP_FIXTURES:-$HOME/Documents/2026/idtap_project/idtap-fixtures}"
+DEST="${IDTAP_FIXTURES:-$HOME/Documents/2026/MIT/projects/idtap/idtap-fixtures}"
 HOST=idtap-csail
 MEDIA=/data/hai-res/idtap/media
 DEFAULT_TIDS=(645ff354deeaf2d1e33b3c44 63445d13dc8b9023a09747a6)

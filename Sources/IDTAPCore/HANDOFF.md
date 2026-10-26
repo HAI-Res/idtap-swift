@@ -436,9 +436,9 @@ one phrase edited):
 
 ## Test data
 
-- Contract: `IDTAP_CONTRACT_DIR` (default `~/Documents/2026/idtap_project/idtap-contract`).
+- Contract: `IDTAP_CONTRACT_DIR` (default `~/Documents/2026/MIT/projects/idtap/idtap-contract`).
 - Real transcriptions: `RealTranscriptionTests` reads `IDTAP_FIXTURES/transcriptions/*.json`
-  and `ragas/<name>.json` (default `~/Documents/2026/idtap_project/idtap-fixtures`), decodes,
+  and `ragas/<name>.json` (default `~/Documents/2026/MIT/projects/idtap/idtap-fixtures`), decodes,
   grafts, builds Score + DisplayDescription, prints counts and decode time, and asserts a
   byte-stable round trip. **Not yet run** — the pull needs Jon's shell. The under-a-second
   decode budget for a 30-minute piece is unverified until then.

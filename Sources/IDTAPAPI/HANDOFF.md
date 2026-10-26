@@ -210,7 +210,7 @@ never creates, uploads, clones or deletes anything.
 
 <https://github.com/HAI-Res/idtap-platform/pull/50> — `feat(auth): allow-listed custom-scheme
 redirect for native sign-in`, branch `feat/native-auth-redirect`, worktree
-`~/Documents/2026/idtap_project/idtap-swift-wt/platform`. 13/13 in
+`~/Documents/2026/MIT/projects/idtap/idtap-swift-wt/platform`. 13/13 in
 `src/ts/tests/desktopAuth.test.ts`. **macOS needs no server change and works today.**
 
 ## Decisions worth knowing
