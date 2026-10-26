@@ -5,7 +5,7 @@ git history; the 2026-09-08/09 audit record is `docs/reviews/2026-09-08-audit.md
 
 ## State of main
 
-- `swift test`: **600 tests, 0 failures, 2 skipped** (the drawing benchmarks). With
+- `swift test`: **599 tests, 0 failures, 2 skipped** (the drawing benchmarks). With
   `IDTAP_CONTRACT_DIR=../idtap-contract REQUIRE_CONTRACT=1` the contract fixtures pass too.
 - macOS app builds with Xcode 27.1 (`cd Apps && xcodegen generate && xcodebuild -scheme
   IDTAP-macOS build`). `bash scripts/typecheck-ios.sh` is clean against the iOS 27.1 SDK.
@@ -72,6 +72,10 @@ Still different, on purpose or not yet looked at:
    mid-playback allocates nothing.
 5. **DB raga rules replaced a piece's stored rule set** (03c09a7): the RAGA-4 Yaman bug the
    web fixed on 2026-09-22, also present here. A stored rule set now wins.
+6. **Four of the fifteen real pieces could not be saved** (7218214). Save refused on any
+   `validate()` problem, and real documents carry things the web lives with (extra section
+   categorisation rows, legacy section flags on track 0 only, group ids naming no group).
+   Those two checks are gone, and Save now refuses only problems an edit introduced.
 
 ## For Jon (morning)
 
@@ -83,6 +87,12 @@ Still different, on purpose or not yet looked at:
   rows to `sectionCatGrid` (piece.ts constructor, the `for (let i = 1; …)` push after a given
   grid). The Swift port copies it on purpose (Core HANDOFF divergence 5) so a re-save writes
   what the web would; the real-data test normalises it.
+- **Web editor hangs on "Z.M Dagar Puriya Taalim"** (662312ed57d58f0229e7d4ba): the main
+  thread stops answering right after `/getRaagRule?name=Puriya` returns, before any
+  spectrogram request, and stays blocked (no JS exception; the debugger cannot pause it).
+  Puriya is the only fixture whose raga has no Pa, which is a guess at the cause, not a
+  diagnosis. Repro: start the harness, open `/editor?id=662312ed57d58f0229e7d4ba`. The Swift
+  app opens and plays it.
 - **Needs a person at the Mac:** sign in (`swift run IDTAPAPISmoke --signin` or the app's
   button) so the library and Save can be tried against swara.studio; nothing has written to
   the real server yet. Then run `IDTAP_KEY_TEST=1` with the app frontmost: its control line
