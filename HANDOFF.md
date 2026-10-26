@@ -87,12 +87,15 @@ Still different, on purpose or not yet looked at:
   rows to `sectionCatGrid` (piece.ts constructor, the `for (let i = 1; …)` push after a given
   grid). The Swift port copies it on purpose (Core HANDOFF divergence 5) so a re-save writes
   what the web would; the real-data test normalises it.
-- **Web editor hangs on "Z.M Dagar Puriya Taalim"** (662312ed57d58f0229e7d4ba): the main
-  thread stops answering right after `/getRaagRule?name=Puriya` returns, before any
-  spectrogram request, and stays blocked (no JS exception; the debugger cannot pause it).
-  Puriya is the only fixture whose raga has no Pa, which is a guess at the cause, not a
-  diagnosis. Repro: start the harness, open `/editor?id=662312ed57d58f0229e7d4ba`. The Swift
-  app opens and plays it.
+- **The web editor hangs on two of the fifteen real pieces**: "Z.M Dagar Puriya Taalim"
+  (662312ed57d58f0229e7d4ba) and "Dagar Brother Senior Todi Alap (vocal)"
+  (68419d296a25a698220a2ff4). In both the main thread stops answering right after
+  `/getRaagRule` returns, before any spectrogram request, and stays blocked (no JS exception;
+  the debugger cannot pause it, so it may be layout rather than script). Cause unknown: Todi
+  has a Pa, so "Puriya has no Pa" is ruled out; both have one very long phrase (857 s, 2642 s)
+  but so does Tansen Pandey (4990 s), which opens. Seen only in headless Chrome through the
+  harness, against the 2026-09-16 build; worth trying in a real browser. Repro: start the
+  harness, open `/editor?id=<id>`. The Swift app opens and plays both.
 - **Needs a person at the Mac:** sign in (`swift run IDTAPAPISmoke --signin` or the app's
   button) so the library and Save can be tried against swara.studio; nothing has written to
   the real server yet. Then run `IDTAP_KEY_TEST=1` with the app frontmost: its control line
