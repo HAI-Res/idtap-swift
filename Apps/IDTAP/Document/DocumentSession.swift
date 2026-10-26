@@ -178,7 +178,7 @@ final class DocumentSession {
         isDirty = true
         lastEditMessage = nil
         #if DEBUG
-        let problems = model.validate()
+        let problems = newProblems(in: model)
         if !problems.isEmpty { lastEditMessage = "\(label) left \(problems.count) problem(s): \(problems[0])" }
         #endif
     }
@@ -854,7 +854,16 @@ final class DocumentSession {
     }
 
     /// Problems the loader would trip over; shown before a save.
-    var validationProblems: [String] { piece?.model?.validate() ?? [] }
+    var validationProblems: [String] { piece?.model.map(newProblems(in:)) ?? [] }
+
+    /// What the opened document already carried, as the web wrote it. Real pieces arrive with
+    /// oddities the web lives with (a group id naming no group, say); those must not make a
+    /// piece unsavable here. Only problems an edit introduced are.
+    private var problemsAtOpen: Set<String> = []
+
+    private func newProblems(in model: Piece) -> [String] {
+        model.validate().filter { !problemsAtOpen.contains($0) }
+    }
     /// What changed on the server since this document was opened (empty = safe to save).
     var conflictSummary: [String] = []
 
@@ -862,7 +871,7 @@ final class DocumentSession {
     /// that nobody else saved a newer copy in the meantime.
     func save(force: Bool = false) async {
         guard canSave, let model = piece?.model else { return }
-        let problems = model.validate()
+        let problems = newProblems(in: model)
         if !problems.isEmpty {
             lastEditMessage = "Not saved: \(problems.count) problem(s) — \(problems[0])"
             return
@@ -891,6 +900,7 @@ final class DocumentSession {
             }
             if let d = loadedDateModified { piece?.model?.dateModified = d }
             loadedModel = piece?.model
+            problemsAtOpen = Set(piece?.model?.validate() ?? [])
             isDirty = false
             conflictSummary = []
             discardDraft()
@@ -936,6 +946,7 @@ final class DocumentSession {
             piece = loaded
             loadedDateModified = loaded.model?.dateModified
             loadedModel = loaded.model
+            problemsAtOpen = Set(loaded.model?.validate() ?? [])
             loadedRules = rules.flatMap { try? JSONValue.parse($0) }
             viewport = Viewport(timeStart: 0, timeEnd: min(LoadedPiece.openingSeconds, max(5, loaded.duration)),
                                 logFreqMin: loaded.initialLogFreqRange.lowerBound,

@@ -94,10 +94,12 @@ public extension Piece {
                 if da.count != phrases.count { out.append("track \(t): durArray has \(da.count) entries for \(phrases.count) phrases") }
                 else if !phrases.isEmpty, abs(da.reduce(0, +) - 1) > eps { out.append("track \(t): durArray sums to \(da.reduce(0, +))") }
             }
-            if !phrases.isEmpty, phrases[0].isSectionStart != true { out.append("track \(t): the first phrase must start a section") }
-            let starts = sectionStartsGridComputed.indices.contains(t) ? sectionStartsGridComputed[t] : []
-            if sectionCatGrid.indices.contains(t), sectionCatGrid[t].count != starts.count { out.append("track \(t): \(sectionCatGrid[t].count) section categorisations for \(starts.count) sections") }
-            // (ad-hoc section lists are padded on demand by the web and the loader: not a problem)
+            // Only the first track: the web's legacy sectionStartsGrid named track 0 alone, and on
+            // reload its default branch marks every other track's first phrase (as does ours).
+            if t == 0, !phrases.isEmpty, phrases[0].isSectionStart != true { out.append("track \(t): the first phrase must start a section") }
+            // (section categorisation and ad-hoc lists are not checked against the section count:
+            // the loader pads a short list, and the web leaves extra rows, appending more on every
+            // save of a multi-track piece — real documents carry both)
         }
 
         // Meters: sound and non-overlapping.

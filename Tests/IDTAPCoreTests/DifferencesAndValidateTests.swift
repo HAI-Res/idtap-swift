@@ -105,7 +105,9 @@ final class ValidateTests: XCTestCase {
         has("chikari key 'abc'")
         has("meters 0 and 1 overlap")
         has("assemblage bad names a phrase that does not exist")
-        has("section categorisations for")
+        // A section without its categorisation row is not a problem: the loader pads it, and
+        // real documents carry extra rows too (the web appends them).
+        XCTAssertFalse(problems.contains { $0.contains("section categorisations") }, "\(problems)")
         // settleAfterEdit repairs the timing problems but not the identity ones.
         p.settleAfterEdit()
         let after = p.validate()

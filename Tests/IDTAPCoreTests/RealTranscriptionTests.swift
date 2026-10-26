@@ -41,6 +41,11 @@ final class RealTranscriptionTests: XCTestCase {
                   "\(score.tracks.compactMap(\.chikari).reduce(0) { $0 + $1.strums.count }) strums; " +
                   "display: \(display.trajectories.count) polylines, \(display.markers.count) markers")
             XCTAssertGreaterThan(piece.durTot ?? 0, 0, name)
+            // As opened, a real piece validates, apart from what the web itself leaves behind:
+            // trajectories whose groupId names a group the phrase no longer has. (Save blocks
+            // only problems an edit introduces, so these never make a piece unsavable.)
+            let problems = piece.validate().filter { !$0.contains("names no group in the phrase") }
+            XCTAssertEqual(problems, [], "\(name) does not validate as opened")
             XCTAssertEqual(score.tracks.count, piece.instrumentation.count, name)
             // The whole document survives a wire trip.
             // Except the reference's own drift on multi-track pieces (Core HANDOFF divergence 5):
