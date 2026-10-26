@@ -91,6 +91,30 @@ final class RealtimeSafetyTests: XCTestCase {
         XCTAssertEqual(scratch.count, 200)
     }
 
+    /// An edit while playing: the audio thread swaps programs and carries every voice across
+    /// (delay lines, the chikari's strings re-sorted). None of that may allocate.
+    func testScoreSwapWhilePlayingDoesNotAllocate() throws {
+        let e = try AudioEngine(sampleRate: 48_000, maxBlockFrames: 512)
+        e.load(score: busyScore())
+        e.seek(to: 0)
+        e.play()
+        var l = [Float](repeating: 0, count: 512)
+        var r = [Float](repeating: 0, count: 512)
+        for _ in 0..<20 { e.render(left: &l, right: &r, frames: 512) }
+        var allocations: Int64 = 0
+        for _ in 0..<5 {
+            e.load(score: busyScore())     // control-thread work, outside the measurement
+            l.withUnsafeMutableBufferPointer { lp in
+                r.withUnsafeMutableBufferPointer { rp in
+                    allocations += idtap_debug_render_blocks(e.rawHandle, lp.baseAddress!,
+                                                             rp.baseAddress!, 512, 40)
+                }
+            }
+        }
+        XCTAssertEqual(allocations, 0, "a score swap during playback allocated \(allocations) times")
+        e.pause()
+    }
+
     func testEngineSurvivesAScoreSwapWhilePlaying() throws {
         let e = try AudioEngine(sampleRate: 48_000)
         e.load(score: busyScore())

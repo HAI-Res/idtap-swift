@@ -24,10 +24,13 @@ void ChikariVoice::reset() {
 void ChikariVoice::setFrequencies(const double* hz, int count) {
     active_ = std::max(0, std::min(count, kStrings));
     for (int s = 0; s < active_; ++s) freq_[s] = hz[s] > 0 ? hz[s] : 110.0;
-    // Strum order: ascending frequency, as the web sorts before assigning strum delays.
+    // Strum order: ascending frequency, as the web sorts before assigning strum delays. A stable
+    // insertion sort rather than std::stable_sort, which may allocate: the engine also calls
+    // this on the audio thread when it carries voices across a score swap.
     for (int s = 0; s < kStrings; ++s) strumOrder_[s] = s;
-    std::stable_sort(strumOrder_, strumOrder_ + active_,
-                     [this](int a, int b) { return freq_[a] < freq_[b]; });
+    for (int i = 1; i < active_; ++i)
+        for (int j = i; j > 0 && freq_[strumOrder_[j]] < freq_[strumOrder_[j - 1]]; --j)
+            std::swap(strumOrder_[j], strumOrder_[j - 1]);
     beginSubBlock(0);
 }
 

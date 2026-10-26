@@ -196,6 +196,40 @@ struct idtap_engine {
 
 namespace {
 
+/// True when `b` has the same tracks, instruments and strings as `a`, so the sounding state of
+/// a's voices can carry over to b. An edit changes segments, never this shape.
+bool voicesCompatible(const Program& a, const Program& b) {
+    if (a.tracks.size() != b.tracks.size()) return false;
+    for (size_t i = 0; i < a.tracks.size(); ++i) {
+        const TrackVoice& x = a.tracks[i];
+        const TrackVoice& y = b.tracks[i];
+        if (x.instrument != y.instrument || x.strings.size() != y.strings.size() ||
+            x.hasChikari != y.hasChikari) return false;
+    }
+    return true;
+}
+
+/// Moves the sounding state (delay lines, filters, envelopes, the held sarangi pitch) of every
+/// voice from `from` into `to`. Swaps, so nothing is allocated or freed on the audio thread.
+void carryVoices(Program& from, Program& to) {
+    for (size_t i = 0; i < to.tracks.size(); ++i) {
+        TrackVoice& src = from.tracks[i];
+        TrackVoice& dst = to.tracks[i];
+        for (size_t s = 0; s < dst.strings.size(); ++s) {
+            std::swap(src.strings[s].ks, dst.strings[s].ks);
+            std::swap(src.strings[s].sarangi, dst.strings[s].sarangi);
+            std::swap(src.strings[s].klatt, dst.strings[s].klatt);
+            dst.strings[s].sarangiHoldHz = src.strings[s].sarangiHoldHz;
+            dst.strings[s].sarangiHoldGain = src.strings[s].sarangiHoldGain;
+        }
+        if (dst.hasChikari) {
+            std::swap(src.chikari, dst.chikari);
+            const ChikariPart& part = to.score.tracks[i].chikari;
+            dst.chikari.setFrequencies(part.frequencies, part.frequencyCount);
+        }
+    }
+}
+
 void resetTrackVoices(TrackVoice& tv, double sr) {
     for (auto& s : tv.strings) {
         s.ks.reset();
@@ -296,6 +330,11 @@ void idtap_engine::processCommands() {
             case CommandType::SetProgram: {
                 Program* old = program;
                 program = static_cast<Program*>(c.ptr);
+                // An edit during playback used to restart every voice: a click on each edit and
+                // a plucked note cut dead. When the shape is unchanged the voices carry over and
+                // the note under the playhead follows the new contour instead.
+                const bool carry = playing && old && program && voicesCompatible(*old, *program);
+                if (carry) carryVoices(*old, *program);
                 if (old) {
                     Command back;
                     back.type = CommandType::SetProgram;
@@ -313,8 +352,23 @@ void idtap_engine::processCommands() {
                         if (program->tracks[ti].hasChikari)
                             program->tracks[ti].chikari.setRatio(ratio);
                 }
-                resetVoices();
+                if (!carry) resetVoices();
                 resetCursors();
+                if (carry) {
+                    // The segment under the playhead has already started: do not restart its
+                    // note (a vowel's onglide) as if the playhead had just arrived.
+                    const double t = musicalFrames / sampleRate;
+                    for (size_t ti = 0; ti < program->tracks.size(); ++ti)
+                        for (size_t si = 0; si < program->tracks[ti].strings.size(); ++si) {
+                            StringVoice& sv = program->tracks[ti].strings[si];
+                            const auto& segs = program->score.tracks[ti].strings[si].segments;
+                            if (sv.segCursor < segs.size()) {
+                                const Segment& seg = segs[sv.segCursor];
+                                if (!seg.silent && t >= seg.start && t < seg.end())
+                                    sv.startedSegment = sv.segCursor;
+                            }
+                        }
+                }
                 break;
             }
             case CommandType::Seek:
