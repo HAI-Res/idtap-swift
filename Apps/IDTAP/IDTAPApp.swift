@@ -28,27 +28,27 @@ struct IDTAPApp: App {
                     .disabled(!(model.document?.canSave ?? false))
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.document?.undo() }
+                Button("Undo") { TextFocus.route(text: { $0.undoManager?.undo() }) { model.document?.undo() } }
                     .keyboardShortcut("z", modifiers: [.command])
-                    .disabled(!(model.document?.canUndo ?? false))
-                Button("Redo") { model.document?.redo() }
+                Button("Redo") { TextFocus.route(text: { $0.undoManager?.redo() }) { model.document?.redo() } }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(!(model.document?.canRedo ?? false))
             }
             CommandGroup(replacing: .pasteboard) {
-                Button("Copy") { model.document?.copySelection() }
+                Button("Cut") { TextFocus.route(text: { $0.cut(nil) }) {  } }
+                    .keyboardShortcut("x", modifiers: [.command])
+                Button("Copy") { TextFocus.route(text: { $0.copy(nil) }) { model.document?.copySelection() } }
                     .keyboardShortcut("c", modifiers: [.command])
-                    .disabled(model.document?.selection.isEmpty ?? true)
-                Button("Paste at Playhead") { model.document?.pasteAtPlayhead() }
+                Button("Paste at Playhead") { TextFocus.route(text: { $0.paste(nil) }) { model.document?.pasteAtPlayhead() } }
                     .keyboardShortcut("v", modifiers: [.command])
-                    .disabled(model.document?.clipboard == nil)
+                Button("Select All") { TextFocus.route(text: { $0.selectAll(nil) }) {} }
+                    .keyboardShortcut("a", modifiers: [.command])
             }
             CommandMenu("Edit Transcription") {
-                Button("Commit Drawn Points") { model.document?.commitPendingPoints() }
+                Button("Commit Drawn Points") { TextFocus.route(text: { $0.insertNewline(nil) }) { model.document?.commitPendingPoints() } }
                     .keyboardShortcut(.return, modifiers: [])
                     .disabled((model.document?.pendingPoints.count ?? 0) < 2)
                 Divider()
-                Button("Delete Selected") { model.document?.deleteSelection() }
+                Button("Delete Selected") { TextFocus.route(text: { $0.deleteBackward(nil) }) { model.document?.deleteSelection() } }
                     .keyboardShortcut(.delete, modifiers: [])
                     .disabled(model.document?.selection.isEmpty ?? true)
                 Divider()
@@ -60,65 +60,65 @@ struct IDTAPApp: App {
                 Button("Slope Up (⌥→ / ⌥↑ with a trajectory)") { model.document?.nudgeSelectedSlope(up: true) }
                 Button("Slope Down (⌥← / ⌥↓ with a trajectory)") { model.document?.nudgeSelectedSlope(up: false) }
                 Divider()
-                Button("Next Trajectory / Phrase") { model.document?.tabKey(backwards: false) }
+                Button("Next Trajectory / Phrase") { TextFocus.route(text: { $0.insertTab(nil) }) { model.document?.tabKey(backwards: false) } }
                     .keyboardShortcut(.tab, modifiers: [])
                     .disabled(model.document == nil)
-                Button("Previous Trajectory / Phrase") { model.document?.tabKey(backwards: true) }
+                Button("Previous Trajectory / Phrase") { TextFocus.route(text: { $0.insertBacktab(nil) }) { model.document?.tabKey(backwards: true) } }
                     .keyboardShortcut(.tab, modifiers: [.shift])
                     .disabled(model.document == nil)
                 Divider()
-                Button("Clear Selection / Points") { model.document?.selection = []; model.document?.clearPendingPoints() }
+                Button("Clear Selection / Points") { TextFocus.route(text: { $0.cancelOperation(nil) }) { model.document?.selection = []; model.document?.clearPendingPoints() } }
                     .keyboardShortcut(.escape, modifiers: [])
             }
             CommandMenu("Transport") {
-                Button(model.document?.isPlaying == true ? "Pause" : "Play") { model.document?.togglePlay() }
+                Button(model.document?.isPlaying == true ? "Pause" : "Play") { TextFocus.route(text: { TextFocus.type(" ", into: $0) }) { model.document?.togglePlay() } }
                     .keyboardShortcut(.space, modifiers: [])
                     .disabled(model.document == nil)
-                Button("Back 15 s") { model.document?.nudge(by: -15) }
+                Button("Back 15 s") { TextFocus.route(text: { $0.moveToLeftEndOfLine(nil) }) { model.document?.nudge(by: -15) } }
                     .keyboardShortcut(.leftArrow, modifiers: [.command])
                     .disabled(model.document == nil)
-                Button("Forward 15 s") { model.document?.nudge(by: 15) }
+                Button("Forward 15 s") { TextFocus.route(text: { $0.moveToRightEndOfLine(nil) }) { model.document?.nudge(by: 15) } }
                     .keyboardShortcut(.rightArrow, modifiers: [.command])
                     .disabled(model.document == nil)
-                Button("Previous Phrase") { model.document?.goToPreviousPhrase() }
+                Button("Previous Phrase") { TextFocus.route(text: { $0.moveToBeginningOfDocument(nil) }) { model.document?.goToPreviousPhrase() } }
                     .keyboardShortcut(.upArrow, modifiers: [.command])
                     .disabled(model.document == nil)
-                Button("Next Phrase") { model.document?.goToNextPhrase() }
+                Button("Next Phrase") { TextFocus.route(text: { $0.moveToEndOfDocument(nil) }) { model.document?.goToNextPhrase() } }
                     .keyboardShortcut(.downArrow, modifiers: [.command])
                     .disabled(model.document == nil)
                 Divider()
-                Button("Left (scroll · nudge dot · ⌥ slope)") { model.document?.arrowKey(.left) }
+                Button("Left (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveLeft(nil) }) { model.document?.arrowKey(.left) } }
                     .keyboardShortcut(.leftArrow, modifiers: [])
                     .disabled(model.document == nil)
-                Button("Right (scroll · nudge dot · ⌥ slope)") { model.document?.arrowKey(.right) }
+                Button("Right (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveRight(nil) }) { model.document?.arrowKey(.right) } }
                     .keyboardShortcut(.rightArrow, modifiers: [])
                     .disabled(model.document == nil)
-                Button("Up (scroll · nudge dot · ⌥ slope)") { model.document?.arrowKey(.up) }
+                Button("Up (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveUp(nil) }) { model.document?.arrowKey(.up) } }
                     .keyboardShortcut(.upArrow, modifiers: [])
                     .disabled(model.document == nil)
-                Button("Down (scroll · nudge dot · ⌥ slope)") { model.document?.arrowKey(.down) }
+                Button("Down (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveDown(nil) }) { model.document?.arrowKey(.down) } }
                     .keyboardShortcut(.downArrow, modifiers: [])
                     .disabled(model.document == nil)
-                Button("⌥ Left: nudge ×5 / slope down") { model.document?.arrowKey(.left, alted: true) }
+                Button("⌥ Left: nudge ×5 / slope down") { TextFocus.route(text: { $0.moveWordLeft(nil) }) { model.document?.arrowKey(.left, alted: true) } }
                     .keyboardShortcut(.leftArrow, modifiers: [.option])
-                Button("⌥ Right: nudge ×5 / slope up") { model.document?.arrowKey(.right, alted: true) }
+                Button("⌥ Right: nudge ×5 / slope up") { TextFocus.route(text: { $0.moveWordRight(nil) }) { model.document?.arrowKey(.right, alted: true) } }
                     .keyboardShortcut(.rightArrow, modifiers: [.option])
-                Button("⌥ Up: nudge ×5 / slope up") { model.document?.arrowKey(.up, alted: true) }
+                Button("⌥ Up: nudge ×5 / slope up") { TextFocus.route(text: { $0.moveToBeginningOfParagraph(nil) }) { model.document?.arrowKey(.up, alted: true) } }
                     .keyboardShortcut(.upArrow, modifiers: [.option])
-                Button("⌥ Down: nudge ×5 / slope down") { model.document?.arrowKey(.down, alted: true) }
+                Button("⌥ Down: nudge ×5 / slope down") { TextFocus.route(text: { $0.moveToEndOfParagraph(nil) }) { model.document?.arrowKey(.down, alted: true) } }
                     .keyboardShortcut(.downArrow, modifiers: [.option])
-                Button("Select Previous Dot") { model.document?.arrowKey(.left, shifted: true) }
+                Button("Select Previous Dot") { TextFocus.route(text: { $0.moveLeftAndModifySelection(nil) }) { model.document?.arrowKey(.left, shifted: true) } }
                     .keyboardShortcut(.leftArrow, modifiers: [.shift])
-                Button("Select Next Dot") { model.document?.arrowKey(.right, shifted: true) }
+                Button("Select Next Dot") { TextFocus.route(text: { $0.moveRightAndModifySelection(nil) }) { model.document?.arrowKey(.right, shifted: true) } }
                     .keyboardShortcut(.rightArrow, modifiers: [.shift])
-                Button("Snap Up to Raga Degree") { model.document?.arrowKey(.up, sargam: true) }
+                Button("Snap Up to Raga Degree") { TextFocus.route(text: { $0.moveUpAndModifySelection(nil) }) { model.document?.arrowKey(.up, sargam: true) } }
                     .keyboardShortcut(.upArrow, modifiers: [.shift])
-                Button("Snap Down to Raga Degree") { model.document?.arrowKey(.down, sargam: true) }
+                Button("Snap Down to Raga Degree") { TextFocus.route(text: { $0.moveDownAndModifySelection(nil) }) { model.document?.arrowKey(.down, sargam: true) } }
                     .keyboardShortcut(.downArrow, modifiers: [.shift])
-                Button("Scroll Left Half a View") { model.document?.scrollView(byFraction: -0.5) }
+                Button("Scroll Left Half a View") { TextFocus.route(text: { TextFocus.type("[", into: $0) }) { model.document?.scrollView(byFraction: -0.5) } }
                     .keyboardShortcut("[", modifiers: [])
                     .disabled(model.document == nil)
-                Button("Scroll Right Half a View") { model.document?.scrollView(byFraction: 0.5) }
+                Button("Scroll Right Half a View") { TextFocus.route(text: { TextFocus.type("]", into: $0) }) { model.document?.scrollView(byFraction: 0.5) } }
                     .keyboardShortcut("]", modifiers: [])
                     .disabled(model.document == nil)
                 Button("Zoom In") { model.document?.zoom(by: 1.5) }
@@ -350,6 +350,56 @@ struct RootView: View {
             if env["IDTAP_PLAY"] != nil { doc.togglePlay() }
             // IDTAP_SNAPSHOT=path writes a PNG of the window after `IDTAP_SNAPSHOT_DELAY`
             // seconds (default 3), through the real view hierarchy, and exits.
+            // IDTAP_KEY_TEST=1: focus a text field and type into it through NSApp.sendEvent, the
+            // path a real key press takes, then report whether the field got the keys or the
+            // editor's shortcuts took them.
+            if env["IDTAP_KEY_TEST"] != nil {
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(1))
+                await MainActor.run {
+                    guard let window = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
+                          let content = window.contentView else { log("keytest: no window"); exit(2) }
+                    window.makeKeyAndOrderFront(nil)
+                    let field = NSTextField(frame: CGRect(x: 10, y: 10, width: 300, height: 24))
+                    content.addSubview(field)
+                    window.makeFirstResponder(field)
+                    func key(_ chars: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags = []) {
+                        for type in [NSEvent.EventType.keyDown, .keyUp] {
+                            if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods,
+                                                        timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: window.windowNumber, context: nil,
+                                                        characters: chars, charactersIgnoringModifiers: chars,
+                                                        isARepeat: false, keyCode: code) {
+                                NSApp.sendEvent(e)
+                            }
+                        }
+                    }
+                    let playingBefore = doc.isPlaying
+                    let viewportBefore = doc.viewport.timeStart
+                    key("a", 0); key(" ", 49); key("b", 11)
+                    let afterSpace = field.currentEditor()?.string ?? field.stringValue
+                    key("[", 33); key("]", 30)
+                    key(String(UnicodeScalar(NSLeftArrowFunctionKey)!), 123)
+                    key(String(UnicodeScalar(0x7f)!), 51)   // Delete (backspace)
+                    let final = field.currentEditor()?.string ?? field.stringValue
+                    log("keytest: after 'a',' ','b' field=\"\(afterSpace)\" (want \"a b\")")
+                    log("keytest: after '[',']',←,⌫ field=\"\(final)\" (want \"a b]\": ← then ⌫ removes the [)")
+                    log("keytest: playing \(playingBefore)→\(doc.isPlaying) viewportStart \(viewportBefore)→\(doc.viewport.timeStart) firstResponder=\(String(describing: type(of: window.firstResponder!)))")
+                    // ⌘V inside the field reads the clipboard only.
+                    let clip = NSPasteboard.general.string(forType: .string) ?? ""
+                    let beforePaste = field.currentEditor()?.string ?? ""
+                    key("v", 9, .command)
+                    let afterPaste = field.currentEditor()?.string ?? ""
+                    log("keytest: ⌘V in field grew it by \(afterPaste.count - beforePaste.count) chars (clipboard has \(clip.count))")
+                    // Control: with no text field focused, Space is the transport.
+                    window.makeFirstResponder(nil)
+                    key(" ", 49)
+                    log("keytest: control — Space with no field focused: playing=\(doc.isPlaying) (want true; menu shortcuts only fire while the app is frontmost)")
+                    if doc.isPlaying { doc.togglePlay() }
+                }
+                exit(0)
+                #endif
+            }
             if let out = env["IDTAP_SNAPSHOT"] {
                 #if canImport(AppKit)
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
