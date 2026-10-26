@@ -39,6 +39,7 @@ enum WebTheme {
         s.axisColor = CGColor(gray: 0, alpha: 1)
         s.phraseDivisionColor = CGColor(gray: 0.2, alpha: 1)
         s.sectionStartColor = CGColor(gray: 0, alpha: 1)
+        s.pitchAxisBackground = CGColor(red: 0xc4 / 255, green: 0xb1 / 255, blue: 0x8b / 255, alpha: 1)  // tan
         return s
     }
 }

@@ -229,15 +229,15 @@ public struct TimelineRenderer {
         for i in indices {
             let m = cache.markers[i]
             switch m.kind {
-            case .phraseDivision:
-                guard options.phraseDivisions else { continue }
+            case .phraseDivision, .sectionStart:
+                // renderPhraseDiv: a solid full-height line in the track's colour, 2 px, or 4 px
+                // where a section starts; the piece's first phrase has none.
+                guard options.phraseDivisions, m.time > 0 else { continue }
+                let colors = m.isSelected(in: selection) ? style.selectedTrackColors : style.trackColors
                 drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time,
-                                 color: style.phraseDivisionColor, width: 1, dash: [4, 3])
-            case .sectionStart:
-                // A section boundary is not a phrase division: heavier, solid, and named.
-                guard options.phraseDivisions else { continue }
-                drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time,
-                                 color: style.sectionStartColor, width: style.sectionStartWidth, dash: [])
+                                 color: colors[max(m.layer, 0) % colors.count],
+                                 width: m.kind == .sectionStart ? 4 : 2, dash: [])
+                guard m.kind == .sectionStart else { continue }
                 if let text = m.text, !text.isEmpty {
                     let x = viewport.x(forTime: m.time, in: rect)
                     let width = textWidth(text, size: style.sectionLabelFontSize)

@@ -25,7 +25,8 @@ struct TimelineHost: View {
 
     private var limits: ViewportLimits? {
         guard let p = document.piece else { return nil }
-        return ViewportLimits(duration: p.duration)
+        return ViewportLimits(duration: p.duration, logFreqMin: p.pitchLimits.lowerBound,
+                              logFreqMax: p.pitchLimits.upperBound)
     }
 
     private var configuration: TimelineConfiguration {
@@ -54,7 +55,9 @@ struct TimelineHost: View {
 
     var body: some View {
         let axisWidth: CGFloat = 44
-        let axisHeight: CGFloat = WebTheme.axisThickness
+        // XAxis.vue stacks a phrase row under the ticks, doubling the axis.
+        let phraseStarts = document.piece == nil ? nil : document.phraseStarts
+        let axisHeight: CGFloat = WebTheme.axisThickness * (phraseStarts == nil ? 1 : 2)
         VStack(spacing: 0) {
             // Renderer.vue: the x axis is sticky at the TOP of the plot, the y axis on the left,
             // with the zoom boxes in the corner.
@@ -71,6 +74,9 @@ struct TimelineHost: View {
                                       labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
                                       timeOffset: document.showRealTime ? (document.piece?.excerpt?.start ?? 0) : 0,
                                       region: document.loopRegion,
+                                      phraseStarts: phraseStarts,
+                                      phrasesEnd: document.piece?.duration ?? 0,
+                                      phraseDivisionColor: style.trackColors[document.editingTrack % style.trackColors.count],
                                       onScrub: { t in document.seek(to: t) },
                                       onRegionChange: { r in document.regionChanged(r) })
                     .frame(height: axisHeight)

@@ -33,7 +33,7 @@ final class DocumentSession {
     var playheadTime: Double = 0
     var colormap = "viridis" { didSet { savePrefs() } }
     var intensity: Double = 1 { didSet { savePrefs() } }
-    var showSpectrogram = true { didSet { savePrefs() } }
+    var showSpectrogram = false { didSet { savePrefs() } }   // the web opens without it
     var showMelograph = true { didSet { savePrefs() } }
     var showSargamLines = true { didSet { savePrefs() } }
     var showLabels = true { didSet { savePrefs() } }
@@ -937,7 +937,7 @@ final class DocumentSession {
             loadedDateModified = loaded.model?.dateModified
             loadedModel = loaded.model
             loadedRules = rules.flatMap { try? JSONValue.parse($0) }
-            viewport = Viewport(timeStart: 0, timeEnd: min(30, max(5, loaded.duration)),
+            viewport = Viewport(timeStart: 0, timeEnd: min(LoadedPiece.openingSeconds, max(5, loaded.duration)),
                                 logFreqMin: loaded.initialLogFreqRange.lowerBound,
                                 logFreqMax: loaded.initialLogFreqRange.upperBound)
             tuningGains = Array(repeating: 0, count: loaded.score.tuningTones.count)

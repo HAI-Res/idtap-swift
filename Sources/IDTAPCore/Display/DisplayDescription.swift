@@ -463,7 +463,7 @@ public struct DisplayDescription: Equatable, Sendable {
     /// Every raga pitch across the spectrogram's range; sa and pa are ranked for emphasis.
     public static func sargamLines(_ raga: Raga) -> [SargamLine] {
         raga.getPitches(low: lineRange.low, high: lineRange.high).map { p in
-            SargamLine(logFreq: p.logFreq, label: p.sargamLetter,
+            SargamLine(logFreq: p.logFreq, label: p.octavedSargamLetter,
                        rank: p.swara == 0 ? 0 : (p.swara == 4 ? 1 : 2))
         }
     }

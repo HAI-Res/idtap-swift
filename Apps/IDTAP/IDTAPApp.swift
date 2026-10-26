@@ -1,6 +1,7 @@
 import IDTAPAPI
 import SwiftUI
 import IDTAPCore
+import IDTAPCanvas
 
 // IDTAP — native shell. Motion policy: nothing translates smoothly. The root disables SwiftUI's
 // implicit animations for the whole tree; views that need a fade opt in explicitly with an
@@ -359,6 +360,21 @@ struct RootView: View {
                         log("snapshot: no window"); exit(2)
                     }
                     view.cacheDisplay(in: view.bounds, to: rep)
+                    // cacheDisplay paints a CAMetalLayer black; paste each timeline's own picture.
+                    if let g = NSGraphicsContext(bitmapImageRep: rep) {
+                        func timelines(_ v: NSView) -> [IDTAPCanvas.TimelineView] {
+                            (v as? IDTAPCanvas.TimelineView).map { [$0] } ?? v.subviews.flatMap(timelines)
+                        }
+                        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+                        for tv in timelines(view) {
+                            guard let img = tv.snapshotImage(scale: scale) else { continue }
+                            let r = tv.convert(tv.bounds, to: view)
+                            // The rep's context is in points with a bottom-left origin.
+                            let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
+                            g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
+                        }
+                        g.flushGraphics()
+                    }
                     guard let data = rep.representation(using: .png, properties: [:]) else { log("snapshot: no png"); exit(2) }
                     try? data.write(to: URL(fileURLWithPath: out))
                     log("snapshot: wrote \(out) \(rep.pixelsWide)x\(rep.pixelsHigh)")

@@ -60,6 +60,14 @@ public final class TimeAxisView: TimelinePlatformView {
     public var style = CanvasStyle() { didSet { redraw() } }
     /// Section and phrase labels to place along the axis (the web app's XAxis phrase labels).
     public var labels: [DisplayMarker] = [] { didSet { redraw() } }
+    /// XAxis.vue's phrase row: the start time of every phrase of one track, drawn as a tan band
+    /// under the ticks with "Phrase N" centred in each phrase. Nil hides the row.
+    public var phraseStarts: [Double]? { didSet { if phraseStarts != oldValue { redraw() } } }
+    /// Where the last phrase ends (the piece's duration).
+    public var phrasesEnd: Double = 0 { didSet { if phrasesEnd != oldValue { redraw() } } }
+    /// The track's colour, for the division lines in the phrase row.
+    public var phraseDivisionColor: CGColor = .idtapHex("#204580") { didSet { redraw() } }
+    public var phraseRowColor: CGColor = .idtapHex("#c4b18b")
     /// Added to the tick labels only: the excerpt's start in the original recording, so the
     /// axis can show "real time" while the viewport stays in excerpt time. Ticks, the playhead
     /// and every callback keep using musical time.
@@ -301,7 +309,34 @@ public final class TimeAxisView: TimelinePlatformView {
         if let ghost = edgeGhost {
             renderer.drawRegionEdgeGhost(in: ctx, rect: r, viewport: viewport, time: ghost)
         }
-        for tick in idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset) {
+        if let starts = phraseStarts, !starts.isEmpty {
+            let row = CGRect(x: r.minX, y: r.midY, width: r.width, height: r.height / 2)
+            ctx.setFillColor(phraseRowColor)
+            ctx.fill(row)
+            for (i, start) in starts.enumerated() {
+                let end = i + 1 < starts.count ? starts[i + 1] : max(phrasesEnd, start)
+                guard end >= viewport.timeStart, start <= viewport.timeEnd else { continue }
+                let x0 = viewport.x(forTime: start, in: row), x1 = viewport.x(forTime: end, in: row)
+                if i > 0 {
+                    ctx.setStrokeColor(phraseDivisionColor)
+                    ctx.setLineWidth(2)
+                    ctx.beginPath()
+                    ctx.move(to: CGPoint(x: x0, y: row.minY))
+                    ctx.addLine(to: CGPoint(x: x0, y: row.maxY))
+                    ctx.strokePath()
+                }
+                let fontSize = min(14, row.height * 0.6)
+                renderer.drawText("Phrase \(i + 1)", in: ctx,
+                                  at: CGPoint(x: (x0 + x1) / 2, y: row.midY + fontSize * 0.35),
+                                  size: fontSize, color: .idtapHex("#333333"), anchor: .centerBaseline)
+            }
+        }
+        let tickRect = phraseStarts?.isEmpty == false
+            ? CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height / 2) : r
+        // XAxis.vue: at least 40 px between ticks.
+        for tick in idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset,
+                                       target: max(1, Int(r.width / 40))) {
+            let r = tickRect
             let x = (viewport.x(forTime: tick.time, in: r)).rounded() + 0.5
             ctx.setStrokeColor(style.axisColor)
             ctx.setLineWidth(1)
@@ -378,7 +413,7 @@ public final class PitchAxisView: TimelinePlatformView {
             ctx.scaleBy(x: 1, y: -1)
         }
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        ctx.setFillColor(style.background)
+        ctx.setFillColor(style.pitchAxisBackground ?? style.background)
         ctx.fill(r)
         ctx.setStrokeColor(style.axisColor)
         ctx.setLineWidth(1)

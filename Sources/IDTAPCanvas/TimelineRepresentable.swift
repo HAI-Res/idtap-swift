@@ -249,12 +249,17 @@ public struct TimeAxisRepresentable {
     /// Added to the labels only (an excerpt's start in the recording): "real time" on the axis.
     public var timeOffset: Double
     public var region: (Double, Double)?
+    /// The phrase row (see `TimeAxisView.phraseStarts`); nil hides it.
+    public var phraseStarts: [Double]?
+    public var phrasesEnd: Double
+    public var phraseDivisionColor: CGColor?
     public var onScrub: ((Double) -> Void)?
     public var onRegionChange: (((Double, Double)?) -> Void)?
 
     public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(),
                 labels: [DisplayMarker] = [], timeOffset: Double = 0,
                 region: (Double, Double)? = nil,
+                phraseStarts: [Double]? = nil, phrasesEnd: Double = 0, phraseDivisionColor: CGColor? = nil,
                 onScrub: ((Double) -> Void)? = nil,
                 onRegionChange: (((Double, Double)?) -> Void)? = nil) {
         self.viewport = viewport
@@ -262,6 +267,9 @@ public struct TimeAxisRepresentable {
         self.labels = labels
         self.timeOffset = timeOffset
         self.region = region
+        self.phraseStarts = phraseStarts
+        self.phrasesEnd = phrasesEnd
+        self.phraseDivisionColor = phraseDivisionColor
         self.onScrub = onScrub
         self.onRegionChange = onRegionChange
     }
@@ -269,6 +277,9 @@ public struct TimeAxisRepresentable {
     fileprivate func configure(_ v: TimeAxisView) {
         v.style = style
         v.labels = labels
+        v.phraseStarts = phraseStarts
+        v.phrasesEnd = phrasesEnd
+        if let c = phraseDivisionColor { v.phraseDivisionColor = c }
         v.timeOffset = timeOffset
         v.onScrub = onScrub
         v.onRegionChange = onRegionChange

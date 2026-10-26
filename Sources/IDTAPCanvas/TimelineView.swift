@@ -17,6 +17,7 @@
 
 import CoreGraphics
 import Foundation
+import Metal
 import QuartzCore
 
 #if canImport(AppKit)
@@ -403,6 +404,40 @@ public final class TimelineView: TimelinePlatformView {
                                          maxValue: Double(spectrogram?.maxValue() ?? 255),
                                          colormap: colormap)
         renderer.render(to: spectrogramLayer, viewport: viewport, shading: shading)
+    }
+
+    /// The picture as the screen shows it, spectrogram included, at `scale` pixels per point.
+    /// A window snapshot (`cacheDisplay`) cannot see into a CAMetalLayer and paints it black, so
+    /// the snapshot tool pastes this over the timeline's frame instead.
+    public func snapshotImage(scale: CGFloat = 2) -> CGImage? {
+        let w = Int(bounds.width * scale), h = Int(bounds.height * scale)
+        guard w > 0, h > 0,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                      | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        if options.spectrogram, let data = spectrogram, let renderer = spectrogramRenderer {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h,
+                                                                mipmapped: false)
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .shared
+            if let tex = renderer.device.makeTexture(descriptor: desc),
+               renderer.render(into: tex, viewport: viewport,
+                               shading: SpectrogramShading(power: intensityPower, maxValue: Double(data.maxValue()),
+                                                           colormap: colormap),
+                               clearColor: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)),
+               let pixels = ctx.data {
+                // Metal's row 0 is the top, as is a CGContext's backing store.
+                tex.getBytes(pixels, bytesPerRow: ctx.bytesPerRow,
+                             from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+            }
+        }
+        // Layer rendering expects a top-left origin, like the view.
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: scale, y: -scale)
+        contentLayer.render(in: ctx)
+        overlayLayer.render(in: ctx)   // the playhead layers are its sublayers
+        return ctx.makeImage()
     }
 
     /// Delegate for `contentLayer`. Core Animation hands a layer delegate a top-left-origin

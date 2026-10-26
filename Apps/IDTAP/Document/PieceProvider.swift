@@ -14,6 +14,8 @@ struct LoadedPiece {
     var display: DisplayPiece
     /// Pitch range to show initially (log2 Hz), from the raga's fundamental ± octaves.
     var initialLogFreqRange: ClosedRange<Double>
+    /// How far the view may scroll in pitch (log2 Hz).
+    var pitchLimits: ClosedRange<Double>
     /// The piece covers only this range of the recording (seconds into the file). Musical time
     /// 0 is `start`; the spectrogram and melograph are cropped and shifted to match.
     var excerpt: (start: Double, end: Double)?
@@ -22,6 +24,28 @@ struct LoadedPiece {
     var model: Piece?
     /// Core's display description, kept so edits can use `DisplayDescription.update`.
     var description: DisplayDescription?
+}
+
+extension LoadedPiece {
+    /// The web's opening view (EditorComponent / Renderer.vue): the first `initViewDur` 20 s,
+    /// across the default pitch range Sa−1.1…Sa+2.1 oct at `initYScale` 2, scrolled so the
+    /// middle of the pitches sung in that window is in the middle (`resetYScroll`).
+    static let openingSeconds = 20.0
+
+    static func pitchLimits(sa: Double) -> ClosedRange<Double> { (sa - 1.1)...(sa + 2.1) }
+
+    static func openingPitchWindow(_ display: DisplayPiece, sa: Double) -> ClosedRange<Double> {
+        let limits = pitchLimits(sa: sa)
+        let span = (limits.upperBound - limits.lowerBound) / 2
+        var lo = Double.infinity, hi = -Double.infinity
+        for t in display.trajectories where !t.isSilent {
+            guard let start = t.points.first?.t, start >= 0, start <= openingSeconds else { continue }
+            for p in t.points where p.lf.isFinite { lo = min(lo, p.lf); hi = max(hi, p.lf) }
+        }
+        let mid = lo <= hi ? (lo + hi) / 2 : sa
+        let bottom = min(max(mid - span / 2, limits.lowerBound), limits.upperBound - span)
+        return bottom...(bottom + span)
+    }
 }
 
 struct LoadedTrack: Identifiable {
@@ -78,11 +102,12 @@ extension LoadedPiece {
         }
         let lf = log2(max(fundamental, 20))
         let excerpt: (start: Double, end: Double)? = piece.excerptRange.flatMap { $0.end > $0.start ? $0 : nil }
+        let display = DisplayAdapter.displayPiece(from: description)
         return LoadedPiece(title: piece.title, duration: duration, fundamental: fundamental,
-                           tracks: tracks, score: score,
-                           display: DisplayAdapter.displayPiece(from: description),
-                           initialLogFreqRange: (lf - 1)...(lf + 2), excerpt: excerpt, model: piece,
-                           description: description)
+                           tracks: tracks, score: score, display: display,
+                           initialLogFreqRange: LoadedPiece.openingPitchWindow(display, sa: lf),
+                           pitchLimits: LoadedPiece.pitchLimits(sa: lf),
+                           excerpt: excerpt, model: piece, description: description)
     }
 }
 

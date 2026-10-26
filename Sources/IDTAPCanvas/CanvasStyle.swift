@@ -39,6 +39,8 @@ public struct CanvasStyle: @unchecked Sendable {
     /// `['#4089ff', '#ff4060', '#a640ff', '#83ff40']`.
     public var selectedTrackColors: [CGColor]
     public var background: CGColor
+    /// The pitch axis's own fill (the web's tan `axisColor`); nil uses `background`.
+    public var pitchAxisBackground: CGColor?
     public var sargamLineColor: CGColor
     /// Sa and Pa are 2 px, everything else 1 px (refreshSargamLines).
     public var sargamLineWidth: CGFloat = 1

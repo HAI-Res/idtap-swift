@@ -17,7 +17,7 @@ final class AppModel {
     var document: DocumentSession?
     var lastError: String?
 
-    init(client: IDTAPClientProtocol = IDTAPClient(),
+    init(client: IDTAPClientProtocol = AppModel.defaultClient(),
          pieces: PieceProvider = DefaultPieceProvider()) {
         self.client = DemoAwareClient(inner: client)
         self.pieces = DemoAwarePieceProvider(inner: pieces)
@@ -140,5 +140,14 @@ final class AppModel {
     func closeDocument() {
         document?.close()
         document = nil
+    }
+}
+
+extension AppModel {
+    /// The real client. `IDTAP_NO_KEYCHAIN=1` keeps the session in memory, so a scripted run
+    /// never stops at a keychain access prompt.
+    nonisolated static func defaultClient() -> IDTAPClientProtocol {
+        ProcessInfo.processInfo.environment["IDTAP_NO_KEYCHAIN"] != nil
+            ? IDTAPClient(tokenStore: MemoryTokenStore()) : IDTAPClient()
     }
 }
