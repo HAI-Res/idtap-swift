@@ -32,7 +32,7 @@ struct TimelineHost: View {
     }
 
     private var configuration: TimelineConfiguration {
-        TimelineConfiguration(
+        var c = TimelineConfiguration(
             displayPiece: document.piece?.display,
             spectrogram: document.spectrogram,
             melograph: document.melograph,
@@ -53,6 +53,8 @@ struct TimelineHost: View {
             legendText: document.legendText,
             pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },
             wheelScrollingEnabled: wheelScrolling)
+        c.showsPausedPlayheadLine = !document.isPlaying
+        return c
     }
 
     var body: some View {

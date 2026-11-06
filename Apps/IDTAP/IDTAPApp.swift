@@ -711,6 +711,53 @@ struct RootView: View {
                 exit(0)
                 #endif
             }
+            // IDTAP_PLOT_CLICK_TEST=1: show a synthetic spectrogram, click empty space on the plot
+            // in Select mode through NSApp.sendEvent, and log where the playhead went. Leaves the
+            // app running so IDTAP_SNAPSHOT can picture the result.
+            if env["IDTAP_PLOT_CLICK_TEST"] != nil {
+                #if canImport(AppKit)
+                let dur = doc.piece?.duration ?? 60
+                let rows = 361, cols = Int(dur * 100)
+                var bytes = Data(count: rows * cols)
+                bytes.withUnsafeMutableBytes { raw in
+                    let p = raw.bindMemory(to: UInt8.self)
+                    for i in 0..<p.count { p[i] = UInt8((i &* 2654435761) >> 24 & 0xff) }
+                }
+                doc.spectrogram = SpectrogramData(rows: rows, cols: cols, bytes: bytes,
+                                                  logFreqMin: log2(75), logFreqMax: log2(2400), duration: dur)
+                doc.showSpectrogram = true
+                try? await Task.sleep(for: .seconds(1.5))
+                NSApp.activate(ignoringOtherApps: true)
+                if let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let c = w.contentView {
+                    w.makeKeyAndOrderFront(nil)
+                    try? await Task.sleep(for: .milliseconds(500))
+                    func find(_ v: NSView) -> IDTAPCanvas.TimelineView? {
+                        if let t = v as? IDTAPCanvas.TimelineView { return t }
+                        for sub in v.subviews { if let f = find(sub) { return f } }
+                        return nil
+                    }
+                    if let tv = find(c) {
+                        // Low in the plot, between notes: empty space.
+                        let local = CGPoint(x: tv.bounds.width * 0.382, y: tv.bounds.height * 0.93)
+                        let expected = doc.viewport.time(forX: local.x, in: tv.bounds)
+                        let p = tv.convert(local, to: nil)
+                        let before = doc.playheadTime
+                        let viewBefore = doc.viewport.timeStart
+                        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                            if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [],
+                                                          timestamp: ProcessInfo.processInfo.systemUptime,
+                                                          windowNumber: w.windowNumber, context: nil,
+                                                          eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                                NSApp.sendEvent(e)
+                            }
+                            try? await Task.sleep(for: .milliseconds(80))
+                        }
+                        try? await Task.sleep(for: .milliseconds(500))
+                        log("plotclick: active=\(NSApp.isActive) mode=\(doc.editMode) clicked at t=\(String(format: "%.2f", expected)) → playhead \(String(format: "%.2f", before)) → \(String(format: "%.2f", doc.playheadTime)) style=\(doc.playheadStyle); view start \(String(format: "%.2f", viewBefore)) → \(String(format: "%.2f", doc.viewport.timeStart))")
+                    } else { log("plotclick: no timeline view") }
+                }
+                #endif
+            }
             if let out = env["IDTAP_SNAPSHOT"] {
                 #if canImport(AppKit)
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))

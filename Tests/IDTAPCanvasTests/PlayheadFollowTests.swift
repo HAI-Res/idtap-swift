@@ -51,3 +51,44 @@ final class PlayheadFollowTests: XCTestCase {
         XCTAssertEqual(view.viewport, before)
     }
 }
+
+/// While paused, a line marks the playhead's exact time (the block covers a whole second and
+/// dotted lines fade), in every style but `.none`; it jumps with the playhead.
+final class PausedPlayheadLineTests: XCTestCase {
+    private func makeView(_ style: PlayheadStyle) -> TimelineView {
+        let view = TimelineView(frame: CGRect(x: 0, y: 0, width: 1000, height: 400))
+        view.limits = ViewportLimits(duration: 60)
+        view.viewport = Viewport(timeStart: 0, timeEnd: 20, logFreqMin: 7, logFreqMax: 9)
+        view.playheadStyle = style
+        return view
+    }
+
+    func testPausedLineSitsAtTheExactTimeInEveryVisibleStyle() {
+        for style in [PlayheadStyle.block, .dotted] {
+            let view = makeView(style)
+            view.showsPausedPlayheadLine = true
+            view.playheadTime = 7.64
+            let frame = try? XCTUnwrap(view.playheadLineFrame, "\(style): no line while paused")
+            XCTAssertEqual(frame?.midX ?? -1, 382, accuracy: 1, "\(style): line not at 7.64 s")
+        }
+    }
+
+    func testNoLineWhilePlayingOrWithStyleNone() {
+        let playing = makeView(.block)
+        playing.showsPausedPlayheadLine = false
+        playing.playheadTime = 7.64
+        XCTAssertNil(playing.playheadLineFrame)
+        let none = makeView(.none)
+        none.showsPausedPlayheadLine = true
+        none.playheadTime = 7.64
+        XCTAssertNil(none.playheadLineFrame)
+    }
+
+    func testLineHiddenWhenThePlayheadIsOffScreen() {
+        let view = makeView(.block)
+        view.showsPausedPlayheadLine = true
+        view.playheadTime = 45
+        view.followsPlayhead = false
+        XCTAssertNil(view.playheadLineFrame)
+    }
+}

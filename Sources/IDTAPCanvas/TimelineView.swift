@@ -215,6 +215,11 @@ public final class TimelineView: TimelinePlatformView {
     public var contentLayerForTesting: CALayer? { contentLayer }
     private let overlayLayer = CALayer()
     private let blockPlayheadLayer = CALayer()
+    /// A crisp line at the playhead's exact time while playback is paused, so a click or a seek
+    /// shows where the playhead is (the block covers a whole second; dotted lines fade out).
+    private let playheadLineLayer = CALayer()
+    /// Set by the host while playback is paused. Ignored for `.none`.
+    public var showsPausedPlayheadLine = false { didSet { if showsPausedPlayheadLine != oldValue { updatePlayhead() } } }
     private var dotLayers: [CALayer] = []
     private var lastDotTime: Double = -.infinity
     private var lastBlockSecond: Double = .nan
@@ -273,6 +278,9 @@ public final class TimelineView: TimelinePlatformView {
         blockPlayheadLayer.backgroundColor = style.playheadColor.idtapWithAlpha(style.playheadAlpha)
         blockPlayheadLayer.isHidden = true
         overlayLayer.addSublayer(blockPlayheadLayer)
+        playheadLineLayer.actions = noImplicitActions
+        playheadLineLayer.isHidden = true
+        overlayLayer.addSublayer(playheadLineLayer)
 
         #if canImport(UIKit)
         isOpaque = true
@@ -627,6 +635,11 @@ public final class TimelineView: TimelinePlatformView {
         withoutImplicitAnimations {
             blockPlayheadLayer.backgroundColor = style.playheadColor.idtapWithAlpha(style.playheadAlpha)
             blockPlayheadLayer.isHidden = playheadStyle != .block
+            // 2 pt of the playhead colour with a 1 pt white edge each side: legible on the light
+            // plot and on a dark spectrogram alike.
+            playheadLineLayer.backgroundColor = style.playheadColor
+            playheadLineLayer.borderColor = CGColor(gray: 1, alpha: 0.85)
+            playheadLineLayer.borderWidth = 1
             for dot in dotLayers { dot.removeFromSuperlayer() }
             dotLayers.removeAll()
             lastDotTime = -.infinity
@@ -660,8 +673,20 @@ public final class TimelineView: TimelinePlatformView {
             withoutImplicitAnimations { blockPlayheadLayer.isHidden = true }
             emitDotIfDue()
         }
+        // The paused line jumps to each new time; it never travels.
+        let lineVisible = showsPausedPlayheadLine && playheadStyle != .none && viewport.containsTime(playheadTime)
+        withoutImplicitAnimations {
+            playheadLineLayer.isHidden = !lineVisible
+            if lineVisible {
+                let x = viewport.x(forTime: playheadTime, in: bounds)
+                playheadLineLayer.frame = CGRect(x: (x - 2).rounded(), y: bounds.minY, width: 4, height: bounds.height)
+            }
+        }
         if follow { followPlayheadIfNeeded() }
     }
+
+    /// Whether the paused playhead line is showing, and where (for tests).
+    var playheadLineFrame: CGRect? { playheadLineLayer.isHidden ? nil : playheadLineLayer.frame }
 
     private func emitDotIfDue() {
         guard playheadTime >= lastDotTime + dotInterval || playheadTime < lastDotTime else { return }

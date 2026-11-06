@@ -36,6 +36,8 @@ public struct TimelineConfiguration {
     public var selection: Set<String>
     public var limits: ViewportLimits?
     public var followsPlayhead: Bool
+    /// True while playback is paused: draw a line at the playhead's exact time.
+    public var showsPausedPlayheadLine: Bool = false
     public var dragHandles: [DragHandle] = []
     public var selectedHandleIndex: Int? = nil
     /// The loop / speed region in musical time, drawn as a translucent band.
@@ -191,6 +193,7 @@ public struct TimelineRepresentable {
         if view.colormap != c.colormap { view.colormap = c.colormap }
         if view.intensityPower != c.intensityPower { view.intensityPower = c.intensityPower }
         if view.followsPlayhead != c.followsPlayhead { view.followsPlayhead = c.followsPlayhead }
+        if view.showsPausedPlayheadLine != c.showsPausedPlayheadLine { view.showsPausedPlayheadLine = c.showsPausedPlayheadLine }
         // Setting the style redraws everything; the host builds a fresh (equal) value on every
         // update, so compare first or each scroll step draws twice.
         if view.style != c.style { view.style = c.style }

@@ -1039,7 +1039,9 @@ final class DocumentSession {
         let clamped = min(max(0, t), piece.duration)
         engine.seek(to: clamped)
         playheadTime = clamped
-        if followPlayhead { ensureVisible(clamped) }
+        // Only bring an off-screen playhead into view: a click on the plot must not move the
+        // picture out from under the pointer.
+        if followPlayhead, clamped < viewport.timeStart || clamped > viewport.timeEnd { ensureVisible(clamped) }
     }
 
     func nudge(by seconds: Double) { seek(to: playheadTime + seconds) }
