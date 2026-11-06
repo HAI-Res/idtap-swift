@@ -67,61 +67,30 @@ struct SettingsButton: View {
 }
 
 /// A horizontal scroll bar for the timeline that keeps the motion rule: the view (and the
-/// thumb, which is drawn from the view) only ever jumps.
+/// thumb, which is drawn from the view) only ever jumps. The arrows are SwiftUI buttons; the
+/// track and thumb are an AppKit view, like the overview strip, so mouse handling is AppKit's
+/// own (predictable, and the first click works in an inactive window).
 struct TimelineScrollBar: View {
     @Bindable var document: DocumentSession
 
     static let height: CGFloat = 18
     private var height: CGFloat { Self.height }
     private let arrowWidth: CGFloat = 22
-    private let minThumb: CGFloat = 28
 
-    /// Where the view started when the current thumb drag began.
-    @State private var dragStartTime: Double?
+    /// The track's frame in window-content coordinates (top-left origin), for IDTAP_SCROLLBAR_TEST.
+    @MainActor static var debugTrackFrame: CGRect = .zero
 
     var body: some View {
         let duration = max(document.piece?.duration ?? 0, 0.001)
         let span = min(document.viewport.timeSpan, duration)
-        let start = document.viewport.timeStart
         HStack(spacing: 0) {
             arrow("chevron.left", help: "Scroll left half a view ([)") { document.scrollView(byFraction: -0.5) }
-            GeometryReader { geo in
-                let track = geo.size.width
-                let thumbW = min(max(track * span / duration, minThumb), track)
-                let travel = max(track - thumbW, 1)
-                let scrollable = max(duration - span, 0)
-                let thumbX = scrollable > 0 ? travel * start / scrollable : 0
-                ZStack(alignment: .leading) {
-                    // The track: a click beside the thumb pages one view that way.
-                    Rectangle().fill(Color(white: 0.86))
-                        .contentShape(Rectangle())
-                        .onTapGesture { location in
-                            document.scrollView(byFraction: location.x < thumbX ? -1 : 1)
-                        }
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color(white: dragStartTime == nil ? 0.55 : 0.42))
-                        .frame(width: thumbW, height: height - 6)
-                        .offset(x: thumbX)
-                        .gesture(
-                            DragGesture(minimumDistance: 1)
-                                .onChanged { value in
-                                    let origin = dragStartTime ?? start
-                                    if dragStartTime == nil { dragStartTime = start }
-                                    guard scrollable > 0 else { return }
-                                    // Quarter-view steps: the plot jumps, never slides.
-                                    let raw = origin + Double(value.translation.width / travel) * scrollable
-                                    let step = max(span / 4, 0.001)
-                                    let snapped = min(max((raw / step).rounded() * step, 0), scrollable)
-                                    if abs(snapped - document.viewport.timeStart) > step / 100 {
-                                        document.centerViewport(on: snapped + span / 2)
-                                    }
-                                }
-                                .onEnded { _ in dragStartTime = nil }
-                        )
-                        .help(timeRange(start, start + span))
-                }
+            ScrollTrackRepresentable(
+                duration: duration, start: document.viewport.timeStart, span: span,
+                onSetStart: { s in document.centerViewport(on: s + span / 2) },
+                onPage: { direction in document.scrollView(byFraction: Double(direction)) })
                 .frame(height: height)
-            }
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Self.debugTrackFrame = $0 }
             arrow("chevron.right", help: "Scroll right half a view (])") { document.scrollView(byFraction: 0.5) }
         }
         .frame(height: height)
@@ -138,9 +107,98 @@ struct TimelineScrollBar: View {
         .buttonStyle(.plain)
         .help(help)
     }
+}
 
-    private func timeRange(_ a: Double, _ b: Double) -> String {
-        func f(_ t: Double) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
-        return "Showing \(f(a))–\(f(b)). Drag to move the view."
+#if os(macOS)
+import AppKit
+
+struct ScrollTrackRepresentable: NSViewRepresentable {
+    var duration: Double
+    var start: Double
+    var span: Double
+    var onSetStart: (Double) -> Void
+    var onPage: (Int) -> Void
+
+    func makeNSView(context: Context) -> ScrollTrackView { ScrollTrackView() }
+
+    func updateNSView(_ view: ScrollTrackView, context: Context) {
+        view.onSetStart = onSetStart
+        view.onPage = onPage
+        view.set(duration: duration, start: start, span: span)
     }
 }
+
+/// The scroll bar's track and thumb. A press on the thumb drags it: the view moves in
+/// quarter-view steps (each step one jump). A press beside the thumb pages one view that way.
+final class ScrollTrackView: NSView {
+    var onSetStart: ((Double) -> Void)?
+    var onPage: ((Int) -> Void)?
+
+    private(set) var duration: Double = 1
+    private(set) var start: Double = 0
+    private(set) var span: Double = 1
+    private var drag: (x: CGFloat, start: Double)?
+    private let minThumb: CGFloat = 28
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func set(duration: Double, start: Double, span: Double) {
+        guard duration != self.duration || start != self.start || span != self.span else { return }
+        self.duration = duration; self.start = start; self.span = span
+        toolTip = "Showing \(clock(start))–\(clock(start + span)). Drag the thumb, or click beside it to page."
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private var scrollable: Double { max(duration - span, 0) }
+
+    var thumbRect: CGRect {
+        let w = min(max(bounds.width * CGFloat(span / duration), minThumb), bounds.width)
+        let travel = max(bounds.width - w, 0)
+        let x = scrollable > 0 ? travel * CGFloat(start / scrollable) : 0
+        return CGRect(x: x, y: 3, width: w, height: max(bounds.height - 6, 2))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: 0.86, alpha: 1).setFill()
+        bounds.fill()
+        NSColor(white: drag == nil ? 0.55 : 0.42, alpha: 1).setFill()
+        NSBezierPath(roundedRect: thumbRect, xRadius: 4, yRadius: 4).fill()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(thumbRect, cursor: drag == nil ? .openHand : .closedHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let thumb = thumbRect
+        if thumb.insetBy(dx: -2, dy: -bounds.height).contains(p) {
+            drag = (p.x, start)
+            needsDisplay = true
+        } else {
+            onPage?(p.x < thumb.minX ? -1 : 1)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let drag, scrollable > 0 else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let travel = max(bounds.width - thumbRect.width, 1)
+        let raw = drag.start + Double((p.x - drag.x) / travel) * scrollable
+        // Quarter-view steps: the plot jumps, never slides.
+        let step = max(span / 4, 0.001)
+        let snapped = min(max((raw / step).rounded() * step, 0), scrollable)
+        if abs(snapped - start) > step / 100 { onSetStart?(snapped) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        drag = nil
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func clock(_ t: Double) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
+}
+#endif

@@ -172,7 +172,9 @@ public final class TimelineView: TimelinePlatformView {
 
     // MARK: - Playhead
 
-    public var playheadTime: Double = 0 { didSet { updatePlayhead() } }
+    /// Only a playhead that moved can pull the viewport after it (`followsPlayhead`); a redraw
+    /// or a viewport change never does, so the view can be navigated away from a paused playhead.
+    public var playheadTime: Double = 0 { didSet { updatePlayhead(follow: playheadTime != oldValue) } }
     public var playheadStyle: PlayheadStyle = .block { didSet { rebuildPlayhead() } }
     /// Seconds between dotted-playhead lines, and how long each takes to fade out.
     public var dotInterval: Double = 0.25
@@ -624,7 +626,7 @@ public final class TimelineView: TimelinePlatformView {
 
     /// The block playhead moves once per second, to `floor(time)`; the dotted playhead adds a
     /// line every `dotInterval` and fades it out. Nothing here interpolates a position.
-    private func updatePlayhead() {
+    private func updatePlayhead(follow: Bool = false) {
         defer { disableImplicitActionsEverywhere() }
         guard bounds.width > 1 else { return }
         switch playheadStyle {
@@ -647,7 +649,7 @@ public final class TimelineView: TimelinePlatformView {
             withoutImplicitAnimations { blockPlayheadLayer.isHidden = true }
             emitDotIfDue()
         }
-        followPlayheadIfNeeded()
+        if follow { followPlayheadIfNeeded() }
     }
 
     private func emitDotIfDue() {

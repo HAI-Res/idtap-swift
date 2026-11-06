@@ -420,6 +420,124 @@ struct RootView: View {
             if env["IDTAP_PLAY"] != nil { doc.togglePlay() }
             // IDTAP_SNAPSHOT=path writes a PNG of the window after `IDTAP_SNAPSHOT_DELAY`
             // seconds (default 3), through the real view hierarchy, and exits.
+            // IDTAP_SCROLLBAR_TEST=1: switch to the scroll bar, check a scroll away from the paused
+            // playhead sticks, then click the right arrow, click the track beside the thumb and drag
+            // the thumb, all through NSApp.sendEvent (the path a real mouse takes; a click on a mode
+            // tile is the control). Exit 0 if the control worked and all four moved the view and
+            // it stayed moved for a second.
+            if env["IDTAP_SCROLLBAR_TEST"] != nil {
+                #if canImport(AppKit)
+                // First the overview strip (the default): a click near its right end must move the
+                // view there and leave it there.
+                UserDefaults.standard.removeObject(forKey: TimelineNavigator.storageKey)
+                try? await Task.sleep(for: .seconds(1.5))
+                if let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let c = w.contentView {
+                    NSApp.activate(ignoringOtherApps: true)
+                    w.makeKeyAndOrderFront(nil)
+                    try? await Task.sleep(for: .milliseconds(500))
+                    func find(_ v: NSView) -> NSView? {
+                        if v is OverviewStripView { return v }
+                        for sub in v.subviews { if let f = find(sub) { return f } }
+                        return nil
+                    }
+                    if let strip = find(c) {
+                        let r = strip.convert(strip.bounds, to: nil)   // window coordinates
+                        let p = NSPoint(x: r.maxX - 20, y: r.midY)
+                        let before = doc.viewport.timeStart
+                        let hit = c.superview?.hitTest(p)
+                        log("sbtest: overview rect(window)=\(r) click at \(p) hits \(hit.map { String(describing: type(of: $0)) } ?? "nil") app active=\(NSApp.isActive)")
+                        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                            if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [],
+                                                          timestamp: ProcessInfo.processInfo.systemUptime,
+                                                          windowNumber: w.windowNumber, context: nil,
+                                                          eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                                NSApp.sendEvent(e)
+                            }
+                            try? await Task.sleep(for: .milliseconds(60))
+                        }
+                        try? await Task.sleep(for: .milliseconds(1000))
+                        let ok = doc.viewport.timeStart > before + 1
+                        log("sbtest: \(ok ? "ok  " : "FAIL") overview click near the end: start \(String(format: "%.2f", before)) → \(String(format: "%.2f", doc.viewport.timeStart)) after 1 s")
+                        if !ok { exit(4) }
+                    } else { log("sbtest: FAIL no overview strip"); exit(4) }
+                    doc.scrollView(byFraction: -10)
+                }
+                UserDefaults.standard.set(TimelineNavigator.scrollBar.rawValue, forKey: TimelineNavigator.storageKey)
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                      let content = window.contentView else { log("sbtest: no window"); exit(2) }
+                // An inactive window spends the first click on activation, so be frontmost first.
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                try? await Task.sleep(for: .milliseconds(500))
+                log("sbtest: app active=\(NSApp.isActive) window key=\(window.isKeyWindow)")
+                let track = TimelineScrollBar.debugTrackFrame
+                log("sbtest: track=\(track) content=\(content.bounds) flipped=\(content.isFlipped) duration=\(doc.piece?.duration ?? 0)")
+                guard track.width > 10 else { log("sbtest: FAIL scroll bar not laid out"); exit(3) }
+                @MainActor func windowPoint(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+                    let p = content.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: content.bounds.height - y)
+                    return content.convert(p, to: nil)
+                }
+                @MainActor func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+                    if let e = NSEvent.mouseEvent(with: type, location: windowPoint(x, y), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil,
+                                                  eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                        NSApp.sendEvent(e)
+                    }
+                }
+                @MainActor func click(_ x: CGFloat, _ y: CGFloat) async {
+                    mouse(.leftMouseDown, x, y); try? await Task.sleep(for: .milliseconds(60))
+                    // Wait a second so a view pulled back afterwards counts as not moved.
+                    mouse(.leftMouseUp, x, y); try? await Task.sleep(for: .milliseconds(1000))
+                }
+                var moved = 0
+                @MainActor func report(_ step: String, _ before: Double) {
+                    let after = doc.viewport.timeStart
+                    if abs(after - before) > 0.01 { moved += 1 }
+                    log("sbtest: \(abs(after - before) > 0.01 ? "ok  " : "FAIL") \(step): start \(String(format: "%.2f", before)) → \(String(format: "%.2f", after)) (span \(String(format: "%.2f", doc.viewport.timeSpan)))")
+                }
+                let y = track.midY
+                // Control: the same synthetic click on a mode tile, so a failure below is the bar's.
+                let modeBefore = doc.editMode
+                await click(113, 67)
+                // An inactive window rightly spends a first click on activation; macOS may refuse to
+                // bring a terminal-launched app forward, so the control only counts when active.
+                let tileWorked = doc.editMode != modeBefore || !NSApp.isActive
+                log("sbtest: \(doc.editMode != modeBefore ? "ok  " : (NSApp.isActive ? "FAIL" : "skip")) control — Draw tile click: mode \(modeBefore) → \(doc.editMode)\(NSApp.isActive ? "" : " (app not frontmost)")")
+                doc.editMode = modeBefore
+                // 0. A view moved away from the paused playhead stays there (follow-playhead used
+                // to pull it straight back on the next redraw).
+                var before = doc.viewport.timeStart
+                doc.scrollView(byFraction: 0.5)
+                try? await Task.sleep(for: .milliseconds(1000))
+                report("scroll away from a paused playhead sticks for 1 s", before)
+                doc.scrollView(byFraction: -10)
+                try? await Task.sleep(for: .milliseconds(300))
+                // 1. The right arrow sits just past the track's right edge.
+                before = doc.viewport.timeStart
+                await click(track.maxX + 11, y)
+                report("right arrow", before)
+                // 2. The track, near its right end (beside the thumb).
+                before = doc.viewport.timeStart
+                await click(track.maxX - 4, y)
+                report("track click (page right)", before)
+                // 3. Drag the thumb back to the left by half the track.
+                doc.scrollView(byFraction: -10)   // start of the piece; the thumb sits at the left
+                try? await Task.sleep(for: .milliseconds(300))
+                before = doc.viewport.timeStart
+                let x0 = track.minX + 8
+                mouse(.leftMouseDown, x0, y); try? await Task.sleep(for: .milliseconds(60))
+                for i in 1...10 {
+                    mouse(.leftMouseDragged, x0 + CGFloat(i) * track.width / 20, y)
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+                mouse(.leftMouseUp, x0 + track.width / 2, y); try? await Task.sleep(for: .milliseconds(1000))
+                report("thumb drag right by half the track", before)
+                UserDefaults.standard.removeObject(forKey: TimelineNavigator.storageKey)
+                exit(tileWorked && moved == 4 ? 0 : 4)
+                #endif
+            }
             // IDTAP_KEY_TEST=1: focus a text field and type into it through NSApp.sendEvent, the
             // path a real key press takes, then report whether the field got the keys or the
             // editor's shortcuts took them.

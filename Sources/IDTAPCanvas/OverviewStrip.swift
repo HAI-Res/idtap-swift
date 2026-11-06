@@ -383,6 +383,10 @@ public final class OverviewStripView: TimelinePlatformView {
     }
 
     #if canImport(AppKit)
+    /// Navigation, not editing: the first click in an inactive window acts too, instead of
+    /// only bringing the window forward.
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     /// An open hand over the box (drag it), a pointing hand elsewhere (click to jump), so the
     /// strip reads as something you can work.
     public override func resetCursorRects() {
