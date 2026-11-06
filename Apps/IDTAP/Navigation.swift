@@ -169,8 +169,11 @@ final class WindowModel: Identifiable {
 
     /// Save, then leave. Stays put if the save did not go through (its message shows in the
     /// editor's mode row).
-    func saveAndContinueNavigation() async {
-        guard let nav = pendingNavigation, let doc = document else { return }
+    ///
+    /// The prompt's buttons pass the navigation they were shown for: SwiftUI dismisses the
+    /// prompt (which clears `pendingNavigation`) before the button's task runs.
+    func saveAndContinueNavigation(_ shown: PendingNavigation? = nil) async {
+        guard let nav = shown ?? pendingNavigation, let doc = document else { return }
         pendingNavigation = nil
         await doc.save()
         if doc.isDirty {
@@ -181,8 +184,8 @@ final class WindowModel: Identifiable {
     }
 
     /// Leave without saving; the edits remain as the piece's draft.
-    func discardAndContinueNavigation() async {
-        guard let nav = pendingNavigation else { return }
+    func discardAndContinueNavigation(_ shown: PendingNavigation? = nil) async {
+        guard let nav = shown ?? pendingNavigation else { return }
         pendingNavigation = nil
         await perform(nav)
     }

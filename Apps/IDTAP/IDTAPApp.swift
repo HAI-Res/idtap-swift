@@ -244,6 +244,27 @@ struct RootView: View {
     /// The scripted IDTAP_* checks run once per launch, in the first window, not in every window.
     @MainActor static var debugHooksRan = false
 
+    #if os(macOS)
+    /// Click a button of the prompt sheet on `nsWindow` the way a mouse does (performClick on
+    /// the real NSButton), so the scripted checks go through SwiftUI's own alert handling.
+    /// Waits up to 2 s for the sheet; false if the sheet or the button never appeared.
+    @MainActor static func clickPromptButton(_ title: String, on nsWindow: NSWindow?) async -> Bool {
+        func button(in v: NSView) -> NSButton? {
+            if let b = v as? NSButton, b.title == title { return b }
+            for sub in v.subviews { if let f = button(in: sub) { return f } }
+            return nil
+        }
+        for _ in 0..<80 {
+            if let sheet = nsWindow?.attachedSheet, let content = sheet.contentView, let b = button(in: content) {
+                b.performClick(nil)
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return false
+    }
+    #endif
+
     private var unsavedTitle: String {
         "Unsaved changes. " + (window.pendingNavigation?.question ?? "")
     }
@@ -266,10 +287,11 @@ struct RootView: View {
             set: { if !$0 { window.cancelNavigation() } }
         )) {
             let verb = window.pendingNavigation?.verb ?? "Go"
+            // Read the navigation now: dismissing the prompt clears it before the task runs.
             if window.document?.canSave == true {
-                Button("Save and \(verb)") { Task { await window.saveAndContinueNavigation() } }
+                Button("Save and \(verb)") { let nav = window.pendingNavigation; Task { await window.saveAndContinueNavigation(nav) } }
             }
-            Button("\(verb) Without Saving") { Task { await window.discardAndContinueNavigation() } }
+            Button("\(verb) Without Saving") { let nav = window.pendingNavigation; Task { await window.discardAndContinueNavigation(nav) } }
             Button("Cancel", role: .cancel) { window.cancelNavigation() }
         } message: {
             Text("Your edits are kept as a draft on this Mac and offered again when you reopen the piece.")
@@ -541,8 +563,9 @@ struct RootView: View {
                     w2.document?.isDirty = true
                     nsw2.performClose(nil)
                     check("close with unsaved edits asks first", w2.pendingNavigation?.kind == .closeWindow && nsw2.isVisible)
-                    await w2.discardAndContinueNavigation()
-                    try? await Task.sleep(for: .milliseconds(600))
+                    let clicked = await Self.clickPromptButton("Close Without Saving", on: nsw2)
+                    try? await Task.sleep(for: .milliseconds(800))
+                    check("the prompt's Close Without Saving button was clicked", clicked)
                     check("close without saving closes that window", !nsw2.isVisible && app.windows.count == 1 && app.windows.first === first)
                 }
                 // Quit with unsaved edits in two windows: each is asked in turn.
@@ -557,13 +580,14 @@ struct RootView: View {
                 let askedFirst = app.windows.filter { $0.pendingNavigation?.kind == .quit }
                 check("quit asks in one window at a time", askedFirst.count == 1)
                 guard ok, let one = askedFirst.first else { exit(4) }
-                await one.discardAndContinueNavigation()   // quits again: the next window is asked
-                try? await Task.sleep(for: .milliseconds(600))
+                let clickedQuit1 = await Self.clickPromptButton("Quit Without Saving", on: one.nsWindow)
+                try? await Task.sleep(for: .milliseconds(800))   // quits again: the next window is asked
+                check("the first window's Quit Without Saving button was clicked", clickedQuit1)
                 let askedNext = app.windows.filter { $0.pendingNavigation?.kind == .quit }
                 check("then the other window is asked", askedNext.count == 1 && askedNext.first !== one)
                 guard ok, let other = askedNext.first else { exit(4) }
                 log("mw: quitting without saving in the second window too")
-                await other.discardAndContinueNavigation()   // nothing unsaved is left: the app quits
+                _ = await Self.clickPromptButton("Quit Without Saving", on: other.nsWindow)   // nothing unsaved is left: the app quits
                 try? await Task.sleep(for: .seconds(2))
                 log("mw: FAIL still running after both windows answered Quit")
                 exit(5)
@@ -974,8 +998,9 @@ struct RootView: View {
                 window.cancelNavigation()
                 check("stay", window.pendingNavigation == nil && window.currentPage == .piece(summary))
                 await window.showLibrary()
-                await window.discardAndContinueNavigation()
-                check("go without saving", window.currentPage == .library && window.pendingNavigation == nil)
+                let clickedGo = await Self.clickPromptButton("Go Without Saving", on: window.nsWindow)
+                try? await Task.sleep(for: .milliseconds(800))
+                check("go without saving (the prompt's button)", clickedGo && window.currentPage == .library && window.pendingNavigation == nil)
                 await window.open(summary)
                 check("reopen from recent", window.currentPage == .piece(summary) && app.recent.first?.id == summary.id)
 
