@@ -17,6 +17,14 @@ final class AppModel {
     var document: DocumentSession?
     var lastError: String?
 
+    // Navigation between the library and pieces (see Navigation.swift).
+    var backStack: [Page] = []
+    var forwardStack: [Page] = []
+    var recent: [TranscriptionSummary] = AppModel.loadRecent()
+    /// A navigation waiting on the unsaved-changes prompt.
+    var pendingNavigation: PendingNavigation?
+    var isNavigating = false
+
     init(client: IDTAPClientProtocol = AppModel.defaultClient(),
          pieces: PieceProvider = DefaultPieceProvider()) {
         self.client = DemoAwareClient(inner: client)
@@ -59,7 +67,9 @@ final class AppModel {
         await client.signOut()
         user = nil
         library = []
-        document = nil
+        closeDocument()
+        backStack = []
+        forwardStack = []
     }
 
     var libraryFromCache = false
@@ -80,14 +90,23 @@ final class AppModel {
         }
     }
 
+    /// Open a piece as a new page (history and recents are recorded). See Navigation.swift.
     func open(_ summary: TranscriptionSummary) async {
+        await navigate(to: .piece(summary))
+    }
+
+    /// Load a piece into the editor without touching history. False if it failed to load.
+    func loadDocument(_ summary: TranscriptionSummary) async -> Bool {
         let session = DocumentSession(summary: summary, client: client, pieces: pieces)
         document = session
         await session.load()
         if let err = session.loadError {
             lastError = err
             document = nil
+            return false
         }
+        noteRecent(summary)
+        return true
     }
 
     // MARK: Library management (owner/editor rules mirror the server; see IDTAPAPI HANDOFF)

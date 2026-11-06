@@ -26,6 +26,25 @@ struct LibraryView: View {
             }
             .padding(12)
             Divider()
+            if !model.recent.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Label("Recent", systemImage: "clock").foregroundStyle(.secondary)
+                        ForEach(model.recent.prefix(6)) { s in
+                            Button { Task { await model.open(s) } } label: {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(s.title).lineLimit(1)
+                                    if let raga = s.ragaName { Text(raga).font(.caption).foregroundStyle(.secondary) }
+                                }
+                                .frame(maxWidth: 200, alignment: .leading)
+                            }
+                            .help("Open \(s.title)")
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                }
+                Divider()
+            }
             if model.user == nil {
                 VStack(spacing: 16) {
                     ContentUnavailableView("Sign in to see transcriptions",

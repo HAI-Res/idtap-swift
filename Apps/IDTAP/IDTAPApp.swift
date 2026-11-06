@@ -21,11 +21,9 @@ struct IDTAPApp: App {
         #if os(macOS)
         .windowStyle(.titleBar)
         .commands {
-            // What the web-style nav strip used to hold: the library, the web app, the account.
+            // What the web-style nav strip used to hold: the web app and the account. Moving
+            // between pages is in the Go menu.
             CommandGroup(replacing: .newItem) {
-                Button("Transcription Library") { model.closeDocument() }
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
-                    .disabled(model.document == nil)
                 Button("Open in swara.studio") {
                     let id = model.document?.summary.id
                     let path = id.map { "editor?id=\($0)&t=\(Int(model.document?.playheadTime ?? 0))" } ?? ""
@@ -39,6 +37,20 @@ struct IDTAPApp: App {
                 } else {
                     Button("Sign In…") { Task { await model.signIn() } }
                 }
+            }
+            CommandMenu("Go") {
+                Button(model.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await model.goBack() } }
+                    .keyboardShortcut("[", modifiers: [.command])
+                    .disabled(!model.canGoBack)
+                Button(model.forwardStack.last.map { "Forward to \($0.title)" } ?? "Forward") { Task { await model.goForward() } }
+                    .keyboardShortcut("]", modifiers: [.command])
+                    .disabled(!model.canGoForward)
+                Divider()
+                Button("Transcription Library") { Task { await model.showLibrary() } }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                    .disabled(model.currentPage == .library || model.isNavigating)
+                Menu("Recent Transcriptions") { RecentItems().environment(model) }
+                    .disabled(model.recent.isEmpty)
             }
             CommandMenu("Mode") {
                 ForEach(Array(ModeRow.modes.enumerated()), id: \.offset) { i, info in
@@ -161,13 +173,32 @@ struct IDTAPApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
+    private var unsavedTitle: String {
+        let to = model.pendingNavigation.map { $0.page == .library ? "the library" : "“\($0.page.title)”" } ?? ""
+        return "Unsaved changes. Go to \(to)?"
+    }
+
     var body: some View {
         Group {
             if let doc = model.document {
                 EditorScreen(document: doc)
             } else {
                 LibraryView()
+                    .navigationTitle("Transcriptions")
             }
+        }
+        .toolbar { NavigationToolbar() }
+        .alert(unsavedTitle, isPresented: Binding(
+            get: { model.pendingNavigation != nil },
+            set: { if !$0 { model.cancelNavigation() } }
+        )) {
+            if model.document?.canSave == true {
+                Button("Save and Go") { Task { await model.saveAndContinueNavigation() } }
+            }
+            Button("Go Without Saving") { Task { await model.discardAndContinueNavigation() } }
+            Button("Stay", role: .cancel) { model.cancelNavigation() }
+        } message: {
+            Text("Your edits are kept as a draft on this Mac and offered again when you reopen the piece.")
         }
         .alert("Something went wrong", isPresented: Binding(
             get: { model.lastError != nil },
@@ -456,6 +487,39 @@ struct RootView: View {
                 }
                 exit(0)
                 #endif
+            }
+            // IDTAP_NAV_TEST=1: walk the page history (library ↔ piece, back, forward, the
+            // unsaved-changes prompt) and log each state, then exit 0 if every step held.
+            if env["IDTAP_NAV_TEST"] != nil {
+                var ok = true
+                @MainActor func check(_ step: String, _ cond: Bool) {
+                    ok = ok && cond
+                    log("nav: \(cond ? "ok  " : "FAIL") \(step) page=\(model.currentPage.title) back=\(model.backStack.map(\.title)) fwd=\(model.forwardStack.map(\.title)) recent=\(model.recent.count)")
+                }
+                check("opened", model.currentPage == .piece(summary) && model.backStack == [.library])
+                await model.showLibrary()
+                check("library", model.currentPage == .library && model.document == nil && model.canGoBack)
+                await model.goBack()
+                check("back to piece", model.currentPage == .piece(summary) && model.canGoForward)
+                await model.goForward()
+                check("forward to library", model.currentPage == .library && !model.canGoForward)
+                await model.goBack()
+                if let d = model.document, let t = d.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                    d.selectTrajectory(t.id, extend: false)
+                    d.deleteSelection()
+                }
+                // The demo has no editable model; mark it dirty so the prompt path is exercised.
+                if let d = model.document, !d.isDirty { log("nav: (piece not editable; marking it dirty)"); d.isDirty = true }
+                await model.showLibrary()
+                check("dirty → prompt, still on piece", model.pendingNavigation != nil && model.currentPage == .piece(summary))
+                model.cancelNavigation()
+                check("stay", model.pendingNavigation == nil && model.currentPage == .piece(summary))
+                await model.showLibrary()
+                await model.discardAndContinueNavigation()
+                check("go without saving", model.currentPage == .library && model.pendingNavigation == nil)
+                await model.open(summary)
+                check("reopen from recent", model.currentPage == .piece(summary) && model.recent.first?.id == summary.id)
+                exit(ok ? 0 : 4)
             }
             if let secs = env["IDTAP_EXIT_AFTER"].flatMap(Double.init) {
                 try? await Task.sleep(for: .seconds(secs))
