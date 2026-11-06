@@ -523,6 +523,75 @@ struct RootView: View {
             if env["IDTAP_PLAY"] != nil { doc.togglePlay() }
             // IDTAP_SNAPSHOT=path writes a PNG of the window after `IDTAP_SNAPSHOT_DELAY`
             // seconds (default 3), through the real view hierarchy, and exits.
+            // IDTAP_DRAG_TEST=1 (with IDTAP_PIECE=<editable piece>): select a trajectory, drag one
+            // of its dots with real mouse events (press on the dot, move, release), and log which
+            // trajectories' start or end times changed. Only the dragged one and the neighbour
+            // across the moved boundary should.
+            if env["IDTAP_DRAG_TEST"] != nil {
+                #if canImport(AppKit)
+                NSApp.activate(ignoringOtherApps: true)
+                try? await Task.sleep(for: .milliseconds(800))
+                guard let nsw = window.nsWindow, let m0 = doc.piece?.model else { log("drag: no window or model"); exit(2) }
+                func find(_ v: NSView) -> IDTAPCanvas.TimelineView? {
+                    if let t = v as? IDTAPCanvas.TimelineView { return t }
+                    for sub in v.subviews { if let f = find(sub) { return f } }
+                    return nil
+                }
+                guard let tv = nsw.contentView.flatMap(find) else { log("drag: no timeline"); exit(2) }
+                @MainActor func spans() -> [String: (Double, Double)] {
+                    var out: [String: (Double, Double)] = [:]
+                    for t in doc.piece?.display.trajectories ?? [] {
+                        if let a = t.points.first?.t, let b = t.points.last?.t { out[t.id] = (a, b) }
+                    }
+                    return out
+                }
+                @MainActor func mouse(_ type: NSEvent.EventType, _ p: CGPoint) {
+                    let w = tv.convert(p, to: nil)
+                    if let e = NSEvent.mouseEvent(with: type, location: w, modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: nsw.windowNumber, context: nil,
+                                                  eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                        NSApp.sendEvent(e)
+                    }
+                }
+                var allOK = true
+                // IDTAP_DRAG_MAGNET=0 runs the same drags with Sargam Magnet off (the other path).
+                if env["IDTAP_DRAG_MAGNET"] == "0" { doc.sargamMagnet = false }
+                log("drag: sargam magnet \(doc.sargamMagnet ? "on" : "off")")
+                for (label, phraseIdx, trajIdx, dotLast, dx) in [("end dot of phrase 1, trajectory 3 → right", 0, 2, true, CGFloat(40)),
+                                                                 ("start dot of phrase 2, trajectory 4 → left", 1, 3, false, CGFloat(-40))] {
+                    guard let m = doc.piece?.model, m.phraseGrid[0].indices.contains(phraseIdx) else { continue }
+                    let target = m.phraseGrid[0][phraseIdx].trajectories[trajIdx]
+                    doc.editMode = .select
+                    doc.selectTrajectory(target.uniqueId, extend: false)
+                    try? await Task.sleep(for: .milliseconds(500))
+                    let handles = doc.dragHandles
+                    guard let h = dotLast ? handles.last : handles.first else { log("drag: no handles"); allOK = false; continue }
+                    let before = spans()
+                    let p0 = CGPoint(x: tv.viewport.x(forTime: h.time, in: tv.bounds), y: tv.viewport.y(forLogFreq: h.logFreq, in: tv.bounds))
+                    mouse(.leftMouseDown, p0); try? await Task.sleep(for: .milliseconds(60))
+                    for i in 1...8 { mouse(.leftMouseDragged, CGPoint(x: p0.x + dx * CGFloat(i) / 8, y: p0.y)); try? await Task.sleep(for: .milliseconds(30)) }
+                    mouse(.leftMouseUp, CGPoint(x: p0.x + dx, y: p0.y))
+                    try? await Task.sleep(for: .milliseconds(700))
+                    let after = spans()
+                    var changed: [String] = []
+                    for (id, b) in before.sorted(by: { $0.value.0 < $1.value.0 }) {
+                        guard let a = after[id] else { changed.append("\(id) gone"); continue }
+                        if abs(a.0 - b.0) > 1e-6 || abs(a.1 - b.1) > 1e-6 {
+                            changed.append(String(format: "%@ %.3f–%.3f → %.3f–%.3f", id, b.0, b.1, a.0, a.1))
+                        }
+                    }
+                    let ok = changed.count == 2 && changed.contains { $0.hasPrefix(target.uniqueId) }
+                    allOK = allOK && ok
+                    log("drag: \(ok ? "ok  " : "FAIL") \(label): dot \(h.index) at \(String(format: "%.3f", h.time)) s; \(changed.count) trajectories changed (want 2)")
+                    for c in changed { log("drag:      \(c)") }
+                    if doc.isDirty { doc.undo() }
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+                _ = m0
+                exit(allOK ? 0 : 4)
+                #endif
+            }
             // IDTAP_MULTIWINDOW_TEST=1: open a second piece in a new window, then check one
             // window per piece, one piece playing at a time, the close prompt, and quitting
             // with unsaved edits in two windows (each asked in turn; then the app quits, exit 0).
