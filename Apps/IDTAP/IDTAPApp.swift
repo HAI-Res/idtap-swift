@@ -14,6 +14,7 @@ struct IDTAPApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private var model: AppModel { appDelegate.model }
     @AppStorage(Instructions.storageKey) private var showInstructions = false
+    @AppStorage(Inspector.storageKey) private var inspectorShown = true
     #else
     @State private var model = AppModel()
     #endif
@@ -44,6 +45,10 @@ struct IDTAPApp: App {
                 } else {
                     Button("Sign In…") { Task { await model.signIn() } }
                 }
+            }
+            CommandGroup(after: .toolbar) {
+                Toggle("Show Inspector", isOn: $inspectorShown)
+                    .keyboardShortcut("0", modifiers: [.command, .option])
             }
             CommandGroup(before: .help) {
                 Toggle("Show Instructions", isOn: $showInstructions)

@@ -1,49 +1,89 @@
 import SwiftUI
 import IDTAPCore
 
-/// The web's right-hand control box (#202621, 240 pt): checkbox rows, Reset Audio / Save, the
-/// saved time, then the trajectory-select panel with its shape tiles.
+/// The right-hand panel, in labelled sections: Playback, Snapping, (Vocal), Save, Shape, and
+/// a collapsible keyboard and mouse reference.
 struct ControlBoxView: View {
     @Bindable var document: DocumentSession
-    @State private var showInstructions = false
+    @AppStorage("studio.swara.idtap.keysReferenceOpen") private var keysOpen = false
+
+    private var isVocal: Bool {
+        document.piece?.tracks.contains(where: { $0.instrument == .vocalMale || $0.instrument == .vocalFemale }) == true
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                section("Playback")
                 row("Loop", isOn: $document.loopEnabled)
                 InstructionLine(text: "Repeat the loop region while playing. Set the region in Loop mode.")
                 row("Playhead Return", isOn: $document.playheadReturn)
                 InstructionLine(text: "When you pause, the playhead jumps back to where you pressed play.")
+                Button("Back to Start") { document.seek(to: 0) }
+                    .buttonStyle(WebButtonStyle())
+                    .help("Move the playhead to the beginning of the piece")
+
+                section("Snapping")
                 row("Meter Magnet", isOn: $document.meterMagnet)
                 InstructionLine(text: "Arrow-key nudges of a selected point in time snap to the meter's pulses.")
                 row("Sargam Magnet", isOn: $document.sargamMagnet)
                 InstructionLine(text: "Dragged or nudged points snap to the raga's notes.")
-                if document.piece?.tracks.contains(where: { $0.instrument == .vocalMale || $0.instrument == .vocalFemale }) == true {
+
+                if isVocal {
+                    section("Vocal")
                     row("Uniform Vowel", isOn: $document.uniformVowel)
                     InstructionLine(text: "Not connected in this app yet: switching it has no effect.")
                 }
-                HStack {
-                    Button("Reset Audio") { document.seek(to: 0) }.buttonStyle(WebButtonStyle())
-                    Button("Save") { Task { await document.save() } }.buttonStyle(WebButtonStyle())
+
+                section("Save")
+                HStack(spacing: 8) {
+                    Button("Save") { Task { await document.save() } }
+                        .buttonStyle(WebButtonStyle())
                         .disabled(!document.canSave)
+                        .help("Save your edits to swara.studio (⌘S)")
+                    saveStatus
                 }
-                InstructionLine(text: "Reset Audio puts the playhead back at the start. Save sends your edits to swara.studio (⌘S).")
-                Text("Saved: " + (document.loadedDateModifiedText))
-                    .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
-                if document.isDirty { Text("unsaved changes").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText) }
-                HStack {
-                    Spacer()
-                    Button("?") { showInstructions.toggle() }.buttonStyle(WebButtonStyle())
-                        .popover(isPresented: $showInstructions) { InstructionsView().padding().frame(width: 380) }
-                }
-                Divider().background(Color(white: 0.4))
+                InstructionLine(text: "Save sends your edits to swara.studio (⌘S). Edits are also kept as a draft on this Mac.")
+
+                section("Shape")
                 TrajSelectPanelView(document: document)
+
+                Divider().background(Color(white: 0.4)).padding(.top, 6)
+                DisclosureGroup(isExpanded: $keysOpen) {
+                    InstructionsView().padding(.top, 4)
+                } label: {
+                    Text("Keys & Mouse").font(WebTheme.font(11, weight: .semibold)).foregroundStyle(WebTheme.secondaryText)
+                }
             }
             .padding(8)
         }
         .background(WebTheme.panel)
         .foregroundStyle(WebTheme.text)
         .tint(Color(white: 0.85))
+    }
+
+    /// One short line: what state the piece is in with respect to saving.
+    @ViewBuilder private var saveStatus: some View {
+        if document.isDirty, document.canSave {
+            Label("Unsaved changes", systemImage: "circle.fill")
+                .labelStyle(StatusLabelStyle(color: Color(red: 0.95, green: 0.6, blue: 0.2)))
+        } else if !document.canSave {
+            Text(document.summary.id == DemoPiece.summary.id || document.summary.id.hasPrefix("local:")
+                 ? "Can't be saved (not on swara.studio)" : "Read-only for you")
+                .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
+        } else if !document.loadedDateModifiedText.isEmpty {
+            Text("Saved \(document.loadedDateModifiedText)").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
+        } else {
+            Text("Not saved yet").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
+        }
+    }
+
+    private func section(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(WebTheme.font(10, weight: .semibold))
+            .kerning(0.6)
+            .foregroundStyle(WebTheme.secondaryText)
+            .padding(.top, 8)
     }
 
     private func row(_ label: String, isOn: Binding<Bool>) -> some View {
@@ -56,12 +96,22 @@ struct ControlBoxView: View {
     }
 }
 
+/// A small coloured dot before a short status text.
+private struct StatusLabelStyle: LabelStyle {
+    let color: Color
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.font(.system(size: 7)).foregroundStyle(color)
+            configuration.title.font(WebTheme.font(11)).foregroundStyle(WebTheme.text)
+        }
+    }
+}
+
 /// TrajSelectPanel.vue: a grid of square shape tiles (four per row), octave shift, and the
 /// pluck / dampen / grouped checkboxes for the selection.
 struct TrajSelectPanelView: View {
     @Bindable var document: DocumentSession
     @State private var hoveredShape: Int?
-    private let tile = (WebTheme.controlBoxWidth - 16 - 3) / 4
 
     private var shapes: [Int] {
         let m = document.piece?.model
@@ -73,12 +123,11 @@ struct TrajSelectPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Shape").font(WebTheme.font(11, weight: .semibold)).foregroundStyle(WebTheme.secondaryText)
             InstructionLine(text: "The curve new trajectories are drawn with. In Select mode, with a trajectory selected, a click changes its shape.")
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 1), count: 4), spacing: 1) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 1), count: 4), spacing: 1) {
                 ForEach(shapes, id: \.self) { id in
                     ShapeTile(id: id, selected: document.drawShapeID == id)
-                        .frame(width: tile, height: tile)
+                        .aspectRatio(1, contentMode: .fit)
                         .contentShape(Rectangle())
                         .onTapGesture {
                             document.drawShapeID = id
@@ -175,7 +224,7 @@ struct InstructionsView: View {
                 Text("Mode tiles (⌘1–⌘6): Select, Draw a series of points (⏎ commits), Phrases (divisions), Meter, Chikari, Loop (region).")
                 Text("Click a trajectory to select it; shift-drag a box; drag its dots (applied on release); ←→ nudge the selected dot, ↑↓ pitch, ⇧ snaps to the raga, ⌥ ×5.")
                 Text("Right-click trajectories, divisions and chikaris for the full menus. ⌘Z undo, ⌘C/⌘V copy and paste at the playhead, ⌘S save.")
-                Text("Nothing on screen slides: the playhead is a one-second block and the view jumps when it leaves.")
+                Text("Nothing on screen slides: while playing the playhead steps a second at a time, and the view jumps when it leaves. While paused, a line marks the playhead's exact time.")
             }
             .font(.callout)
         }

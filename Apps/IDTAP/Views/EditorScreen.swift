@@ -10,18 +10,22 @@ struct EditorScreen: View {
     @Environment(AppModel.self) private var model
     @Bindable var document: DocumentSession
     @AppStorage("studio.swara.idtap.controlsMode") private var controlsMode = "Synthesis"
-    @AppStorage("studio.swara.idtap.controlsShown") private var controlsShown = true
+    /// The bottom panel starts closed each time a piece opens; a player-bar icon opens it.
+    @State private var controlsShown = false
+    @AppStorage(Inspector.storageKey) private var inspectorShown = true
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 rendererArea
-                ControlBoxView(document: document)
-                    .frame(width: WebTheme.controlBoxWidth)
+                if inspectorShown {
+                    ControlBoxView(document: document)
+                        .frame(width: WebTheme.controlBoxWidth)
+                }
             }
             .frame(maxHeight: .infinity)
             if controlsShown {
-                ControlsPanelView(document: document, mode: controlsMode)
+                ControlsPanelView(document: document, mode: controlsMode, onClose: { controlsShown = false })
                     .frame(height: WebTheme.controlsHeight)
             }
             PlayerBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
@@ -120,6 +124,22 @@ struct ModeRow: View {
             if let msg = document.lastEditMessage {
                 Text(msg).font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText).lineLimit(1)
             }
+            // What the plot's legend box used to show (the mode is the selected tile already).
+            if !document.selection.isEmpty {
+                Text("\(document.selection.count) selected" + (document.selectedDot.map { " · point \($0 + 1)" } ?? ""))
+                    .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText).lineLimit(1)
+            }
+            if let r = document.loopRegion {
+                Text(String(format: "Loop %.2f–%.2f s", r.0, r.1))
+                    .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText).lineLimit(1)
+            }
+            if document.isDirty {
+                HStack(spacing: 4) {
+                    Circle().fill(Color(red: 0.95, green: 0.6, blue: 0.2)).frame(width: 6, height: 6)
+                    Text("Unsaved").font(WebTheme.font(11)).foregroundStyle(WebTheme.text)
+                }
+                .help("This piece has edits that are not on swara.studio yet (⌘S saves)")
+            }
         }
         .padding(.horizontal, 4)
     }
@@ -150,6 +170,7 @@ struct LabeledTile: View {
 struct ControlsPanelView: View {
     @Bindable var document: DocumentSession
     var mode: String
+    var onClose: () -> Void = {}
 
     var body: some View {
         ScrollView {
@@ -172,6 +193,32 @@ struct ControlsPanelView: View {
         .background(WebTheme.panel)
         .foregroundStyle(WebTheme.text)
         .tint(Color(white: 0.85))
+        .overlay(alignment: .topTrailing) {
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(WebTheme.secondaryText)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Close this panel (or click its icon again)")
+            .padding(4)
+        }
+        .overlay(alignment: .top) { Rectangle().fill(Color(white: 0.3)).frame(height: 1) }
+    }
+}
+
+/// Show or hide the right-hand panel (toolbar, View ▸ Show Inspector ⌥⌘0).
+enum Inspector {
+    static let storageKey = "studio.swara.idtap.inspectorShown"
+}
+
+struct InspectorToggle: View {
+    @AppStorage(Inspector.storageKey) private var shown = true
+    var body: some View {
+        Toggle(isOn: $shown) { Label("Inspector", systemImage: "sidebar.right") }
+            .toggleStyle(.button)
+            .help(shown ? "Hide the right-hand panel (⌥⌘0)" : "Show the right-hand panel (⌥⌘0)")
     }
 }
 

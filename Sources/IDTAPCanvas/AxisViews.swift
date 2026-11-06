@@ -344,6 +344,9 @@ public final class TimeAxisView: TimelinePlatformView {
             ctx.move(to: CGPoint(x: x, y: r.minY))
             ctx.addLine(to: CGPoint(x: x, y: r.minY + 5))
             ctx.strokePath()
+            // A label that would run past either end of the axis is left off, not clipped.
+            let half = renderer.textWidth(tick.label, size: style.axisFontSize) / 2
+            guard x - half >= r.minX, x + half <= r.maxX else { continue }
             renderer.drawText(tick.label, in: ctx,
                               at: CGPoint(x: x, y: r.minY + 6 + style.axisFontSize),
                               size: style.axisFontSize, color: style.axisColor, anchor: .centerBaseline)
@@ -437,17 +440,19 @@ public final class PitchAxisView: TimelinePlatformView {
                 .filter { $0.logFreq >= viewport.logFreqMin && $0.logFreq <= viewport.logFreqMax }
                 .map { ($0.logFreq, $0.label, $0.rank) }
         }
-        // One label per row of the axis: where several degrees fall within a label's height,
-        // the strongest (sa, then pa) wins rather than whichever came first.
-        let cellHeight = style.axisFontSize + 2
-        var byCell: [Int: (Double, String, Int)] = [:]
-        for entry in entries {
+        // Labels never overlap: strongest first (sa, then pa, …), and a label closer than one
+        // label height to one already kept is dropped. (Fixed rows let two labels either side
+        // of a row boundary both through, which printed S over N and P over M.)
+        let minGap = style.axisFontSize + 1
+        var kept: [(Double, String, Int)] = []
+        var keptY: [CGFloat] = []
+        for entry in entries.sorted(by: { $0.2 != $1.2 ? $0.2 < $1.2 : $0.0 > $1.0 }) {
             let y = viewport.y(forLogFreq: entry.0, in: r)
-            let cell = Int((y / cellHeight).rounded(.down))
-            if let existing = byCell[cell], existing.2 <= entry.2 { continue }
-            byCell[cell] = entry
+            if keptY.contains(where: { abs($0 - y) < minGap }) { continue }
+            kept.append(entry)
+            keptY.append(y)
         }
-        for (lf, label, _) in byCell.values.sorted(by: { $0.0 > $1.0 }) {
+        for (lf, label, _) in kept.sorted(by: { $0.0 > $1.0 }) {
             let y = viewport.y(forLogFreq: lf, in: r)
             ctx.beginPath()
             ctx.move(to: CGPoint(x: r.maxX - 5, y: y.rounded() + 0.5))

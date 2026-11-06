@@ -50,7 +50,7 @@ struct TimelineHost: View {
             region: document.loopRegion,
             regionMode: document.editMode == .region,
             tooltipText: document.tooltipText,
-            legendText: document.legendText,
+            legendText: nil,   // shown in the mode row instead, off the plot
             pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },
             wheelScrollingEnabled: wheelScrolling)
         c.showsPausedPlayheadLine = !document.isPlaying

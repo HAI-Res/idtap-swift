@@ -21,6 +21,7 @@ struct NavigationToolbar: ToolbarContent {
             RecentMenu()
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            if model.document != nil { InspectorToggle() }
             InstructionsToggle()
             SettingsButton()
         }
