@@ -60,9 +60,12 @@ public final class TimelineView: TimelinePlatformView {
     public var spectrogram: SpectrogramData? {
         didSet {
             spectrogramRenderer?.setData(spectrogram)
+            // Once per matrix: a redraw (every scroll step) must not rescan tens of MB.
+            spectrogramMax = Double(spectrogram?.maxValue() ?? 255)
             redraw()
         }
     }
+    private var spectrogramMax: Double = 255
     public var melograph: MelographData? { didSet { redraw() } }
     public var selection: Set<String> = [] { didSet { redraw() } }
     /// Control points to draw for the selected trajectory; dragging one and releasing calls
@@ -403,7 +406,7 @@ public final class TimelineView: TimelinePlatformView {
         }
         spectrogramLayer.isHidden = false
         let shading = SpectrogramShading(power: intensityPower,
-                                         maxValue: Double(spectrogram?.maxValue() ?? 255),
+                                         maxValue: spectrogramMax,
                                          colormap: colormap)
         renderer.render(to: spectrogramLayer, viewport: viewport, shading: shading)
     }
@@ -425,7 +428,7 @@ public final class TimelineView: TimelinePlatformView {
             desc.storageMode = .shared
             if let tex = renderer.device.makeTexture(descriptor: desc),
                renderer.render(into: tex, viewport: viewport,
-                               shading: SpectrogramShading(power: intensityPower, maxValue: Double(data.maxValue()),
+                               shading: SpectrogramShading(power: intensityPower, maxValue: spectrogramMax,
                                                            colormap: colormap),
                                clearColor: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)),
                let pixels = ctx.data {
@@ -952,6 +955,15 @@ public final class TimelineView: TimelinePlatformView {
         // Deliberately ignores momentum phases: a flick must not keep moving the picture.
         guard wheelScrollingEnabled else { return }
         if event.momentumPhase != [] { return }
+        if !event.hasPreciseScrollingDeltas {
+            // A mouse wheel reports lines, far below the trackpad threshold: one notch is one step.
+            // The wheel moves through time; Shift + wheel (which macOS sends as a sideways delta)
+            // moves in pitch.
+            let time = -event.scrollingDeltaY, pitch = event.scrollingDeltaX
+            if time != 0 { setViewport(viewport.scrolled(byFraction: (time > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
+            if pitch != 0 { setViewport(viewport.scrolledVertically(byFraction: (pitch > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
+            return
+        }
         accumulateScroll(dx: -event.scrollingDeltaX, dy: -event.scrollingDeltaY)
         if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }
     }

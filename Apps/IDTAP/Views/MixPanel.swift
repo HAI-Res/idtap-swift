@@ -117,6 +117,7 @@ struct VerticalSliderColumn: View {
 
 struct DisplayPanel: View {
     @Bindable var document: DocumentSession
+    @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
     private let colormaps = ["viridis", "magma", "inferno", "plasma", "cividis", "greys"]
 
     var body: some View {
@@ -140,8 +141,8 @@ struct DisplayPanel: View {
             Divider()
             Toggle("Spectrogram", isOn: $document.showSpectrogram)
             Toggle("Melograph", isOn: $document.showMelograph)
-            Toggle("Wheel scrolling", isOn: $document.wheelScrolling)
-                .help("Off by default: the view moves only in steps (arrow keys, axis buttons, overview strip)")
+            Toggle("Wheel scrolling", isOn: $wheelScrolling)
+                .help("Wheel: through time, a quarter view per notch. Shift + wheel: pitch. The view jumps, never slides.")
             Toggle("Sargam lines", isOn: $document.showSargamLines)
             Toggle("Labels", isOn: $document.showLabels)
             Toggle("Phonemes and bols", isOn: $document.showPhonemes)

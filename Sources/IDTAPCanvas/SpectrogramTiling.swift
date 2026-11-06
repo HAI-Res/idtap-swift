@@ -89,7 +89,21 @@ public extension SpectrogramData {
     }
 
     /// Largest byte in the matrix; the worker's `maxVal`, the denominator of the intensity LUT.
-    func maxValue() -> UInt8 { bytes.max() ?? 255 }
+    /// A scan of the whole matrix (tens of MB for a long recording): callers compute it once per
+    /// matrix, never per redraw. Scans raw memory, not `Data`'s generic iterator, which is very
+    /// slow unoptimised.
+    func maxValue() -> UInt8 {
+        guard !bytes.isEmpty else { return 255 }
+        return bytes.withUnsafeBytes { raw -> UInt8 in
+            let p = raw.bindMemory(to: UInt8.self)
+            var m: UInt8 = 0
+            for v in p where v > m {
+                m = v
+                if m == 255 { break }
+            }
+            return m
+        }
+    }
 }
 
 /// How a raw matrix byte becomes a colour, mirroring spectrogramWorker.ts:

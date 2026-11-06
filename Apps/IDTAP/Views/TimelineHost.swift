@@ -9,6 +9,7 @@ import AppKit
 struct TimelineHost: View {
     @Bindable var document: DocumentSession
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
+    @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
 
     private var style: CanvasStyle { WebTheme.canvasStyle() }
 
@@ -51,7 +52,7 @@ struct TimelineHost: View {
             tooltipText: document.tooltipText,
             legendText: document.legendText,
             pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },
-            wheelScrollingEnabled: document.wheelScrolling)
+            wheelScrollingEnabled: wheelScrolling)
     }
 
     var body: some View {
@@ -118,7 +119,7 @@ struct TimelineHost: View {
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { document.timelinePixelWidth = $0 }
                     .instruction("The time axis (top): click it to move the playhead; the tan row names the phrases. The pitch axis (left) names the raga's notes. The +/− corners zoom pitch (left) and time (right).",
                                  alignment: .topLeading, maxWidth: 300)
-                    .instruction("The transcription: pitch goes up, time goes across. What a click does depends on the mode above. [ and ] scroll, ⌘= and ⌘− zoom time, Space plays.",
+                    .instruction("The transcription: pitch goes up, time goes across. What a click does depends on the mode above. The mouse wheel moves through time (Shift + wheel: pitch); ⌘= and ⌘− zoom time; Space plays.",
                                  alignment: .topTrailing, maxWidth: 300)
                 // The vertical scroll column: ▲ ▼ and a pitch scroll bar between them.
                 PitchScrollBar(document: document)

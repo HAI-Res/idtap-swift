@@ -42,10 +42,7 @@ final class DocumentSession {
     var followPlayhead = true { didSet { savePrefs() } }
     /// Time axis labels in recording time (excerpt start added) rather than excerpt time.
     var showRealTime = false
-    /// Scroll wheel / trackpad moves the view (default off, like the web accommodation).
-    var wheelScrolling = UserDefaults.standard.bool(forKey: "studio.swara.idtap.wheelScrolling") {
-        didSet { UserDefaults.standard.set(wheelScrolling, forKey: "studio.swara.idtap.wheelScrolling") }
-    }
+    // Wheel scrolling is an app setting (WheelScrolling.storageKey), read where the timeline is built.
     /// Tracks hidden from the timeline (the web's `track.displaying`).
     var hiddenTracks: Set<Int> = []
     /// Tracks muted in the mix (the web's `track.sounding`).

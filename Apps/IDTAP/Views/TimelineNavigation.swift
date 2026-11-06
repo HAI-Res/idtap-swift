@@ -1,5 +1,10 @@
 import SwiftUI
 
+/// Mouse wheel / trackpad scrolling of the timeline and the scroll bars. On by default.
+enum WheelScrolling {
+    static let storageKey = "studio.swara.idtap.wheelScrolling"
+}
+
 /// How the bar under the timeline moves the view through the piece. Chosen in Settings.
 enum TimelineNavigator: String, CaseIterable, Identifiable {
     /// A miniature of the whole piece with a box for what is on screen. Click to jump there;
@@ -31,6 +36,7 @@ enum TimelineNavigator: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
     @AppStorage(Instructions.storageKey) private var showInstructions = false
+    @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
 
     var body: some View {
         Form {
@@ -52,8 +58,9 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.radioGroup)
+                Toggle("Mouse wheel and trackpad scrolling", isOn: $wheelScrolling)
             } footer: {
-                Text("Either way the timeline jumps rather than slides. [ and ] also scroll half a view.")
+                Text("Either way the timeline jumps rather than slides. The wheel moves through time a quarter view per notch; Shift + wheel moves in pitch. A trackpad swipes sideways for time, up and down for pitch. [ and ] scroll half a view.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -96,7 +103,8 @@ struct TimelineScrollBar: View {
                 total: duration, position: document.viewport.timeStart, span: span,
                 describe: { s in "Showing \(clock(s))–\(clock(s + span)). Drag the thumb, or click beside it to page." },
                 onSetPosition: { s in document.centerViewport(on: s + span / 2) },
-                onPage: { direction in document.scrollView(byFraction: Double(direction)) })
+                onPage: { direction in document.scrollView(byFraction: Double(direction)) },
+                onWheelStep: { direction in document.scrollView(byFraction: Double(direction) * 0.25) })
                 .frame(height: height)
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Self.debugTrackFrame = $0 }
             arrow("chevron.right", help: "Scroll right half a view (])") { document.scrollView(byFraction: 0.5) }
@@ -140,7 +148,8 @@ struct PitchScrollBar: View {
                 vertical: true, total: total, position: position, span: span,
                 describe: { _ in "Pitch: drag the thumb to move up or down, or click above or below it to page." },
                 onSetPosition: { p in setTop(p, limits, span) },
-                onPage: { direction in setTop(position + Double(direction) * span, limits, span) })
+                onPage: { direction in setTop(position + Double(direction) * span, limits, span) },
+                onWheelStep: { direction in setTop(position + Double(direction) * span / 4, limits, span) })
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Self.debugTrackFrame = $0 }
             step("chevron.down", help: "Down in pitch, half a view") { setTop(position + span / 2, limits, span) }
         }
@@ -182,6 +191,7 @@ struct ScrollTrackRepresentable: NSViewRepresentable {
     var describe: (Double) -> String = { _ in "" }
     var onSetPosition: (Double) -> Void
     var onPage: (Int) -> Void
+    var onWheelStep: ((Int) -> Void)? = nil
 
     func makeNSView(context: Context) -> ScrollTrackView { ScrollTrackView() }
 
@@ -190,6 +200,8 @@ struct ScrollTrackRepresentable: NSViewRepresentable {
         view.onSetPosition = onSetPosition
         view.onPage = onPage
         view.describe = describe
+        view.onWheelStep = onWheelStep
+        view.wheelEnabled = UserDefaults.standard.object(forKey: WheelScrolling.storageKey) as? Bool ?? true
         view.set(total: total, position: position, span: span)
     }
 }
@@ -202,6 +214,9 @@ final class ScrollTrackView: NSView {
     /// −1 toward the leading edge (left / top), +1 toward the trailing edge.
     var onPage: ((Int) -> Void)?
     var describe: ((Double) -> String)?
+    /// One wheel notch over the bar: −1 toward the leading edge, +1 toward the trailing edge.
+    var onWheelStep: ((Int) -> Void)?
+    var wheelEnabled = true
 
     private(set) var total: Double = 1
     private(set) var position: Double = 0
@@ -268,6 +283,15 @@ final class ScrollTrackView: NSView {
         let step = max(span / 4, 0.000_001)
         let snapped = min(max((raw / step).rounded() * step, 0), scrollable)
         if abs(snapped - position) > step / 100 { onSetPosition?(snapped) }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard wheelEnabled, event.momentumPhase == [] else { return }
+        // Either wheel axis moves along the bar; a trackpad needs a real swipe, not a graze.
+        let d = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) ? event.scrollingDeltaY : -event.scrollingDeltaX
+        let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 12 : 0
+        guard abs(d) > threshold else { return }
+        onWheelStep?(d > 0 ? -1 : 1)
     }
 
     override func mouseUp(with event: NSEvent) {
