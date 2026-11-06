@@ -8,6 +8,7 @@ import AppKit
 /// inside `TimelineView`; this wrapper only forwards state.
 struct TimelineHost: View {
     @Bindable var document: DocumentSession
+    @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
 
     private var style: CanvasStyle { WebTheme.canvasStyle() }
 
@@ -126,21 +127,33 @@ struct TimelineHost: View {
                 .font(WebTheme.font(9)).foregroundStyle(.black)
                 .frame(width: WebTheme.scrollBar).background(Color(white: 0.83))
             }
-            // The horizontal scrollbar row: the overview strip, which jumps rather than slides.
-            HStack(spacing: 0) {
-                Color(white: 0.5).frame(width: axisWidth)
-                OverviewStripRepresentable(
-                    viewport: document.viewport,
-                    displayPiece: document.piece?.display,
-                    spectrogram: document.spectrogram,
-                    showsSpectrogram: document.showSpectrogram,
-                    colormap: Colormap(rawValue: document.colormap) ?? .viridis,
-                    intensityPower: document.intensity,
-                    style: style,
-                    onCenterRequest: { t in document.centerViewport(on: t) })
-                Color(white: 0.5).frame(width: WebTheme.scrollBar)
+            // The horizontal navigation row, chosen in Settings: the overview strip or a scroll
+            // bar. Both jump rather than slide.
+            switch navigator {
+            case .overview:
+                HStack(spacing: 0) {
+                    Color(white: 0.5).frame(width: axisWidth)
+                    OverviewStripRepresentable(
+                        viewport: document.viewport,
+                        displayPiece: document.piece?.display,
+                        spectrogram: document.spectrogram,
+                        showsSpectrogram: document.showSpectrogram,
+                        colormap: Colormap(rawValue: document.colormap) ?? .viridis,
+                        intensityPower: document.intensity,
+                        style: style,
+                        onCenterRequest: { t in document.centerViewport(on: t) })
+                        .help("Click to jump there, or drag the box and let go. A scroll bar is in Settings.")
+                    Color(white: 0.5).frame(width: WebTheme.scrollBar)
+                }
+                .frame(height: 44)
+            case .scrollBar:
+                HStack(spacing: 0) {
+                    Color(white: 0.5).frame(width: axisWidth)
+                    TimelineScrollBar(document: document)
+                    Color(white: 0.5).frame(width: WebTheme.scrollBar)
+                }
+                .frame(height: TimelineScrollBar.height)
             }
-            .frame(height: 44)
         }
     }
 }

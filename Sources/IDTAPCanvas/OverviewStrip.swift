@@ -111,7 +111,13 @@ public final class OverviewStripView: TimelinePlatformView {
 
     /// The timeline's viewport. The box jumps to it; nothing interpolates.
     public var viewport = Viewport(timeStart: 0, timeEnd: 60, logFreqMin: log2(75), logFreqMax: log2(2400)) {
-        didSet { if viewport != oldValue { redraw() } }
+        didSet {
+            guard viewport != oldValue else { return }
+            redraw()
+            #if canImport(AppKit)
+            window?.invalidateCursorRects(for: self)
+            #endif
+        }
     }
     /// A click, a tap, or the release of a box drag: centre the timeline here.
     public var onCenterRequest: ((Double) -> Void)?
@@ -377,6 +383,24 @@ public final class OverviewStripView: TimelinePlatformView {
     }
 
     #if canImport(AppKit)
+    /// An open hand over the box (drag it), a pointing hand elsewhere (click to jump), so the
+    /// strip reads as something you can work.
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        // Three rects that do not overlap (AppKit leaves overlapping cursor rects undefined).
+        let box = boxRect(for: viewport).insetBy(dx: -boxGrabInset, dy: 0)
+        let x0 = min(max(box.minX, bounds.minX), bounds.maxX), x1 = min(max(box.maxX, bounds.minX), bounds.maxX)
+        if x0 > bounds.minX {
+            addCursorRect(CGRect(x: bounds.minX, y: bounds.minY, width: x0 - bounds.minX, height: bounds.height), cursor: .pointingHand)
+        }
+        if x1 > x0 {
+            addCursorRect(CGRect(x: x0, y: bounds.minY, width: x1 - x0, height: bounds.height), cursor: draggingBox ? .closedHand : .openHand)
+        }
+        if bounds.maxX > x1 {
+            addCursorRect(CGRect(x: x1, y: bounds.minY, width: bounds.maxX - x1, height: bounds.height), cursor: .pointingHand)
+        }
+    }
+
     public override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if isOnBox(p) { beginBoxDrag(at: p) } else { requestCenter(at: p) }

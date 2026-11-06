@@ -173,6 +173,11 @@ struct IDTAPApp: App {
             }
         }
         #endif
+
+        #if os(macOS)
+        // The app's Settings window (⌘,); the toolbar gear shows the same view in a popover.
+        Settings { SettingsView().padding(.vertical, 8) }
+        #endif
     }
 }
 
