@@ -387,9 +387,17 @@ public final class TimelineView: TimelinePlatformView {
         for sublayer in layer.sublayers ?? [] { disableImplicitActionsRecursively(sublayer) }
     }
 
+    /// Redraws so far and the time spent in them, for performance checks (IDTAP_PERF_TEST).
+    @MainActor public static var redrawStats = (count: 0, seconds: 0.0)
+
     /// One synchronous frame: spectrogram, then the CoreGraphics layers, then the playhead.
     public func redraw() {
         guard bounds.width > 1, bounds.height > 1 else { return }
+        let started = CFAbsoluteTimeGetCurrent()
+        defer {
+            Self.redrawStats.count += 1
+            Self.redrawStats.seconds += CFAbsoluteTimeGetCurrent() - started
+        }
         withoutImplicitAnimations {
             renderSpectrogram()
             if let host = hostingLayer { disableImplicitActionsRecursively(host) }

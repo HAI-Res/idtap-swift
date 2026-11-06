@@ -191,7 +191,9 @@ public struct TimelineRepresentable {
         if view.colormap != c.colormap { view.colormap = c.colormap }
         if view.intensityPower != c.intensityPower { view.intensityPower = c.intensityPower }
         if view.followsPlayhead != c.followsPlayhead { view.followsPlayhead = c.followsPlayhead }
-        view.style = c.style
+        // Setting the style redraws everything; the host builds a fresh (equal) value on every
+        // update, so compare first or each scroll step draws twice.
+        if view.style != c.style { view.style = c.style }
         if view.viewport != viewport { view.viewport = viewport }
         if view.playheadStyle != c.playheadStyle { view.playheadStyle = c.playheadStyle }
         if view.playheadTime != c.playheadTime { view.playheadTime = c.playheadTime }

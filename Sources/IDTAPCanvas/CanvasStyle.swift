@@ -33,7 +33,7 @@ public extension CGColor {
     func idtapWithAlpha(_ alpha: CGFloat) -> CGColor { copy(alpha: alpha) ?? self }
 }
 
-public struct CanvasStyle: @unchecked Sendable {
+public struct CanvasStyle: Equatable, @unchecked Sendable {
     /// EditorComponent.vue: `['#204580', '#802030', '#532080', '#428020']`.
     public var trackColors: [CGColor]
     /// `['#4089ff', '#ff4060', '#a640ff', '#83ff40']`.

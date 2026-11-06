@@ -17,7 +17,8 @@ enum DemoPiece {
         let degrees: [(String, Double)] = [("S", 1), ("R", pow(2, 2 / 12.0)), ("G", pow(2, 4 / 12.0)),
                                            ("M", pow(2, 6 / 12.0)), ("P", pow(2, 7 / 12.0)),
                                            ("D", pow(2, 9 / 12.0)), ("N", pow(2, 11 / 12.0))]
-        let duration = 60.0
+        // IDTAP_DEMO_DURATION stretches the demo for performance checks (a long concert piece).
+        let duration = ProcessInfo.processInfo.environment["IDTAP_DEMO_DURATION"].flatMap(Double.init).map { max($0, 10) } ?? 60.0
         var segments: [ScoreSegment] = []
         var trajectories: [DisplayTrajectory] = []
         var markers: [DisplayMarker] = []
