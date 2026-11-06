@@ -5,7 +5,7 @@ import Foundation
 #endif
 import IDTAPAPI
 
-/// Quit again once the prompt has approved it (the first attempt was cancelled).
+/// Quit again once a window's prompt has been answered (the first attempt was cancelled).
 @MainActor private func quitNow() {
     #if os(macOS)
     NSApp.terminate(nil)
@@ -64,11 +64,39 @@ struct PendingNavigation {
     }
 }
 
-extension AppModel {
+/// One window's state: the piece it shows (or the library), its own Back/Forward history, and
+/// its unsaved-changes prompt. Several windows can be open, each with a different piece, like
+/// projects in Logic; `AppModel` holds what they share.
+@Observable
+@MainActor
+final class WindowModel: Identifiable {
+    let id = UUID()
+    let app: AppModel
+    var document: DocumentSession?
+    var backStack: [Page] = []
+    var forwardStack: [Page] = []
+    /// A navigation waiting on the unsaved-changes prompt.
+    var pendingNavigation: PendingNavigation?
+    var isNavigating = false
+    /// Errors from this window's own actions (a piece failing to open, a failed save).
+    var lastError: String?
+    /// This window's floating instruction notes.
+    let notes = InstructionStore()
+    #if os(macOS)
+    /// The AppKit window, set when the view lands in it.
+    @ObservationIgnored weak var nsWindow: NSWindow?
+    @ObservationIgnored var closeGuard: WindowCloseGuard?
+    #endif
+
+    init(app: AppModel) { self.app = app }
+
     var currentPage: Page { document.map { .piece($0.summary) } ?? .library }
     var canGoBack: Bool { !backStack.isEmpty && !isNavigating }
     var canGoForward: Bool { !forwardStack.isEmpty && !isNavigating }
 
+    /// Open a piece in this window (history and recents are recorded). If another window
+    /// already shows it, that window comes forward instead.
+    func open(_ summary: TranscriptionSummary) async { await navigate(to: .piece(summary)) }
     func navigate(to page: Page) async { await request(PendingNavigation(page: page, kind: .push)) }
     func showLibrary() async { await navigate(to: .library) }
 
@@ -82,15 +110,28 @@ extension AppModel {
         await request(PendingNavigation(page: page, kind: .forward))
     }
 
-    /// Sign out, asking first if the open piece has unsaved edits.
-    func requestSignOut() async { await request(PendingNavigation(kind: .signOut)) }
+    /// Sign out (every window), asking first wherever there are unsaved edits.
+    func requestSignOut() async { await app.requestSignOut(from: self) }
+
+    func bringToFront() {
+        #if os(macOS)
+        nsWindow?.makeKeyAndOrderFront(nil)
+        #endif
+    }
+
+    /// Back to the library with no history (after signing out).
+    func resetToLibrary() {
+        closeDocument()
+        backStack = []
+        forwardStack = []
+        pendingNavigation = nil
+    }
 
     /// Window close and quit are asked by AppKit, which wants a yes or no now. True means go
-    /// ahead (nothing unsaved, or the prompt already approved it; the piece is closed first).
-    /// False refuses this attempt and shows the prompt; choosing to leave then closes the
-    /// window or quits again, approved (`closeWindowNow` / `quitApproved`).
+    /// ahead (nothing unsaved; on close the piece is closed first). False refuses this attempt
+    /// and shows the prompt; choosing to leave closes the window, or quits again (the app
+    /// delegate then moves on to the next window with unsaved edits).
     func shouldLeave(for kind: PendingNavigation.Kind) -> Bool {
-        if kind == .quit, quitApproved { return true }
         if pendingNavigation != nil { return false }
         if document?.isDirty == true {
             pendingNavigation = PendingNavigation(kind: kind)
@@ -103,10 +144,6 @@ extension AppModel {
     /// Runs the navigation now, or parks it behind the unsaved-changes prompt.
     private func request(_ nav: PendingNavigation) async {
         guard !isNavigating else { return }
-        if nav.kind == .signOut {
-            if document?.isDirty == true { pendingNavigation = nav } else { await signOut() }
-            return
-        }
         if nav.page == currentPage {
             // A history entry for the page already showing: drop it rather than reload.
             switch nav.kind {
@@ -114,6 +151,11 @@ extension AppModel {
             case .forward: forwardStack.removeLast()
             default: break
             }
+            return
+        }
+        // One window per piece: if another window shows it, bring that one forward.
+        if case .piece(let s) = nav.page, let other = app.window(showing: s.id), other !== self {
+            other.bringToFront()
             return
         }
         if document?.isDirty == true {
@@ -152,15 +194,21 @@ extension AppModel {
     private func perform(_ nav: PendingNavigation) async {
         switch nav.kind {
         case .signOut:
-            await signOut()
+            // This window is settled; ask the next one with unsaved edits, or sign out.
+            closeDocument()
+            await app.requestSignOut(from: nil)
             return
         case .closeWindow:
             closeDocument()
-            WindowCloseGuard.closeWindowNow()
+            #if os(macOS)
+            await waitForPromptToClose()
+            closeGuard?.closeNow()
+            #endif
             return
         case .quit:
+            // This window is settled; quitting again asks the next one, or quits.
             closeDocument()
-            quitApproved = true
+            await waitForPromptToClose()
             quitNow()
             return
         case .push, .back, .forward:
@@ -193,6 +241,36 @@ extension AppModel {
         trimHistory()
     }
 
+    /// Load a piece into this window without touching history. False if it failed to load.
+    func loadDocument(_ summary: TranscriptionSummary) async -> Bool {
+        let session = DocumentSession(summary: summary, client: app.client, pieces: app.pieces)
+        document = session
+        await session.load()
+        if let err = session.loadError {
+            lastError = err
+            document = nil
+            return false
+        }
+        app.noteRecent(summary)
+        return true
+    }
+
+    func closeDocument() {
+        document?.close()
+        document = nil
+    }
+
+    /// AppKit refuses to close a window, or to quit, while a sheet is attached; the prompt is
+    /// one, and it is still going away when its answer runs. Wait for it (at most a second).
+    private func waitForPromptToClose() async {
+        #if os(macOS)
+        for _ in 0..<40 {
+            if nsWindow?.attachedSheet == nil { return }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        #endif
+    }
+
     private func trimHistory() {
         let limit = 50
         if backStack.count > limit { backStack.removeFirst(backStack.count - limit) }
@@ -200,30 +278,11 @@ extension AppModel {
         // Two adjacent library entries add nothing.
         backStack = backStack.enumerated().filter { i, p in i == 0 || !(p == .library && backStack[i - 1] == .library) }.map(\.1)
     }
+}
 
-    // MARK: Recently opened
-
-    private static let recentKey = "studio.swara.idtap.recent"
-    private static let recentLimit = 10
-
-    static func loadRecent() -> [TranscriptionSummary] {
-        guard let data = UserDefaults.standard.data(forKey: recentKey),
-              let list = try? JSONDecoder().decode([TranscriptionSummary].self, from: data) else { return [] }
-        return list
-    }
-
-    func noteRecent(_ summary: TranscriptionSummary) {
-        recent.removeAll { $0.id == summary.id }
-        recent.insert(summary, at: 0)
-        if recent.count > Self.recentLimit { recent.removeLast(recent.count - Self.recentLimit) }
-        // Local files and the demo do not survive a relaunch as server pieces; keep them for
-        // this session only.
-        let lasting = recent.filter { !$0.id.hasPrefix("local:") && $0.id != DemoPiece.summary.id }
-        if let data = try? JSONEncoder().encode(lasting) { UserDefaults.standard.set(data, forKey: Self.recentKey) }
-    }
-
-    func clearRecent() {
-        recent = []
-        UserDefaults.standard.removeObject(forKey: Self.recentKey)
-    }
+/// What a window opens with: the library, or a piece by id. The token keeps every new window
+/// distinct, so SwiftUI never reuses a window that has since moved on to another page.
+enum WindowContent: Codable, Hashable {
+    case library(token: UUID)
+    case piece(id: String, token: UUID)
 }

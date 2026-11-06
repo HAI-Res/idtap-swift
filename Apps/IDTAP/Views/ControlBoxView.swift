@@ -68,7 +68,7 @@ struct ControlBoxView: View {
             Label("Unsaved changes", systemImage: "circle.fill")
                 .labelStyle(StatusLabelStyle(color: Color(red: 0.95, green: 0.6, blue: 0.2)))
         } else if !document.canSave {
-            Text(document.summary.id == DemoPiece.summary.id || document.summary.id.hasPrefix("local:")
+            Text(DemoPiece.isDemo(document.summary.id) || document.summary.id.hasPrefix("local:")
                  ? "Can't be saved (not on swara.studio)" : "Read-only for you")
                 .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
         } else if !document.loadedDateModifiedText.isEmpty {

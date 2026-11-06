@@ -99,7 +99,7 @@ final class DocumentSession {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var isEditable: Bool { piece?.model != nil }
-    var canSave: Bool { isEditable && summary.canEdit && !summary.id.hasPrefix("local:") && summary.id != DemoPiece.summary.id }
+    var canSave: Bool { isEditable && summary.canEdit && !summary.id.hasPrefix("local:") && !DemoPiece.isDemo(summary.id) }
 
     // Transport
     var isPlaying = false
@@ -125,7 +125,18 @@ final class DocumentSession {
         self.client = client
         self.pieces = pieces
         loadPrefs()
+        // One piece plays at a time (as in Logic): another window starting playback pauses this one.
+        playObserver = NotificationCenter.default.addObserver(forName: Self.willPlay, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, note.object as AnyObject? !== self, self.engine?.isPlaying == true else { return }
+                self.togglePlay()
+            }
+        }
     }
+
+    /// Posted with the session about to start playing.
+    static let willPlay = Notification.Name("studio.swara.idtap.willPlay")
+    @ObservationIgnored private var playObserver: NSObjectProtocol?
 
     // MARK: Display prefs
 
@@ -1011,6 +1022,7 @@ final class DocumentSession {
     }
 
     func close() {
+        if let playObserver { NotificationCenter.default.removeObserver(playObserver); self.playObserver = nil }
         timer?.invalidate()
         timer = nil
         engine?.pause()
@@ -1027,6 +1039,7 @@ final class DocumentSession {
             engine.pause()
             if playheadReturn { engine.seek(to: playStartTime); playheadTime = playStartTime }
         } else {
+            NotificationCenter.default.post(name: Self.willPlay, object: self)
             playStartTime = engine.musicalTime
             engine.play()
         }

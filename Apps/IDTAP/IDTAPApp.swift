@@ -13,175 +13,21 @@ struct IDTAPApp: App {
     // The delegate owns the model, so quitting can ask about unsaved edits (WindowLifecycle).
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private var model: AppModel { appDelegate.model }
-    @AppStorage(Instructions.storageKey) private var showInstructions = false
-    @AppStorage(Inspector.storageKey) private var inspectorShown = true
     #else
     @State private var model = AppModel()
     #endif
 
     var body: some Scene {
-        WindowGroup("IDTAP") {
-            RootView()
-                .environment(model)
+        // One window per open piece (or the library), like projects in Logic. The default
+        // window at launch has no value and shows the library.
+        WindowGroup("IDTAP", for: WindowContent.self) { $content in
+            WindowRoot(app: model, content: content)
                 .transaction { $0.animation = nil }
                 .frame(minWidth: 1180, minHeight: 720)
         }
         #if os(macOS)
         .windowStyle(.titleBar)
-        .commands {
-            // What the web-style nav strip used to hold: the web app and the account. Moving
-            // between pages is in the Go menu.
-            CommandGroup(replacing: .newItem) {
-                Button("Open in swara.studio") {
-                    let id = model.document?.summary.id
-                    let path = id.map { "editor?id=\($0)&t=\(Int(model.document?.playheadTime ?? 0))" } ?? ""
-                    if let url = URL(string: "https://swara.studio/" + path) { NSWorkspace.shared.open(url) }
-                }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
-                Divider()
-                if let user = model.user {
-                    Text("Signed in as \(user.name ?? user.email ?? "unknown")")
-                    Button("Sign Out") { Task { await model.signOut() } }
-                } else {
-                    Button("Sign In…") { Task { await model.signIn() } }
-                }
-            }
-            CommandGroup(after: .toolbar) {
-                Toggle("Show Inspector", isOn: $inspectorShown)
-                    .keyboardShortcut("0", modifiers: [.command, .option])
-            }
-            CommandGroup(before: .help) {
-                Toggle("Show Instructions", isOn: $showInstructions)
-                Divider()
-            }
-            CommandMenu("Go") {
-                Button(model.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await model.goBack() } }
-                    .keyboardShortcut("[", modifiers: [.command])
-                    .disabled(!model.canGoBack)
-                Button(model.forwardStack.last.map { "Forward to \($0.title)" } ?? "Forward") { Task { await model.goForward() } }
-                    .keyboardShortcut("]", modifiers: [.command])
-                    .disabled(!model.canGoForward)
-                Divider()
-                Button("Transcription Library") { Task { await model.showLibrary() } }
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
-                    .disabled(model.currentPage == .library || model.isNavigating)
-                Menu("Recent Transcriptions") { RecentItems().environment(model) }
-                    .disabled(model.recent.isEmpty)
-            }
-            CommandMenu("Mode") {
-                ForEach(Array(ModeRow.modes.enumerated()), id: \.offset) { i, info in
-                    Button(info.name) { model.document?.editMode = info.mode }
-                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: [.command])
-                        .disabled(model.document == nil)
-                }
-            }
-            CommandGroup(replacing: .saveItem) {
-                Button("Save") { Task { await model.document?.save() } }
-                    .keyboardShortcut("s", modifiers: [.command])
-                    .disabled(!(model.document?.canSave ?? false))
-            }
-            CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { TextFocus.route(text: { $0.undoManager?.undo() }) { model.document?.undo() } }
-                    .keyboardShortcut("z", modifiers: [.command])
-                Button("Redo") { TextFocus.route(text: { $0.undoManager?.redo() }) { model.document?.redo() } }
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-            }
-            CommandGroup(replacing: .pasteboard) {
-                Button("Cut") { TextFocus.route(text: { $0.cut(nil) }) {  } }
-                    .keyboardShortcut("x", modifiers: [.command])
-                Button("Copy") { TextFocus.route(text: { $0.copy(nil) }) { model.document?.copySelection() } }
-                    .keyboardShortcut("c", modifiers: [.command])
-                Button("Paste at Playhead") { TextFocus.route(text: { $0.paste(nil) }) { model.document?.pasteAtPlayhead() } }
-                    .keyboardShortcut("v", modifiers: [.command])
-                Button("Select All") { TextFocus.route(text: { $0.selectAll(nil) }) {} }
-                    .keyboardShortcut("a", modifiers: [.command])
-            }
-            CommandMenu("Edit Transcription") {
-                Button("Commit Drawn Points") { TextFocus.route(text: { $0.insertNewline(nil) }) { model.document?.commitPendingPoints() } }
-                    .keyboardShortcut(.return, modifiers: [])
-                    .disabled((model.document?.pendingPoints.count ?? 0) < 2)
-                Divider()
-                Button("Delete Selected") { TextFocus.route(text: { $0.deleteBackward(nil) }) { model.document?.deleteSelection() } }
-                    .keyboardShortcut(.delete, modifiers: [])
-                    .disabled(model.document?.selection.isEmpty ?? true)
-                Divider()
-                Button("Insert Silence Left") { model.document?.insertSilent(left: true) }
-                Button("Insert Silence Right") { model.document?.insertSilent(left: false) }
-                Button("Insert Fixed Left") { model.document?.insertFixed(left: true) }
-                Button("Insert Fixed Right") { model.document?.insertFixed(left: false) }
-                Divider()
-                Button("Slope Up (⌥→ / ⌥↑ with a trajectory)") { model.document?.nudgeSelectedSlope(up: true) }
-                Button("Slope Down (⌥← / ⌥↓ with a trajectory)") { model.document?.nudgeSelectedSlope(up: false) }
-                Divider()
-                Button("Next Trajectory / Phrase") { TextFocus.route(text: { $0.insertTab(nil) }) { model.document?.tabKey(backwards: false) } }
-                    .keyboardShortcut(.tab, modifiers: [])
-                    .disabled(model.document == nil)
-                Button("Previous Trajectory / Phrase") { TextFocus.route(text: { $0.insertBacktab(nil) }) { model.document?.tabKey(backwards: true) } }
-                    .keyboardShortcut(.tab, modifiers: [.shift])
-                    .disabled(model.document == nil)
-                Divider()
-                Button("Clear Selection / Points") { TextFocus.route(text: { $0.cancelOperation(nil) }) { model.document?.selection = []; model.document?.clearPendingPoints() } }
-                    .keyboardShortcut(.escape, modifiers: [])
-            }
-            CommandMenu("Transport") {
-                Button(model.document?.isPlaying == true ? "Pause" : "Play") { TextFocus.route(text: { TextFocus.type(" ", into: $0) }) { model.document?.togglePlay() } }
-                    .keyboardShortcut(.space, modifiers: [])
-                    .disabled(model.document == nil)
-                Button("Back 15 s") { TextFocus.route(text: { $0.moveToLeftEndOfLine(nil) }) { model.document?.nudge(by: -15) } }
-                    .keyboardShortcut(.leftArrow, modifiers: [.command])
-                    .disabled(model.document == nil)
-                Button("Forward 15 s") { TextFocus.route(text: { $0.moveToRightEndOfLine(nil) }) { model.document?.nudge(by: 15) } }
-                    .keyboardShortcut(.rightArrow, modifiers: [.command])
-                    .disabled(model.document == nil)
-                Button("Previous Phrase") { TextFocus.route(text: { $0.moveToBeginningOfDocument(nil) }) { model.document?.goToPreviousPhrase() } }
-                    .keyboardShortcut(.upArrow, modifiers: [.command])
-                    .disabled(model.document == nil)
-                Button("Next Phrase") { TextFocus.route(text: { $0.moveToEndOfDocument(nil) }) { model.document?.goToNextPhrase() } }
-                    .keyboardShortcut(.downArrow, modifiers: [.command])
-                    .disabled(model.document == nil)
-                Divider()
-                Button("Left (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveLeft(nil) }) { model.document?.arrowKey(.left) } }
-                    .keyboardShortcut(.leftArrow, modifiers: [])
-                    .disabled(model.document == nil)
-                Button("Right (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveRight(nil) }) { model.document?.arrowKey(.right) } }
-                    .keyboardShortcut(.rightArrow, modifiers: [])
-                    .disabled(model.document == nil)
-                Button("Up (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveUp(nil) }) { model.document?.arrowKey(.up) } }
-                    .keyboardShortcut(.upArrow, modifiers: [])
-                    .disabled(model.document == nil)
-                Button("Down (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveDown(nil) }) { model.document?.arrowKey(.down) } }
-                    .keyboardShortcut(.downArrow, modifiers: [])
-                    .disabled(model.document == nil)
-                Button("⌥ Left: nudge ×5 / slope down") { TextFocus.route(text: { $0.moveWordLeft(nil) }) { model.document?.arrowKey(.left, alted: true) } }
-                    .keyboardShortcut(.leftArrow, modifiers: [.option])
-                Button("⌥ Right: nudge ×5 / slope up") { TextFocus.route(text: { $0.moveWordRight(nil) }) { model.document?.arrowKey(.right, alted: true) } }
-                    .keyboardShortcut(.rightArrow, modifiers: [.option])
-                Button("⌥ Up: nudge ×5 / slope up") { TextFocus.route(text: { $0.moveToBeginningOfParagraph(nil) }) { model.document?.arrowKey(.up, alted: true) } }
-                    .keyboardShortcut(.upArrow, modifiers: [.option])
-                Button("⌥ Down: nudge ×5 / slope down") { TextFocus.route(text: { $0.moveToEndOfParagraph(nil) }) { model.document?.arrowKey(.down, alted: true) } }
-                    .keyboardShortcut(.downArrow, modifiers: [.option])
-                Button("Select Previous Dot") { TextFocus.route(text: { $0.moveLeftAndModifySelection(nil) }) { model.document?.arrowKey(.left, shifted: true) } }
-                    .keyboardShortcut(.leftArrow, modifiers: [.shift])
-                Button("Select Next Dot") { TextFocus.route(text: { $0.moveRightAndModifySelection(nil) }) { model.document?.arrowKey(.right, shifted: true) } }
-                    .keyboardShortcut(.rightArrow, modifiers: [.shift])
-                Button("Snap Up to Raga Degree") { TextFocus.route(text: { $0.moveUpAndModifySelection(nil) }) { model.document?.arrowKey(.up, sargam: true) } }
-                    .keyboardShortcut(.upArrow, modifiers: [.shift])
-                Button("Snap Down to Raga Degree") { TextFocus.route(text: { $0.moveDownAndModifySelection(nil) }) { model.document?.arrowKey(.down, sargam: true) } }
-                    .keyboardShortcut(.downArrow, modifiers: [.shift])
-                Button("Scroll Left Half a View") { TextFocus.route(text: { TextFocus.type("[", into: $0) }) { model.document?.scrollView(byFraction: -0.5) } }
-                    .keyboardShortcut("[", modifiers: [])
-                    .disabled(model.document == nil)
-                Button("Scroll Right Half a View") { TextFocus.route(text: { TextFocus.type("]", into: $0) }) { model.document?.scrollView(byFraction: 0.5) } }
-                    .keyboardShortcut("]", modifiers: [])
-                    .disabled(model.document == nil)
-                Button("Zoom In") { model.document?.zoom(by: 1.5) }
-                    .keyboardShortcut("=", modifiers: [.command])
-                    .disabled(model.document == nil)
-                Button("Zoom Out") { model.document?.zoom(by: 1 / 1.5) }
-                    .keyboardShortcut("-", modifiers: [.command])
-                    .disabled(model.document == nil)
-            }
-        }
+        .commands { EditorCommands(app: model) }
         #endif
 
         #if os(macOS)
@@ -191,16 +37,220 @@ struct IDTAPApp: App {
     }
 }
 
+/// The menu bar's commands. They act on the window in front (its piece, its history).
+struct EditorCommands: Commands {
+    let app: AppModel
+    @FocusedValue(\.windowModel) private var window
+    @Environment(\.openWindow) private var openWindow
+    @AppStorage(Instructions.storageKey) private var showInstructions = false
+    @AppStorage(Inspector.storageKey) private var inspectorShown = true
+    private var document: DocumentSession? { window?.document }
+
+    var body: some Commands {
+        // What the web-style nav strip used to hold: the web app and the account. Moving
+        // between pages is in the Go menu.
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") { openWindow(value: WindowContent.library(token: UUID())) }
+                .keyboardShortcut("n", modifiers: [.command])
+            Divider()
+            Button("Open in swara.studio") {
+                let id = document?.summary.id
+                let path = id.map { "editor?id=\($0)&t=\(Int(document?.playheadTime ?? 0))" } ?? ""
+                if let url = URL(string: "https://swara.studio/" + path) { NSWorkspace.shared.open(url) }
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+            Divider()
+            if let user = app.user {
+                Text("Signed in as \(user.name ?? user.email ?? "unknown")")
+                Button("Sign Out") { Task { await app.requestSignOut(from: window) } }
+            } else {
+                Button("Sign In…") { Task { await app.signIn() } }
+            }
+        }
+        CommandGroup(after: .toolbar) {
+            Toggle("Show Inspector", isOn: $inspectorShown)
+                .keyboardShortcut("0", modifiers: [.command, .option])
+        }
+        CommandGroup(before: .help) {
+            Toggle("Show Instructions", isOn: $showInstructions)
+            Divider()
+        }
+        CommandMenu("Go") {
+            Button(window?.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await window?.goBack() } }
+                .keyboardShortcut("[", modifiers: [.command])
+                .disabled(!(window?.canGoBack ?? false))
+            Button(window?.forwardStack.last.map { "Forward to \($0.title)" } ?? "Forward") { Task { await window?.goForward() } }
+                .keyboardShortcut("]", modifiers: [.command])
+                .disabled(!(window?.canGoForward ?? false))
+            Divider()
+            Button("Transcription Library") { Task { await window?.showLibrary() } }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(window == nil || window?.currentPage == .library || window?.isNavigating == true)
+            Menu("Recent Transcriptions") { RecentItems(window: window).environment(app) }
+                .disabled(app.recent.isEmpty)
+        }
+        CommandMenu("Mode") {
+            ForEach(Array(ModeRow.modes.enumerated()), id: \.offset) { i, info in
+                Button(info.name) { document?.editMode = info.mode }
+                    .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: [.command])
+                    .disabled(document == nil)
+            }
+        }
+        CommandGroup(replacing: .saveItem) {
+            Button("Save") { Task { await document?.save() } }
+                .keyboardShortcut("s", modifiers: [.command])
+                .disabled(!(document?.canSave ?? false))
+        }
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") { TextFocus.route(text: { $0.undoManager?.undo() }) { document?.undo() } }
+                .keyboardShortcut("z", modifiers: [.command])
+            Button("Redo") { TextFocus.route(text: { $0.undoManager?.redo() }) { document?.redo() } }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+        CommandGroup(replacing: .pasteboard) {
+            Button("Cut") { TextFocus.route(text: { $0.cut(nil) }) {  } }
+                .keyboardShortcut("x", modifiers: [.command])
+            Button("Copy") { TextFocus.route(text: { $0.copy(nil) }) { document?.copySelection() } }
+                .keyboardShortcut("c", modifiers: [.command])
+            Button("Paste at Playhead") { TextFocus.route(text: { $0.paste(nil) }) { document?.pasteAtPlayhead() } }
+                .keyboardShortcut("v", modifiers: [.command])
+            Button("Select All") { TextFocus.route(text: { $0.selectAll(nil) }) {} }
+                .keyboardShortcut("a", modifiers: [.command])
+        }
+        CommandMenu("Edit Transcription") {
+            Button("Commit Drawn Points") { TextFocus.route(text: { $0.insertNewline(nil) }) { document?.commitPendingPoints() } }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled((document?.pendingPoints.count ?? 0) < 2)
+            Divider()
+            Button("Delete Selected") { TextFocus.route(text: { $0.deleteBackward(nil) }) { document?.deleteSelection() } }
+                .keyboardShortcut(.delete, modifiers: [])
+                .disabled(document?.selection.isEmpty ?? true)
+            Divider()
+            Button("Insert Silence Left") { document?.insertSilent(left: true) }
+            Button("Insert Silence Right") { document?.insertSilent(left: false) }
+            Button("Insert Fixed Left") { document?.insertFixed(left: true) }
+            Button("Insert Fixed Right") { document?.insertFixed(left: false) }
+            Divider()
+            Button("Slope Up (⌥→ / ⌥↑ with a trajectory)") { document?.nudgeSelectedSlope(up: true) }
+            Button("Slope Down (⌥← / ⌥↓ with a trajectory)") { document?.nudgeSelectedSlope(up: false) }
+            Divider()
+            Button("Next Trajectory / Phrase") { TextFocus.route(text: { $0.insertTab(nil) }) { document?.tabKey(backwards: false) } }
+                .keyboardShortcut(.tab, modifiers: [])
+                .disabled(document == nil)
+            Button("Previous Trajectory / Phrase") { TextFocus.route(text: { $0.insertBacktab(nil) }) { document?.tabKey(backwards: true) } }
+                .keyboardShortcut(.tab, modifiers: [.shift])
+                .disabled(document == nil)
+            Divider()
+            Button("Clear Selection / Points") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.selection = []; document?.clearPendingPoints() } }
+                .keyboardShortcut(.escape, modifiers: [])
+        }
+        CommandMenu("Transport") {
+            Button(document?.isPlaying == true ? "Pause" : "Play") { TextFocus.route(text: { TextFocus.type(" ", into: $0) }) { document?.togglePlay() } }
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(document == nil)
+            Button("Back 15 s") { TextFocus.route(text: { $0.moveToLeftEndOfLine(nil) }) { document?.nudge(by: -15) } }
+                .keyboardShortcut(.leftArrow, modifiers: [.command])
+                .disabled(document == nil)
+            Button("Forward 15 s") { TextFocus.route(text: { $0.moveToRightEndOfLine(nil) }) { document?.nudge(by: 15) } }
+                .keyboardShortcut(.rightArrow, modifiers: [.command])
+                .disabled(document == nil)
+            Button("Previous Phrase") { TextFocus.route(text: { $0.moveToBeginningOfDocument(nil) }) { document?.goToPreviousPhrase() } }
+                .keyboardShortcut(.upArrow, modifiers: [.command])
+                .disabled(document == nil)
+            Button("Next Phrase") { TextFocus.route(text: { $0.moveToEndOfDocument(nil) }) { document?.goToNextPhrase() } }
+                .keyboardShortcut(.downArrow, modifiers: [.command])
+                .disabled(document == nil)
+            Divider()
+            Button("Left (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveLeft(nil) }) { document?.arrowKey(.left) } }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .disabled(document == nil)
+            Button("Right (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveRight(nil) }) { document?.arrowKey(.right) } }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .disabled(document == nil)
+            Button("Up (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveUp(nil) }) { document?.arrowKey(.up) } }
+                .keyboardShortcut(.upArrow, modifiers: [])
+                .disabled(document == nil)
+            Button("Down (scroll · nudge dot · ⌥ slope)") { TextFocus.route(text: { $0.moveDown(nil) }) { document?.arrowKey(.down) } }
+                .keyboardShortcut(.downArrow, modifiers: [])
+                .disabled(document == nil)
+            Button("⌥ Left: nudge ×5 / slope down") { TextFocus.route(text: { $0.moveWordLeft(nil) }) { document?.arrowKey(.left, alted: true) } }
+                .keyboardShortcut(.leftArrow, modifiers: [.option])
+            Button("⌥ Right: nudge ×5 / slope up") { TextFocus.route(text: { $0.moveWordRight(nil) }) { document?.arrowKey(.right, alted: true) } }
+                .keyboardShortcut(.rightArrow, modifiers: [.option])
+            Button("⌥ Up: nudge ×5 / slope up") { TextFocus.route(text: { $0.moveToBeginningOfParagraph(nil) }) { document?.arrowKey(.up, alted: true) } }
+                .keyboardShortcut(.upArrow, modifiers: [.option])
+            Button("⌥ Down: nudge ×5 / slope down") { TextFocus.route(text: { $0.moveToEndOfParagraph(nil) }) { document?.arrowKey(.down, alted: true) } }
+                .keyboardShortcut(.downArrow, modifiers: [.option])
+            Button("Select Previous Dot") { TextFocus.route(text: { $0.moveLeftAndModifySelection(nil) }) { document?.arrowKey(.left, shifted: true) } }
+                .keyboardShortcut(.leftArrow, modifiers: [.shift])
+            Button("Select Next Dot") { TextFocus.route(text: { $0.moveRightAndModifySelection(nil) }) { document?.arrowKey(.right, shifted: true) } }
+                .keyboardShortcut(.rightArrow, modifiers: [.shift])
+            Button("Snap Up to Raga Degree") { TextFocus.route(text: { $0.moveUpAndModifySelection(nil) }) { document?.arrowKey(.up, sargam: true) } }
+                .keyboardShortcut(.upArrow, modifiers: [.shift])
+            Button("Snap Down to Raga Degree") { TextFocus.route(text: { $0.moveDownAndModifySelection(nil) }) { document?.arrowKey(.down, sargam: true) } }
+                .keyboardShortcut(.downArrow, modifiers: [.shift])
+            Button("Scroll Left Half a View") { TextFocus.route(text: { TextFocus.type("[", into: $0) }) { document?.scrollView(byFraction: -0.5) } }
+                .keyboardShortcut("[", modifiers: [])
+                .disabled(document == nil)
+            Button("Scroll Right Half a View") { TextFocus.route(text: { TextFocus.type("]", into: $0) }) { document?.scrollView(byFraction: 0.5) } }
+                .keyboardShortcut("]", modifiers: [])
+                .disabled(document == nil)
+            Button("Zoom In") { document?.zoom(by: 1.5) }
+                .keyboardShortcut("=", modifiers: [.command])
+                .disabled(document == nil)
+            Button("Zoom Out") { document?.zoom(by: 1 / 1.5) }
+                .keyboardShortcut("-", modifiers: [.command])
+                .disabled(document == nil)
+        }
+    }
+}
+
+struct WindowModelKey: FocusedValueKey { typealias Value = WindowModel }
+extension FocusedValues {
+    var windowModel: WindowModel? {
+        get { self[WindowModelKey.self] }
+        set { self[WindowModelKey.self] = newValue }
+    }
+}
+
+/// One window: creates its `WindowModel` and hands it (and the shared app model) down.
+struct WindowRoot: View {
+    let app: AppModel
+    let content: WindowContent?
+    @State private var window: WindowModel
+
+    init(app: AppModel, content: WindowContent?) {
+        self.app = app
+        self.content = content
+        _window = State(initialValue: WindowModel(app: app))
+    }
+
+    var body: some View {
+        RootView(content: content)
+            .environment(app)
+            .environment(window)
+            .environment(window.notes)
+            .focusedSceneValue(\.windowModel, window)
+    }
+}
+
 struct RootView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(AppModel.self) private var app
+    @Environment(WindowModel.self) private var window
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.openWindow) private var openWindow
+    /// What the window was opened with (nil: the default window, the library).
+    let content: WindowContent?
+    /// The scripted IDTAP_* checks run once per launch, in the first window, not in every window.
+    @MainActor static var debugHooksRan = false
 
     private var unsavedTitle: String {
-        "Unsaved changes. " + (model.pendingNavigation?.question ?? "")
+        "Unsaved changes. " + (window.pendingNavigation?.question ?? "")
     }
 
     var body: some View {
         Group {
-            if let doc = model.document {
+            if let doc = window.document {
                 EditorScreen(document: doc)
             } else {
                 LibraryView()
@@ -209,30 +259,51 @@ struct RootView: View {
         }
         .toolbar { NavigationToolbar() }
         #if os(macOS)
-        .background(WindowCloseGuardInstaller(model: model).frame(width: 0, height: 0))
+        .background(WindowCloseGuardInstaller(model: window).frame(width: 0, height: 0))
         #endif
         .alert(unsavedTitle, isPresented: Binding(
-            get: { model.pendingNavigation != nil },
-            set: { if !$0 { model.cancelNavigation() } }
+            get: { window.pendingNavigation != nil },
+            set: { if !$0 { window.cancelNavigation() } }
         )) {
-            let verb = model.pendingNavigation?.verb ?? "Go"
-            if model.document?.canSave == true {
-                Button("Save and \(verb)") { Task { await model.saveAndContinueNavigation() } }
+            let verb = window.pendingNavigation?.verb ?? "Go"
+            if window.document?.canSave == true {
+                Button("Save and \(verb)") { Task { await window.saveAndContinueNavigation() } }
             }
-            Button("\(verb) Without Saving") { Task { await model.discardAndContinueNavigation() } }
-            Button("Cancel", role: .cancel) { model.cancelNavigation() }
+            Button("\(verb) Without Saving") { Task { await window.discardAndContinueNavigation() } }
+            Button("Cancel", role: .cancel) { window.cancelNavigation() }
         } message: {
             Text("Your edits are kept as a draft on this Mac and offered again when you reopen the piece.")
         }
         .alert("Something went wrong", isPresented: Binding(
-            get: { model.lastError != nil },
-            set: { if !$0 { model.lastError = nil } }
+            get: { window.lastError != nil },
+            set: { if !$0 { window.lastError = nil } }
         )) {
-            Button("OK") { model.lastError = nil }
+            Button("OK") { window.lastError = nil }
         } message: {
-            Text(model.lastError ?? "")
+            Text(window.lastError ?? "")
+        }
+        .alert("Something went wrong", isPresented: Binding(
+            get: { appearsActive && app.lastError != nil },
+            set: { if !$0 { app.lastError = nil } }
+        )) {
+            Button("OK") { app.lastError = nil }
+        } message: {
+            Text(app.lastError ?? "")
         }
         .task {
+            app.register(window)
+            // A window opened for a piece (Open in New Window, or restored at launch) opens it.
+            if case .piece(let id, _) = content, window.document == nil {
+                if app.summary(for: id) == nil, app.user == nil { await app.restoreSession() }
+                if let s = app.summary(for: id) {
+                    app.summariesForNewWindows[id] = nil
+                    await window.open(s)
+                } else {
+                    window.lastError = "That transcription is not in your library. Sign in, then open it again."
+                }
+            }
+            guard !Self.debugHooksRan else { return }
+            Self.debugHooksRan = true
             // Shell verification controls, via environment (AppKit parses argv itself and swallows
             // some flag combinations): IDTAP_DEMO=1 | IDTAP_PIECE=path, IDTAP_PLAY=1,
             // IDTAP_SPEED=0.5, IDTAP_RECORDING=path, IDTAP_EXIT_AFTER=seconds, IDTAP_RENDER=out.wav.
@@ -245,14 +316,14 @@ struct RootView: View {
             var summary = DemoPiece.summary
             if env["IDTAP_LIST"] != nil || env["IDTAP_OPEN"] != nil {
                 // Use the stored session: list the library, optionally open one by id and report.
-                await model.restoreSession()
-                guard model.user != nil else { log("demo: not signed in"); exit(2) }
-                await model.refreshLibrary()
+                await app.restoreSession()
+                guard app.user != nil else { log("demo: not signed in"); exit(2) }
+                await app.refreshLibrary()
                 if env["IDTAP_LIST"] != nil {
-                    for t in model.library.prefix(400) { log("list: \(t.id)  \(t.title)  [\(t.instrumentation.joined(separator: ","))] audio=\(t.audioID ?? "-") edit=\(t.canEdit)") }
+                    for t in app.library.prefix(400) { log("list: \(t.id)  \(t.title)  [\(t.instrumentation.joined(separator: ","))] audio=\(t.audioID ?? "-") edit=\(t.canEdit)") }
                     exit(0)
                 }
-                guard let id = env["IDTAP_OPEN"], let s = model.library.first(where: { $0.id == id }) else { log("demo: id not in library"); exit(2) }
+                guard let id = env["IDTAP_OPEN"], let s = app.library.first(where: { $0.id == id }) else { log("demo: id not in library"); exit(2) }
                 summary = s
             } else if let path = env["IDTAP_PIECE"] {
                 // A raw transcription document, or a contract fixture wrapping one in `pieceJson`.
@@ -263,7 +334,7 @@ struct RootView: View {
                     data = unwrapped
                 }
                 let id = "local:" + url.lastPathComponent
-                (model.client as? DemoAwareClient)?.localDocuments[id] = data
+                (app.client as? DemoAwareClient)?.localDocuments[id] = data
                 // A real document names its recording and raga; the media and rule routes are
                 // public, so the normal open path fetches them without a sign-in.
                 let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -274,8 +345,8 @@ struct RootView: View {
                                                ragaName: ragaName, userID: nil, dateModified: nil, canEdit: false)
             } else if env["IDTAP_DEMO"] == nil && env["IDTAP_OPEN"] == nil { return }
             log("demo: opening \(summary.title)")
-            await model.open(summary)
-            guard let doc = model.document else { log("demo: open failed: \(model.lastError ?? "?")"); exit(2) }
+            await window.open(summary)
+            guard let doc = window.document else { log("demo: open failed: \(window.lastError ?? "?")"); exit(2) }
             log("demo: status=\(doc.status) ready=\(doc.isReady)")
             if let p = doc.piece, let m = p.model {
                 let counts = m.phraseGrid.enumerated().map { t, phrases in "track\(t): \(phrases.count) phrases, \(phrases.reduce(0) { $0 + $1.trajectoryGrid[0].count }) trajs on string 0" }
@@ -430,6 +501,74 @@ struct RootView: View {
             if env["IDTAP_PLAY"] != nil { doc.togglePlay() }
             // IDTAP_SNAPSHOT=path writes a PNG of the window after `IDTAP_SNAPSHOT_DELAY`
             // seconds (default 3), through the real view hierarchy, and exits.
+            // IDTAP_MULTIWINDOW_TEST=1: open a second piece in a new window, then check one
+            // window per piece, one piece playing at a time, the close prompt, and quitting
+            // with unsaved edits in two windows (each asked in turn; then the app quits, exit 0).
+            if env["IDTAP_MULTIWINDOW_TEST"] != nil {
+                #if canImport(AppKit)
+                var ok = true
+                @MainActor func check(_ step: String, _ cond: Bool) {
+                    ok = ok && cond
+                    let shown = app.windows.map { $0.document?.summary.title ?? "Library" }
+                    log("mw: \(cond ? "ok  " : "FAIL") \(step) — windows: \(shown)")
+                }
+                let first = window
+                let second = DemoPiece.second
+                app.summariesForNewWindows[second.id] = second
+                openWindow(value: WindowContent.piece(id: second.id, token: UUID()))
+                try? await Task.sleep(for: .seconds(2.5))
+                let w2 = app.window(showing: second.id)
+                check("second piece opened in its own window",
+                      app.windows.count == 2 && w2 != nil && w2 !== first && first.document?.summary.id == DemoPiece.summary.id
+                      && NSApp.windows.filter { $0.isVisible && $0.canBecomeKey }.count >= 2)
+                // One window per piece: asking the first window for the second piece brings
+                // the second window forward instead of opening a copy.
+                await first.open(second)
+                check("no second copy of a piece", app.windows.filter { $0.document?.summary.id == second.id }.count == 1
+                      && first.document?.summary.id == DemoPiece.summary.id)
+                // One piece plays at a time.
+                if let d1 = first.document, let d2 = w2?.document {
+                    d1.togglePlay()
+                    try? await Task.sleep(for: .milliseconds(300))
+                    let firstPlayed = d1.isPlaying
+                    d2.togglePlay()
+                    try? await Task.sleep(for: .milliseconds(300))
+                    check("playing one pauses the other", firstPlayed && !d1.isPlaying && d2.isPlaying)
+                    if d2.isPlaying { d2.togglePlay() }
+                } else { check("both windows have a piece", false) }
+                // Closing a window with unsaved edits asks; Close Without Saving closes it.
+                if let w2, let nsw2 = w2.nsWindow {
+                    w2.document?.isDirty = true
+                    nsw2.performClose(nil)
+                    check("close with unsaved edits asks first", w2.pendingNavigation?.kind == .closeWindow && nsw2.isVisible)
+                    await w2.discardAndContinueNavigation()
+                    try? await Task.sleep(for: .milliseconds(600))
+                    check("close without saving closes that window", !nsw2.isVisible && app.windows.count == 1 && app.windows.first === first)
+                }
+                // Quit with unsaved edits in two windows: each is asked in turn.
+                app.summariesForNewWindows[second.id] = second
+                openWindow(value: WindowContent.piece(id: second.id, token: UUID()))
+                try? await Task.sleep(for: .seconds(2.5))
+                guard let w3 = app.window(showing: second.id) else { check("reopened the second piece", false); exit(4) }
+                first.document?.isDirty = true
+                w3.document?.isDirty = true
+                try? await Task.sleep(for: .milliseconds(300))
+                NSApp.terminate(nil)
+                let askedFirst = app.windows.filter { $0.pendingNavigation?.kind == .quit }
+                check("quit asks in one window at a time", askedFirst.count == 1)
+                guard ok, let one = askedFirst.first else { exit(4) }
+                await one.discardAndContinueNavigation()   // quits again: the next window is asked
+                try? await Task.sleep(for: .milliseconds(600))
+                let askedNext = app.windows.filter { $0.pendingNavigation?.kind == .quit }
+                check("then the other window is asked", askedNext.count == 1 && askedNext.first !== one)
+                guard ok, let other = askedNext.first else { exit(4) }
+                log("mw: quitting without saving in the second window too")
+                await other.discardAndContinueNavigation()   // nothing unsaved is left: the app quits
+                try? await Task.sleep(for: .seconds(2))
+                log("mw: FAIL still running after both windows answered Quit")
+                exit(5)
+                #endif
+            }
             // IDTAP_PERF_TEST=1: give the piece a synthetic spectrogram at a real recording's
             // density (100 columns a second), show it, then count timeline redraws while idle
             // and time ten scroll steps. Logs only; exit 0.
@@ -523,13 +662,13 @@ struct RootView: View {
                 }
                 UserDefaults.standard.set(TimelineNavigator.scrollBar.rawValue, forKey: TimelineNavigator.storageKey)
                 try? await Task.sleep(for: .seconds(1.5))
-                guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
-                      let content = window.contentView else { log("sbtest: no window"); exit(2) }
+                guard let nsw = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                      let content = nsw.contentView else { log("sbtest: no window"); exit(2) }
                 // An inactive window spends the first click on activation, so be frontmost first.
                 NSApp.activate(ignoringOtherApps: true)
-                window.makeKeyAndOrderFront(nil)
+                nsw.makeKeyAndOrderFront(nil)
                 try? await Task.sleep(for: .milliseconds(500))
-                log("sbtest: app active=\(NSApp.isActive) window key=\(window.isKeyWindow)")
+                log("sbtest: app active=\(NSApp.isActive) window key=\(nsw.isKeyWindow)")
                 let track = TimelineScrollBar.debugTrackFrame
                 log("sbtest: track=\(track) content=\(content.bounds) flipped=\(content.isFlipped) duration=\(doc.piece?.duration ?? 0)")
                 guard track.width > 10 else { log("sbtest: FAIL scroll bar not laid out"); exit(3) }
@@ -540,7 +679,7 @@ struct RootView: View {
                 @MainActor func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
                     if let e = NSEvent.mouseEvent(with: type, location: windowPoint(x, y), modifierFlags: [],
                                                   timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: window.windowNumber, context: nil,
+                                                  windowNumber: nsw.windowNumber, context: nil,
                                                   eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
                         NSApp.sendEvent(e)
                     }
@@ -673,17 +812,17 @@ struct RootView: View {
                 #if canImport(AppKit)
                 try? await Task.sleep(for: .seconds(1))
                 await MainActor.run {
-                    guard let window = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
-                          let content = window.contentView else { log("keytest: no window"); exit(2) }
-                    window.makeKeyAndOrderFront(nil)
+                    guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
+                          let content = nsw.contentView else { log("keytest: no window"); exit(2) }
+                    nsw.makeKeyAndOrderFront(nil)
                     let field = NSTextField(frame: CGRect(x: 10, y: 10, width: 300, height: 24))
                     content.addSubview(field)
-                    window.makeFirstResponder(field)
+                    nsw.makeFirstResponder(field)
                     func key(_ chars: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags = []) {
                         for type in [NSEvent.EventType.keyDown, .keyUp] {
                             if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods,
                                                         timestamp: ProcessInfo.processInfo.systemUptime,
-                                                        windowNumber: window.windowNumber, context: nil,
+                                                        windowNumber: nsw.windowNumber, context: nil,
                                                         characters: chars, charactersIgnoringModifiers: chars,
                                                         isARepeat: false, keyCode: code) {
                                 NSApp.sendEvent(e)
@@ -700,7 +839,7 @@ struct RootView: View {
                     let final = field.currentEditor()?.string ?? field.stringValue
                     log("keytest: after 'a',' ','b' field=\"\(afterSpace)\" (want \"a b\")")
                     log("keytest: after '[',']',←,⌫ field=\"\(final)\" (want \"a b]\": ← then ⌫ removes the [)")
-                    log("keytest: playing \(playingBefore)→\(doc.isPlaying) viewportStart \(viewportBefore)→\(doc.viewport.timeStart) firstResponder=\(String(describing: type(of: window.firstResponder!)))")
+                    log("keytest: playing \(playingBefore)→\(doc.isPlaying) viewportStart \(viewportBefore)→\(doc.viewport.timeStart) firstResponder=\(String(describing: type(of: nsw.firstResponder!)))")
                     // ⌘V inside the field reads the clipboard only.
                     let clip = NSPasteboard.general.string(forType: .string) ?? ""
                     let beforePaste = field.currentEditor()?.string ?? ""
@@ -708,7 +847,7 @@ struct RootView: View {
                     let afterPaste = field.currentEditor()?.string ?? ""
                     log("keytest: ⌘V in field grew it by \(afterPaste.count - beforePaste.count) chars (clipboard has \(clip.count))")
                     // Control: with no text field focused, Space is the transport.
-                    window.makeFirstResponder(nil)
+                    nsw.makeFirstResponder(nil)
                     key(" ", 49)
                     log("keytest: control — Space with no field focused: playing=\(doc.isPlaying) (want true; menu shortcuts only fire while the app is frontmost)")
                     if doc.isPlaying { doc.togglePlay() }
@@ -769,8 +908,8 @@ struct RootView: View {
                 for _ in 0..<(Int(env["IDTAP_ZOOM_OUT"] ?? "") ?? 0) { doc.zoom(by: 1 / 1.5) }
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
                 await MainActor.run {
-                    guard let window = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
-                          let view = window.contentView,
+                    guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
+                          let view = nsw.contentView,
                           let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
                         log("snapshot: no window"); exit(2)
                     }
@@ -791,9 +930,9 @@ struct RootView: View {
                         // The instruction notes live in a click-through hosting view on top of the
                         // window; cacheDisplay does not draw SwiftUI hosting views, so draw it last.
                         let notesLayer = view.subviews.first { $0 is PassThroughHostingView<InstructionLayer> }
-                        log("snapshot: notes layer installed=\(notesLayer != nil) topmost=\(view.subviews.last === notesLayer && notesLayer != nil) frame=\(notesLayer?.frame ?? .zero) notes=\(InstructionStore.shared.entries.count)")
+                        log("snapshot: notes layer installed=\(notesLayer != nil) topmost=\(view.subviews.last === notesLayer && notesLayer != nil) frame=\(notesLayer?.frame ?? .zero) notes=\(window.notes.entries.count)")
                         if notesLayer != nil {
-                            let renderer = ImageRenderer(content: InstructionLayer().frame(width: view.bounds.width, height: view.bounds.height))
+                            let renderer = ImageRenderer(content: InstructionLayer(store: window.notes).frame(width: view.bounds.width, height: view.bounds.height))
                             renderer.scale = scale
                             if let img = renderer.cgImage {
                                 g.cgContext.draw(img, in: CGRect(x: 0, y: 0, width: view.bounds.width, height: view.bounds.height))
@@ -814,56 +953,56 @@ struct RootView: View {
                 var ok = true
                 @MainActor func check(_ step: String, _ cond: Bool) {
                     ok = ok && cond
-                    log("nav: \(cond ? "ok  " : "FAIL") \(step) page=\(model.currentPage.title) back=\(model.backStack.map(\.title)) fwd=\(model.forwardStack.map(\.title)) recent=\(model.recent.count)")
+                    log("nav: \(cond ? "ok  " : "FAIL") \(step) page=\(window.currentPage.title) back=\(window.backStack.map(\.title)) fwd=\(window.forwardStack.map(\.title)) recent=\(app.recent.count)")
                 }
-                check("opened", model.currentPage == .piece(summary) && model.backStack == [.library])
-                await model.showLibrary()
-                check("library", model.currentPage == .library && model.document == nil && model.canGoBack)
-                await model.goBack()
-                check("back to piece", model.currentPage == .piece(summary) && model.canGoForward)
-                await model.goForward()
-                check("forward to library", model.currentPage == .library && !model.canGoForward)
-                await model.goBack()
-                if let d = model.document, let t = d.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                check("opened", window.currentPage == .piece(summary) && window.backStack == [.library])
+                await window.showLibrary()
+                check("library", window.currentPage == .library && window.document == nil && window.canGoBack)
+                await window.goBack()
+                check("back to piece", window.currentPage == .piece(summary) && window.canGoForward)
+                await window.goForward()
+                check("forward to library", window.currentPage == .library && !window.canGoForward)
+                await window.goBack()
+                if let d = window.document, let t = d.piece?.display.trajectories.first(where: { !$0.isSilent }) {
                     d.selectTrajectory(t.id, extend: false)
                     d.deleteSelection()
                 }
                 // The demo has no editable model; mark it dirty so the prompt path is exercised.
-                if let d = model.document, !d.isDirty { log("nav: (piece not editable; marking it dirty)"); d.isDirty = true }
-                await model.showLibrary()
-                check("dirty → prompt, still on piece", model.pendingNavigation != nil && model.currentPage == .piece(summary))
-                model.cancelNavigation()
-                check("stay", model.pendingNavigation == nil && model.currentPage == .piece(summary))
-                await model.showLibrary()
-                await model.discardAndContinueNavigation()
-                check("go without saving", model.currentPage == .library && model.pendingNavigation == nil)
-                await model.open(summary)
-                check("reopen from recent", model.currentPage == .piece(summary) && model.recent.first?.id == summary.id)
+                if let d = window.document, !d.isDirty { log("nav: (piece not editable; marking it dirty)"); d.isDirty = true }
+                await window.showLibrary()
+                check("dirty → prompt, still on piece", window.pendingNavigation != nil && window.currentPage == .piece(summary))
+                window.cancelNavigation()
+                check("stay", window.pendingNavigation == nil && window.currentPage == .piece(summary))
+                await window.showLibrary()
+                await window.discardAndContinueNavigation()
+                check("go without saving", window.currentPage == .library && window.pendingNavigation == nil)
+                await window.open(summary)
+                check("reopen from recent", window.currentPage == .piece(summary) && app.recent.first?.id == summary.id)
 
                 // Sign out, window close and quit with unsaved edits all ask first.
-                model.document?.isDirty = true
-                await model.requestSignOut()
-                check("sign out → prompt", model.pendingNavigation?.kind == .signOut && model.document != nil)
-                model.cancelNavigation()
+                window.document?.isDirty = true
+                await window.requestSignOut()
+                check("sign out → prompt", window.pendingNavigation?.kind == .signOut && window.document != nil)
+                window.cancelNavigation()
                 #if os(macOS)
-                let window = NSApp.windows.first { $0.isVisible && $0.canBecomeKey }
-                window?.performClose(nil)
-                check("close window → prompt, window stays", model.pendingNavigation?.kind == .closeWindow && window?.isVisible == true && model.document != nil)
-                model.cancelNavigation()
+                let nsw = NSApp.windows.first { $0.isVisible && $0.canBecomeKey }
+                nsw?.performClose(nil)
+                check("close window → prompt, window stays", window.pendingNavigation?.kind == .closeWindow && nsw?.isVisible == true && window.document != nil)
+                window.cancelNavigation()
                 // AppKit ignores a quit while a sheet is up; let the dismissed prompt go first.
                 try? await Task.sleep(for: .milliseconds(600))
                 NSApp.terminate(nil)
-                check("quit → prompt, app stays", model.pendingNavigation?.kind == .quit && model.document != nil)
-                model.cancelNavigation()
+                check("quit → prompt, app stays", window.pendingNavigation?.kind == .quit && window.document != nil)
+                window.cancelNavigation()
                 try? await Task.sleep(for: .milliseconds(300))
-                check("cancelled quit leaves the app running", model.document != nil && model.pendingNavigation == nil)
+                check("cancelled quit leaves the app running", window.document != nil && window.pendingNavigation == nil)
                 guard ok else { exit(4) }
                 try? await Task.sleep(for: .milliseconds(600))
                 // Last step for real: quit, then Quit Without Saving. AppKit ends the process
                 // (exit status 0); reaching the line after means the quit did not go through.
                 NSApp.terminate(nil)
                 log("nav: quitting without saving")
-                await model.discardAndContinueNavigation()
+                await window.discardAndContinueNavigation()
                 try? await Task.sleep(for: .seconds(2))
                 log("nav: FAIL still running after Quit Without Saving")
                 exit(5)

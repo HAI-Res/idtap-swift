@@ -2,7 +2,9 @@ import Foundation
 import Observation
 import IDTAPAPI
 
-/// App-wide state: the API client, session, library, and the open document.
+/// App-wide state shared by every window: the API client, the session, the library, recently
+/// opened pieces, and the open windows. Each window's own piece and history live in its
+/// `WindowModel` (WindowModel.swift).
 @Observable
 @MainActor
 final class AppModel {
@@ -14,18 +16,14 @@ final class AppModel {
     var libraryFilter = ""
     var isLoadingLibrary = false
     var isSigningIn = false
-    var document: DocumentSession?
+    /// Errors from library operations (sign-in, refresh, rename…); the active window shows them.
     var lastError: String?
-
-    // Navigation between the library and pieces (see Navigation.swift).
-    var backStack: [Page] = []
-    var forwardStack: [Page] = []
     var recent: [TranscriptionSummary] = AppModel.loadRecent()
-    /// A navigation waiting on the unsaved-changes prompt.
-    var pendingNavigation: PendingNavigation?
-    var isNavigating = false
-    /// Set once the unsaved-changes prompt has approved quitting.
-    var quitApproved = false
+
+    /// Every open window, in the order they opened.
+    private(set) var windows: [WindowModel] = []
+    /// Summaries handed to a window that is about to open (`openWindow(value:)` carries only an id).
+    var summariesForNewWindows: [String: TranscriptionSummary] = [:]
 
     init(client: IDTAPClientProtocol = AppModel.defaultClient(),
          pieces: PieceProvider = DefaultPieceProvider()) {
@@ -33,6 +31,34 @@ final class AppModel {
         self.pieces = DemoAwarePieceProvider(inner: pieces)
         self.user = client.currentUser
     }
+
+    // MARK: Windows
+
+    func register(_ window: WindowModel) {
+        if !windows.contains(where: { $0 === window }) { windows.append(window) }
+    }
+
+    func unregister(_ window: WindowModel) {
+        windows.removeAll { $0 === window }
+    }
+
+    /// The window showing this piece, if any: a piece is open in at most one window, so two
+    /// copies of its edits can never overwrite each other.
+    func window(showing id: String) -> WindowModel? {
+        windows.first { $0.document?.summary.id == id }
+    }
+
+    /// Find a summary for a piece id: one handed over for a new window, a recent piece, or the
+    /// library (in that order).
+    func summary(for id: String) -> TranscriptionSummary? {
+        if let s = summariesForNewWindows[id] { return s }
+        if let s = recent.first(where: { $0.id == id }) { return s }
+        if id == DemoPiece.summary.id { return DemoPiece.summary }
+        if id == DemoPiece.second.id { return DemoPiece.second }
+        return library.first { $0.id == id }
+    }
+
+    // MARK: Session and library
 
     /// Validate a stored token at launch so a stale session never shows a stale library.
     func restoreSession() async {
@@ -65,13 +91,24 @@ final class AppModel {
         }
     }
 
+    /// Sign out, asking first in each window that has unsaved edits (one at a time; each
+    /// answer comes back here until none is left).
+    func requestSignOut(from requester: WindowModel? = nil) async {
+        let dirty = windows.filter { $0.document?.isDirty == true }
+        if let w = dirty.first(where: { $0 === requester }) ?? dirty.first {
+            w.pendingNavigation = PendingNavigation(kind: .signOut)
+            w.bringToFront()
+            return
+        }
+        await signOut()
+    }
+
+    /// Sign out now: every window closes its piece and goes back to the library.
     func signOut() async {
         await client.signOut()
         user = nil
         library = []
-        closeDocument()
-        backStack = []
-        forwardStack = []
+        for w in windows { w.resetToLibrary() }
     }
 
     var libraryFromCache = false
@@ -92,25 +129,6 @@ final class AppModel {
         }
     }
 
-    /// Open a piece as a new page (history and recents are recorded). See Navigation.swift.
-    func open(_ summary: TranscriptionSummary) async {
-        await navigate(to: .piece(summary))
-    }
-
-    /// Load a piece into the editor without touching history. False if it failed to load.
-    func loadDocument(_ summary: TranscriptionSummary) async -> Bool {
-        let session = DocumentSession(summary: summary, client: client, pieces: pieces)
-        document = session
-        await session.load()
-        if let err = session.loadError {
-            lastError = err
-            document = nil
-            return false
-        }
-        noteRecent(summary)
-        return true
-    }
-
     // MARK: Library management (owner/editor rules mirror the server; see IDTAPAPI HANDOFF)
 
     var editableCollections: [CollectionSummary] = []
@@ -123,13 +141,14 @@ final class AppModel {
         editableCollections = (try? await real.editableCollections()) ?? []
     }
 
-    func clone(_ s: TranscriptionSummary, title: String) async {
-        guard let real = realClient else { return }
+    /// Clone a piece; returns the copy (the caller opens it in its window).
+    func clone(_ s: TranscriptionSummary, title: String) async -> TranscriptionSummary? {
+        guard let real = realClient else { return nil }
         do {
             let newID = try await real.cloneTranscription(id: s.id, title: title)
             await refreshLibrary()
-            if let made = library.first(where: { $0.id == newID }) { await open(made) }
-        } catch { lastError = "Clone failed: \(error)" }
+            return library.first(where: { $0.id == newID })
+        } catch { lastError = "Clone failed: \(error)"; return nil }
     }
 
     func rename(_ s: TranscriptionSummary, title: String) async {
@@ -158,9 +177,30 @@ final class AppModel {
         catch { lastError = "Add to collection failed: \(error)" }
     }
 
-    func closeDocument() {
-        document?.close()
-        document = nil
+    // MARK: Recently opened
+
+    private static let recentKey = "studio.swara.idtap.recent"
+    private static let recentLimit = 10
+
+    static func loadRecent() -> [TranscriptionSummary] {
+        guard let data = UserDefaults.standard.data(forKey: recentKey),
+              let list = try? JSONDecoder().decode([TranscriptionSummary].self, from: data) else { return [] }
+        return list
+    }
+
+    func noteRecent(_ summary: TranscriptionSummary) {
+        recent.removeAll { $0.id == summary.id }
+        recent.insert(summary, at: 0)
+        if recent.count > Self.recentLimit { recent.removeLast(recent.count - Self.recentLimit) }
+        // Local files and the demo do not survive a relaunch as server pieces; keep them for
+        // this session only.
+        let lasting = recent.filter { !$0.id.hasPrefix("local:") && !DemoPiece.isDemo($0.id) }
+        if let data = try? JSONEncoder().encode(lasting) { UserDefaults.standard.set(data, forKey: Self.recentKey) }
+    }
+
+    func clearRecent() {
+        recent = []
+        UserDefaults.standard.removeObject(forKey: Self.recentKey)
     }
 }
 

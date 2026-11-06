@@ -3,6 +3,8 @@ import IDTAPAPI
 
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    @Environment(\.openWindow) private var openWindow
     @State private var renameTarget: TranscriptionSummary?
     @State private var cloneTarget: TranscriptionSummary?
     @State private var deleteTarget: TranscriptionSummary?
@@ -16,7 +18,7 @@ struct LibraryView: View {
                 Spacer()
                 if let user = model.user {
                     Text(user.name ?? user.email ?? user.uid).foregroundStyle(.secondary)
-                    Button("Sign out") { Task { await model.requestSignOut() } }
+                    Button("Sign out") { Task { await window.requestSignOut() } }
                 } else {
                     Button(model.isSigningIn ? "Signing in…" : "Sign in with Google") {
                         Task { await model.signIn() }
@@ -31,7 +33,7 @@ struct LibraryView: View {
                     HStack(spacing: 8) {
                         Label("Recent", systemImage: "clock").foregroundStyle(.secondary)
                         ForEach(model.recent.prefix(6)) { s in
-                            Button { Task { await model.open(s) } } label: {
+                            Button { open(s) } label: {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(s.title).lineLimit(1)
                                     if let raga = s.ragaName { Text(raga).font(.caption).foregroundStyle(.secondary) }
@@ -51,7 +53,7 @@ struct LibraryView: View {
                                            systemImage: "person.crop.circle",
                                            description: Text("Your browser opens for Google sign-in; the app receives a session from swara.studio."))
                     Button("Open demo piece (synthetic sitar, no recording)") {
-                        Task { await model.open(DemoPiece.summary) }
+                        open(DemoPiece.summary)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,7 +81,12 @@ struct LibraryView: View {
         }
         .alert("Clone transcription", isPresented: Binding(get: { cloneTarget != nil }, set: { if !$0 { cloneTarget = nil } })) {
             TextField("Title of the copy", text: $newTitle)
-            Button("Clone") { if let t = cloneTarget { Task { await model.clone(t, title: newTitle) } }; cloneTarget = nil }
+            Button("Clone") {
+                if let t = cloneTarget {
+                    Task { if let copy = await model.clone(t, title: newTitle) { await window.open(copy) } }
+                }
+                cloneTarget = nil
+            }
             Button("Cancel", role: .cancel) { cloneTarget = nil }
         } message: { Text("The copy is private and owned by you.") }
         .alert("Delete transcription?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
@@ -90,7 +97,8 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func rowMenu(_ row: TranscriptionSummary) -> some View {
-        Button("Open") { Task { await model.open(row) } }
+        Button("Open") { Task { await window.open(row) } }
+        Button("Open in New Window") { openInNewWindow(row) }
         Button("Clone…") { newTitle = row.title + " (copy)"; cloneTarget = row }
         if row.canEdit {
             Button("Rename…") { newTitle = row.title; renameTarget = row }
@@ -116,8 +124,9 @@ struct LibraryView: View {
         #if os(macOS)
         Table(model.filteredLibrary) {
             TableColumn("Title") { row in
-                Button(row.title) { Task { await model.open(row) } }
+                Button(row.title) { open(row) }
                     .buttonStyle(.plain)
+                    .help("Open (⌘-click: open in a new window)")
                     .contextMenu { rowMenu(row) }
             }
             TableColumn("Raga") { Text($0.ragaName ?? "") }
@@ -130,7 +139,7 @@ struct LibraryView: View {
         #else
         List(model.filteredLibrary) { row in
             Button {
-                Task { await model.open(row) }
+                open(row)
             } label: {
                 VStack(alignment: .leading) {
                     Text(row.title)
@@ -140,5 +149,20 @@ struct LibraryView: View {
             }
         }
         #endif
+    }
+
+    /// Open in this window; ⌘-click opens a new window instead.
+    private func open(_ s: TranscriptionSummary) {
+        #if os(macOS)
+        if NSEvent.modifierFlags.contains(.command) { openInNewWindow(s); return }
+        #endif
+        Task { await window.open(s) }
+    }
+
+    /// A new window for the piece, or the window already showing it.
+    private func openInNewWindow(_ s: TranscriptionSummary) {
+        if let other = model.window(showing: s.id) { other.bringToFront(); return }
+        model.summariesForNewWindows[s.id] = s
+        openWindow(value: WindowContent.piece(id: s.id, token: UUID()))
     }
 }

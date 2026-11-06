@@ -7,7 +7,7 @@ import IDTAPCore
 /// (library, web app, account) lives in the Mac menu bar, and the window title names the piece,
 /// so there is no in-window nav strip.
 struct EditorScreen: View {
-    @Environment(AppModel.self) private var model
+    @Environment(InstructionStore.self) private var notes
     @Bindable var document: DocumentSession
     @AppStorage("studio.swara.idtap.controlsMode") private var controlsMode = "Synthesis"
     /// The bottom panel starts closed each time a piece opens; a player-bar icon opens it.
@@ -34,7 +34,7 @@ struct EditorScreen: View {
         .background(WebTheme.black)
         .font(WebTheme.font())
         #if os(macOS)
-        .background(InstructionLayerInstaller().frame(width: 0, height: 0))
+        .background(InstructionLayerInstaller(store: notes).frame(width: 0, height: 0))
         #endif
         .navigationTitle(document.summary.title)
         .navigationSubtitle([document.summary.ragaName, document.summary.ownerName].compactMap { $0 }.joined(separator: " · "))
