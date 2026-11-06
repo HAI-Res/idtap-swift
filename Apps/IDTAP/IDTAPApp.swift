@@ -765,6 +765,8 @@ struct RootView: View {
             }
             if let out = env["IDTAP_SNAPSHOT"] {
                 #if canImport(AppKit)
+                // IDTAP_ZOOM_OUT=n: zoom time out n steps first (crowded labels, long views).
+                for _ in 0..<(Int(env["IDTAP_ZOOM_OUT"] ?? "") ?? 0) { doc.zoom(by: 1 / 1.5) }
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
                 await MainActor.run {
                     guard let window = NSApplication.shared.windows.first(where: { $0.contentView != nil }),

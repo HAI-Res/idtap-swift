@@ -226,6 +226,13 @@ public struct TimelineRenderer {
     public func drawMarkers(in ctx: CGContext, rect: CGRect, viewport: Viewport, cache: DisplayCache,
                             selection: Set<String> = []) {
         let indices = cache.markerIndices(from: viewport.timeStart, to: viewport.timeEnd)
+        // Where each text label goes this zoom level (cached; scrolling reuses it).
+        let layoutKey = DisplayCache.LabelLayoutKey(
+            pointsPerSecond: Double(rect.width) / max(viewport.timeSpan, 1e-9),
+            pointsPerOctave: Double(rect.height) / max(viewport.logFreqSpan, 1e-9),
+            sargam: options.sargamLabels, phonemes: options.phonemes,
+            sargamSize: style.sargamLabelFontSize, phonemeSize: style.phonemeFontSize)
+        let offsets = cache.labelOffsets(for: layoutKey) { text, size in textWidth(text, size: size) }
         for i in indices {
             let m = cache.markers[i]
             switch m.kind {
@@ -255,10 +262,10 @@ public struct TimelineRenderer {
                 guard options.sargamLabels, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
                 // renderSargam's six placements around the note, in SVG offsets (y downward):
                 // 0 below, 1 above, 2 above-left, 3 below-left, 4 above-right, 5 below-right.
-                let offsets: [CGPoint] = [CGPoint(x: 0, y: 15), CGPoint(x: 0, y: -15),
-                                          CGPoint(x: -5, y: -15), CGPoint(x: -5, y: 15),
-                                          CGPoint(x: 5, y: -15), CGPoint(x: 5, y: 15)]
-                let offset = offsets[min(max(m.position ?? 0, 0), offsets.count - 1)]
+                let places: [CGPoint] = [CGPoint(x: 0, y: 15), CGPoint(x: 0, y: -15),
+                                         CGPoint(x: -5, y: -15), CGPoint(x: -5, y: 15),
+                                         CGPoint(x: 5, y: -15), CGPoint(x: 5, y: 15)]
+                let offset = offsets[i] ?? places[min(max(m.position ?? 0, 0), places.count - 1)]
                 let p = viewport.point(time: m.time, logFreq: lf, in: rect)
                 drawText(text, in: ctx, at: CGPoint(x: p.x + offset.x, y: p.y + offset.y),
                          size: style.sargamLabelFontSize, color: style.labelColor, anchor: .centerMiddle)
@@ -266,7 +273,8 @@ public struct TimelineRenderer {
                 // renderBol: 14 pt, centred, 15 pt above the curve.
                 guard options.phonemes, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
                 let p = viewport.point(time: m.time, logFreq: lf, in: rect)
-                drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y - 15),
+                let o = offsets[i] ?? CGPoint(x: 0, y: -15)
+                drawText(text, in: ctx, at: CGPoint(x: p.x + o.x, y: p.y + o.y),
                          size: style.sargamLabelFontSize, color: style.labelColor, anchor: .centerMiddle)
             case .vowel, .consonant:
                 // renderVowel / renderEndingConsonant: 15 pt, centred, 14 pt above the curve.
@@ -283,7 +291,8 @@ public struct TimelineRenderer {
                 let stroke = isSelected ? style.color(track: m.layer, string: 0, selected: true)
                                         : style.phonemeStrokeColor
                 let strokeWidth = isSelected ? max(style.phonemeStrokeWidth, 1) : style.phonemeStrokeWidth
-                drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y - 14),
+                let o = offsets[i] ?? CGPoint(x: 0, y: -14)
+                drawText(text, in: ctx, at: CGPoint(x: p.x + o.x, y: p.y + o.y),
                          size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
                          strokeColor: stroke, strokeWidth: strokeWidth)
             default:
