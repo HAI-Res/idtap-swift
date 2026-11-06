@@ -15,7 +15,6 @@ enum WebTheme {
     static let text = Color.white
     static let secondaryText = Color(white: 0.75)
 
-    static let navHeight: CGFloat = 40
     static let modeTileSize: CGFloat = 30
     static let controlBoxWidth: CGFloat = 240
     static let playerHeight: CGFloat = 100
@@ -33,7 +32,11 @@ enum WebTheme {
         s.background = CGColor(red: 0xf0 / 255, green: 0xf8 / 255, blue: 0xff / 255, alpha: 1)      // aliceblue
         s.sargamLineColor = CGColor(gray: 0x80 / 255, alpha: 1)                                     // grey
         s.melographColor = CGColor(red: 0, green: 0x64 / 255, blue: 0, alpha: 1)                    // darkgreen
-        s.playheadColor = CGColor(gray: 0, alpha: 1)                                                 // black
+        // An accent, not the web's black: a 50 %-black block read as a disabled region. The same
+        // colour marks drag handles and the selection box, so "where you are / what you hold"
+        // share one colour. The block still jumps once a second (motion rule).
+        s.playheadColor = CGColor(red: 0xe0 / 255, green: 0x6c / 255, blue: 0x00 / 255, alpha: 1)   // #E06C00
+        s.playheadAlpha = 0.28
         s.meterPulseColor = CGColor(red: 0x0d / 255, green: 0x3d / 255, blue: 0x0e / 255, alpha: 1)  // #0D3D0E
         s.labelColor = CGColor(gray: 0, alpha: 1)
         s.axisColor = CGColor(gray: 0, alpha: 1)

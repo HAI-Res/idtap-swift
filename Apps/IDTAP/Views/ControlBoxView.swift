@@ -54,6 +54,7 @@ struct ControlBoxView: View {
 /// pluck / dampen / grouped checkboxes for the selection.
 struct TrajSelectPanelView: View {
     @Bindable var document: DocumentSession
+    @State private var hoveredShape: Int?
     private let tile = (WebTheme.controlBoxWidth - 16 - 3) / 4
 
     private var shapes: [Int] {
@@ -66,6 +67,7 @@ struct TrajSelectPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            Text("Shape").font(WebTheme.font(11, weight: .semibold)).foregroundStyle(WebTheme.secondaryText)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 1), count: 4), spacing: 1) {
                 ForEach(shapes, id: \.self) { id in
                     ShapeTile(id: id, selected: document.drawShapeID == id)
@@ -75,8 +77,19 @@ struct TrajSelectPanelView: View {
                             document.drawShapeID = id
                             if document.editMode == .select, !document.selection.isEmpty { document.retypeSelected(to: id) }
                         }
+                        .onHover { inside in
+                            if inside { hoveredShape = id } else if hoveredShape == id { hoveredShape = nil }
+                        }
                         .help(Trajectory.names[id])
                 }
+            }
+            // The name of the hovered tile, else the shape new trajectories are drawn with.
+            let shown = hoveredShape ?? document.drawShapeID
+            if Trajectory.names.indices.contains(shown) {
+                Text(Trajectory.names[shown])
+                    .font(WebTheme.font(12, weight: hoveredShape == nil ? .semibold : .regular))
+                    .foregroundStyle(WebTheme.text)
+                    .lineLimit(1)
             }
             if let traj = document.selectedTrajectory {
                 Text(traj.name).font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)

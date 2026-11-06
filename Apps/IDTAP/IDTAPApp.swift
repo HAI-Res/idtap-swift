@@ -21,7 +21,32 @@ struct IDTAPApp: App {
         #if os(macOS)
         .windowStyle(.titleBar)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            // What the web-style nav strip used to hold: the library, the web app, the account.
+            CommandGroup(replacing: .newItem) {
+                Button("Transcription Library") { model.closeDocument() }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                    .disabled(model.document == nil)
+                Button("Open in swara.studio") {
+                    let id = model.document?.summary.id
+                    let path = id.map { "editor?id=\($0)&t=\(Int(model.document?.playheadTime ?? 0))" } ?? ""
+                    if let url = URL(string: "https://swara.studio/" + path) { NSWorkspace.shared.open(url) }
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                Divider()
+                if let user = model.user {
+                    Text("Signed in as \(user.name ?? user.email ?? "unknown")")
+                    Button("Sign Out") { Task { await model.signOut() } }
+                } else {
+                    Button("Sign In…") { Task { await model.signIn() } }
+                }
+            }
+            CommandMenu("Mode") {
+                ForEach(Array(ModeRow.modes.enumerated()), id: \.offset) { i, info in
+                    Button(info.name) { model.document?.editMode = info.mode }
+                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: [.command])
+                        .disabled(model.document == nil)
+                }
+            }
             CommandGroup(replacing: .saveItem) {
                 Button("Save") { Task { await model.document?.save() } }
                     .keyboardShortcut("s", modifiers: [.command])

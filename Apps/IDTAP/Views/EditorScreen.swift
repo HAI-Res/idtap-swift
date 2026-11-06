@@ -2,9 +2,10 @@ import SwiftUI
 import IDTAPCanvas
 import IDTAPCore
 
-/// The web editor's arrangement (EditorComponent.vue): nav on top; an upper row with the
-/// renderer on the left and the 240-pt control box on the right; the 200-pt controls panel
-/// above the 100-pt player bar at the bottom.
+/// The editor: an upper row with the renderer on the left and the 240-pt control box on the
+/// right; the 200-pt controls panel above the 100-pt player bar at the bottom. Navigation
+/// (library, web app, account) lives in the Mac menu bar, and the window title names the piece,
+/// so there is no in-window nav strip.
 struct EditorScreen: View {
     @Environment(AppModel.self) private var model
     @Bindable var document: DocumentSession
@@ -13,7 +14,6 @@ struct EditorScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            NavBarView()
             HStack(spacing: 0) {
                 rendererArea
                 ControlBoxView(document: document)
@@ -29,6 +29,8 @@ struct EditorScreen: View {
         }
         .background(WebTheme.black)
         .font(WebTheme.font())
+        .navigationTitle(document.summary.title)
+        .navigationSubtitle([document.summary.ragaName, document.summary.ownerName].compactMap { $0 }.joined(separator: " · "))
     }
 
     /// Renderer.vue: the mode-tile row, then the plot with the x axis on top and the y axis on
@@ -53,63 +55,53 @@ struct EditorScreen: View {
     }
 }
 
-/// ModeSelector.vue: square tiles with the mode's initial; selected tile is #404d43.
+/// The edit-mode row: labelled tiles (icon + name) instead of the web's bare initials, so a
+/// mode can be found without hovering. ⌘1…⌘6 choose them from the Mode menu.
 struct ModeRow: View {
     @Bindable var document: DocumentSession
 
-    private let modes: [(DocumentSession.EditMode, String, String)] = [
-        (.select, "T", "Trajectory: select, drag points, context menus"),
-        (.draw, "S", "Series: click points, ⏎ commits a trajectory"),
-        (.phraseDivisions, "P", "Phrase divisions: click to add, click a division to remove"),
-        (.meter, "M", "Meter: drag pulses"),
-        (.chikaris, "C", "Chikari: click to add, click one to remove"),
-        (.region, "R", "Region: drag to set the loop"),
+    struct ModeInfo {
+        let mode: DocumentSession.EditMode
+        let name: String
+        let symbol: String
+        let help: String
+    }
+
+    static let modes: [ModeInfo] = [
+        ModeInfo(mode: .select, name: "Select", symbol: "cursorarrow", help: "Select trajectories, drag their points, right-click for menus"),
+        ModeInfo(mode: .draw, name: "Draw", symbol: "pencil", help: "Click a series of points; ⏎ commits them as a trajectory"),
+        ModeInfo(mode: .phraseDivisions, name: "Phrases", symbol: "rectangle.split.3x1", help: "Click to add a phrase division; click a division to remove it"),
+        ModeInfo(mode: .meter, name: "Meter", symbol: "metronome", help: "Drag meter pulses"),
+        ModeInfo(mode: .chikaris, name: "Chikari", symbol: "xmark", help: "Click to add a chikari stroke; click one to remove it"),
+        ModeInfo(mode: .region, name: "Loop", symbol: "arrow.left.and.right", help: "Drag to set the loop region"),
     ]
 
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 0) {
-                ForEach(modes, id: \.0) { mode, letter, help in
-                    Text(letter)
-                        .font(WebTheme.font(11))
-                        .foregroundStyle(document.editMode == mode ? Color.white : Color(white: 0.83))
-                        .frame(width: WebTheme.modeTileSize, height: WebTheme.modeTileSize)
-                        .background(document.editMode == mode ? WebTheme.tileSelected : WebTheme.panel)
-                        .overlay(Rectangle().stroke(Color(white: 0.83), lineWidth: 1))
-                        .contentShape(Rectangle())
-                        .onTapGesture { document.editMode = mode }
-                        .help(help)
+                ForEach(Array(Self.modes.enumerated()), id: \.offset) { i, info in
+                    LabeledTile(title: info.name, symbol: info.symbol, selected: document.editMode == info.mode)
+                        .onTapGesture { document.editMode = info.mode }
+                        .help("\(info.help)  (⌘\(i + 1))")
                 }
             }
             if let tracks = document.piece?.tracks, tracks.count > 1 {
-                Text("Instrument:").font(WebTheme.font(11)).foregroundStyle(WebTheme.text)
+                Text("Instrument").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
                 HStack(spacing: 0) {
                     ForEach(tracks) { t in
-                        Text("\(t.id + 1)")
-                            .font(WebTheme.font(11))
-                            .foregroundStyle(document.editingTrack == t.id ? Color.white : Color(white: 0.83))
-                            .frame(width: WebTheme.modeTileSize, height: WebTheme.modeTileSize)
-                            .background(document.editingTrack == t.id ? WebTheme.tileSelected : WebTheme.panel)
-                            .overlay(Rectangle().stroke(Color(white: 0.83), lineWidth: 1))
-                            .contentShape(Rectangle())
+                        LabeledTile(title: "\(t.id + 1) · \(t.name)", symbol: nil, selected: document.editingTrack == t.id)
                             .onTapGesture { document.editingTrack = t.id }
-                            .help(t.name)
+                            .help("Edit track \(t.id + 1): \(t.name)")
                     }
                 }
             }
             if document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
-                Text("String:").font(WebTheme.font(11)).foregroundStyle(WebTheme.text)
+                Text("String").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
                 HStack(spacing: 0) {
-                    ForEach([(0, "M", "Main string"), (1, "S", "Second string")], id: \.0) { idx, letter, help in
-                        Text(letter)
-                            .font(WebTheme.font(11))
-                            .foregroundStyle(document.editingString == idx ? Color.white : Color(white: 0.83))
-                            .frame(width: WebTheme.modeTileSize, height: WebTheme.modeTileSize)
-                            .background(document.editingString == idx ? WebTheme.tileSelected : WebTheme.panel)
-                            .overlay(Rectangle().stroke(Color(white: 0.83), lineWidth: 1))
-                            .contentShape(Rectangle())
+                    ForEach([(0, "Main"), (1, "Second")], id: \.0) { idx, name in
+                        LabeledTile(title: name, symbol: nil, selected: document.editingString == idx)
                             .onTapGesture { document.editingString = idx }
-                            .help(help)
+                            .help("Draw and paste on the \(name.lowercased()) string")
                     }
                 }
             }
@@ -123,6 +115,26 @@ struct ModeRow: View {
             }
         }
         .padding(.horizontal, 4)
+    }
+}
+
+/// A mode-row tile: optional SF Symbol and a name, lightgrey border, #404d43 when selected.
+struct LabeledTile: View {
+    let title: String
+    let symbol: String?
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)) }
+            Text(title).font(WebTheme.font(12, weight: selected ? .semibold : .regular)).lineLimit(1)
+        }
+        .foregroundStyle(selected ? Color.white : Color(white: 0.8))
+        .padding(.horizontal, 10)
+        .frame(height: WebTheme.modeTileSize)
+        .background(selected ? WebTheme.tileSelected : WebTheme.panel)
+        .overlay(Rectangle().stroke(Color(white: selected ? 0.9 : 0.55), lineWidth: 1))
+        .contentShape(Rectangle())
     }
 }
 
