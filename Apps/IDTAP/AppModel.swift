@@ -24,6 +24,8 @@ final class AppModel {
     /// A navigation waiting on the unsaved-changes prompt.
     var pendingNavigation: PendingNavigation?
     var isNavigating = false
+    /// Set once the unsaved-changes prompt has approved quitting.
+    var quitApproved = false
 
     init(client: IDTAPClientProtocol = AppModel.defaultClient(),
          pieces: PieceProvider = DefaultPieceProvider()) {

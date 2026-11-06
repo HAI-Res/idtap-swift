@@ -9,7 +9,13 @@ import IDTAPCanvas
 
 @main
 struct IDTAPApp: App {
+    #if os(macOS)
+    // The delegate owns the model, so quitting can ask about unsaved edits (WindowLifecycle).
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    private var model: AppModel { appDelegate.model }
+    #else
     @State private var model = AppModel()
+    #endif
 
     var body: some Scene {
         WindowGroup("IDTAP") {
@@ -174,8 +180,7 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     private var unsavedTitle: String {
-        let to = model.pendingNavigation.map { $0.page == .library ? "the library" : "“\($0.page.title)”" } ?? ""
-        return "Unsaved changes. Go to \(to)?"
+        "Unsaved changes. " + (model.pendingNavigation?.question ?? "")
     }
 
     var body: some View {
@@ -188,15 +193,19 @@ struct RootView: View {
             }
         }
         .toolbar { NavigationToolbar() }
+        #if os(macOS)
+        .background(WindowCloseGuardInstaller(model: model).frame(width: 0, height: 0))
+        #endif
         .alert(unsavedTitle, isPresented: Binding(
             get: { model.pendingNavigation != nil },
             set: { if !$0 { model.cancelNavigation() } }
         )) {
+            let verb = model.pendingNavigation?.verb ?? "Go"
             if model.document?.canSave == true {
-                Button("Save and Go") { Task { await model.saveAndContinueNavigation() } }
+                Button("Save and \(verb)") { Task { await model.saveAndContinueNavigation() } }
             }
-            Button("Go Without Saving") { Task { await model.discardAndContinueNavigation() } }
-            Button("Stay", role: .cancel) { model.cancelNavigation() }
+            Button("\(verb) Without Saving") { Task { await model.discardAndContinueNavigation() } }
+            Button("Cancel", role: .cancel) { model.cancelNavigation() }
         } message: {
             Text("Your edits are kept as a draft on this Mac and offered again when you reopen the piece.")
         }
@@ -519,7 +528,37 @@ struct RootView: View {
                 check("go without saving", model.currentPage == .library && model.pendingNavigation == nil)
                 await model.open(summary)
                 check("reopen from recent", model.currentPage == .piece(summary) && model.recent.first?.id == summary.id)
+
+                // Sign out, window close and quit with unsaved edits all ask first.
+                model.document?.isDirty = true
+                await model.requestSignOut()
+                check("sign out → prompt", model.pendingNavigation?.kind == .signOut && model.document != nil)
+                model.cancelNavigation()
+                #if os(macOS)
+                let window = NSApp.windows.first { $0.isVisible && $0.canBecomeKey }
+                window?.performClose(nil)
+                check("close window → prompt, window stays", model.pendingNavigation?.kind == .closeWindow && window?.isVisible == true && model.document != nil)
+                model.cancelNavigation()
+                // AppKit ignores a quit while a sheet is up; let the dismissed prompt go first.
+                try? await Task.sleep(for: .milliseconds(600))
+                NSApp.terminate(nil)
+                check("quit → prompt, app stays", model.pendingNavigation?.kind == .quit && model.document != nil)
+                model.cancelNavigation()
+                try? await Task.sleep(for: .milliseconds(300))
+                check("cancelled quit leaves the app running", model.document != nil && model.pendingNavigation == nil)
+                guard ok else { exit(4) }
+                try? await Task.sleep(for: .milliseconds(600))
+                // Last step for real: quit, then Quit Without Saving. AppKit ends the process
+                // (exit status 0); reaching the line after means the quit did not go through.
+                NSApp.terminate(nil)
+                log("nav: quitting without saving")
+                await model.discardAndContinueNavigation()
+                try? await Task.sleep(for: .seconds(2))
+                log("nav: FAIL still running after Quit Without Saving")
+                exit(5)
+                #else
                 exit(ok ? 0 : 4)
+                #endif
             }
             if let secs = env["IDTAP_EXIT_AFTER"].flatMap(Double.init) {
                 try? await Task.sleep(for: .seconds(secs))

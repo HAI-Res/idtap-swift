@@ -1,5 +1,16 @@
+#if os(macOS)
+import AppKit
+#else
 import Foundation
+#endif
 import IDTAPAPI
+
+/// Quit again once the prompt has approved it (the first attempt was cancelled).
+@MainActor private func quitNow() {
+    #if os(macOS)
+    NSApp.terminate(nil)
+    #endif
+}
 
 /// Navigation between the app's pages: the transcription library and open pieces.
 ///
@@ -26,10 +37,31 @@ enum Page: Equatable {
     }
 }
 
+/// Something that leaves the open piece and waits on the unsaved-changes prompt: a page
+/// navigation, signing out, closing the window, or quitting.
 struct PendingNavigation {
-    enum Kind { case push, back, forward }
-    let page: Page
+    enum Kind { case push, back, forward, signOut, closeWindow, quit }
+    var page: Page = .library
     let kind: Kind
+
+    /// The prompt's wording for this action: (title clause, verb for the buttons).
+    var verb: String {
+        switch kind {
+        case .push, .back, .forward: return "Go"
+        case .signOut: return "Sign Out"
+        case .closeWindow: return "Close"
+        case .quit: return "Quit"
+        }
+    }
+
+    var question: String {
+        switch kind {
+        case .push, .back, .forward: return "Go to " + (page == .library ? "the library" : "“\(page.title)”") + "?"
+        case .signOut: return "Sign out?"
+        case .closeWindow: return "Close the window?"
+        case .quit: return "Quit IDTAP?"
+        }
+    }
 }
 
 extension AppModel {
@@ -50,15 +82,37 @@ extension AppModel {
         await request(PendingNavigation(page: page, kind: .forward))
     }
 
+    /// Sign out, asking first if the open piece has unsaved edits.
+    func requestSignOut() async { await request(PendingNavigation(kind: .signOut)) }
+
+    /// Window close and quit are asked by AppKit, which wants a yes or no now. True means go
+    /// ahead (nothing unsaved, or the prompt already approved it; the piece is closed first).
+    /// False refuses this attempt and shows the prompt; choosing to leave then closes the
+    /// window or quits again, approved (`closeWindowNow` / `quitApproved`).
+    func shouldLeave(for kind: PendingNavigation.Kind) -> Bool {
+        if kind == .quit, quitApproved { return true }
+        if pendingNavigation != nil { return false }
+        if document?.isDirty == true {
+            pendingNavigation = PendingNavigation(kind: kind)
+            return false
+        }
+        if kind == .closeWindow { closeDocument() }
+        return true
+    }
+
     /// Runs the navigation now, or parks it behind the unsaved-changes prompt.
     private func request(_ nav: PendingNavigation) async {
         guard !isNavigating else { return }
+        if nav.kind == .signOut {
+            if document?.isDirty == true { pendingNavigation = nav } else { await signOut() }
+            return
+        }
         if nav.page == currentPage {
             // A history entry for the page already showing: drop it rather than reload.
             switch nav.kind {
-            case .push: break
             case .back: backStack.removeLast()
             case .forward: forwardStack.removeLast()
+            default: break
             }
             return
         }
@@ -91,9 +145,27 @@ extension AppModel {
         await perform(nav)
     }
 
-    func cancelNavigation() { pendingNavigation = nil }
+    func cancelNavigation() {
+        pendingNavigation = nil
+    }
 
     private func perform(_ nav: PendingNavigation) async {
+        switch nav.kind {
+        case .signOut:
+            await signOut()
+            return
+        case .closeWindow:
+            closeDocument()
+            WindowCloseGuard.closeWindowNow()
+            return
+        case .quit:
+            closeDocument()
+            quitApproved = true
+            quitNow()
+            return
+        case .push, .back, .forward:
+            break
+        }
         isNavigating = true
         defer { isNavigating = false }
         let from = currentPage
@@ -108,6 +180,8 @@ extension AppModel {
         case .forward:
             forwardStack.removeLast()
             backStack.append(from)
+        default:
+            break
         }
         closeDocument()
         if case .piece(let summary) = nav.page, !(await loadDocument(summary)) {

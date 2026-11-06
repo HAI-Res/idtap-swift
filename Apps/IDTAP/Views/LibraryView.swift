@@ -16,7 +16,7 @@ struct LibraryView: View {
                 Spacer()
                 if let user = model.user {
                     Text(user.name ?? user.email ?? user.uid).foregroundStyle(.secondary)
-                    Button("Sign out") { Task { await model.signOut() } }
+                    Button("Sign out") { Task { await model.requestSignOut() } }
                 } else {
                     Button(model.isSigningIn ? "Signing in…" : "Sign in with Google") {
                         Task { await model.signIn() }
