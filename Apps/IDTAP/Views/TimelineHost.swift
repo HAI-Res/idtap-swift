@@ -116,16 +116,15 @@ struct TimelineHost: View {
                     },
                     onRegionChange: { r in document.regionChanged(r) })
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { document.timelinePixelWidth = $0 }
-                // The web's vertical scrollbar column: two step buttons.
-                VStack(spacing: 0) {
-                    Text("▲").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
-                        .onTapGesture { document.stepScrollVertical(0.5) }
-                    Spacer()
-                    Text("▼").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
-                        .onTapGesture { document.stepScrollVertical(-0.5) }
-                }
-                .font(WebTheme.font(9)).foregroundStyle(.black)
-                .frame(width: WebTheme.scrollBar).background(Color(white: 0.83))
+                    .instruction("The time axis (top): click it to move the playhead; the tan row names the phrases. The pitch axis (left) names the raga's notes. The +/− corners zoom pitch (left) and time (right).",
+                                 alignment: .topLeading, maxWidth: 300)
+                    .instruction("The transcription: pitch goes up, time goes across. What a click does depends on the mode above. [ and ] scroll, ⌘= and ⌘− zoom time, Space plays.",
+                                 alignment: .topTrailing, maxWidth: 300)
+                // The vertical scroll column: ▲ ▼ and a pitch scroll bar between them.
+                PitchScrollBar(document: document)
+                    .frame(width: WebTheme.scrollBar)
+                    .instruction("Move up and down in pitch: ▲ ▼, drag the thumb, or click above or below it.",
+                                 alignment: .trailing, offset: CGSize(width: -26, height: 0), maxWidth: 190)
             }
             // The horizontal navigation row, chosen in Settings: the overview strip or a scroll
             // bar. Both jump rather than slide.
@@ -143,6 +142,8 @@ struct TimelineHost: View {
                         style: style,
                         onCenterRequest: { t in document.centerViewport(on: t) })
                         .help("Click to jump there, or drag the box and let go. A scroll bar is in Settings.")
+                        .instruction("The whole piece in miniature. Click to jump there, or drag the box and let go. The gear (top right) switches to a scroll bar.",
+                                     alignment: .topTrailing, offset: CGSize(width: -4, height: -44), maxWidth: 300)
                     Color(white: 0.5).frame(width: WebTheme.scrollBar)
                 }
                 .frame(height: 44)
@@ -150,6 +151,8 @@ struct TimelineHost: View {
                 HStack(spacing: 0) {
                     Color(white: 0.5).frame(width: axisWidth)
                     TimelineScrollBar(document: document)
+                        .instruction("Move through the piece: drag the thumb, click beside it to page, or use ◀ ▶. The gear (top right) switches back to the overview.",
+                                     alignment: .topTrailing, offset: CGSize(width: -4, height: -40), maxWidth: 300)
                     Color(white: 0.5).frame(width: WebTheme.scrollBar)
                 }
                 .frame(height: TimelineScrollBar.height)

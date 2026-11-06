@@ -20,7 +20,8 @@ struct NavigationToolbar: ToolbarContent {
                 .help("Back to the transcription library (⇧⌘L)")
             RecentMenu()
         }
-        ToolbarItem(placement: .primaryAction) {
+        ToolbarItemGroup(placement: .primaryAction) {
+            InstructionsToggle()
             SettingsButton()
         }
     }

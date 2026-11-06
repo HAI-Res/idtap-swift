@@ -11,17 +11,23 @@ struct ControlBoxView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 row("Loop", isOn: $document.loopEnabled)
+                InstructionLine(text: "Repeat the loop region while playing. Set the region in Loop mode.")
                 row("Playhead Return", isOn: $document.playheadReturn)
+                InstructionLine(text: "When you pause, the playhead jumps back to where you pressed play.")
                 row("Meter Magnet", isOn: $document.meterMagnet)
+                InstructionLine(text: "Arrow-key nudges of a selected point in time snap to the meter's pulses.")
                 row("Sargam Magnet", isOn: $document.sargamMagnet)
+                InstructionLine(text: "Dragged or nudged points snap to the raga's notes.")
                 if document.piece?.tracks.contains(where: { $0.instrument == .vocalMale || $0.instrument == .vocalFemale }) == true {
                     row("Uniform Vowel", isOn: $document.uniformVowel)
+                    InstructionLine(text: "Not connected in this app yet: switching it has no effect.")
                 }
                 HStack {
                     Button("Reset Audio") { document.seek(to: 0) }.buttonStyle(WebButtonStyle())
                     Button("Save") { Task { await document.save() } }.buttonStyle(WebButtonStyle())
                         .disabled(!document.canSave)
                 }
+                InstructionLine(text: "Reset Audio puts the playhead back at the start. Save sends your edits to swara.studio (⌘S).")
                 Text("Saved: " + (document.loadedDateModifiedText))
                     .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
                 if document.isDirty { Text("unsaved changes").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText) }
@@ -68,6 +74,7 @@ struct TrajSelectPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Shape").font(WebTheme.font(11, weight: .semibold)).foregroundStyle(WebTheme.secondaryText)
+            InstructionLine(text: "The curve new trajectories are drawn with. In Select mode, with a trajectory selected, a click changes its shape.")
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 1), count: 4), spacing: 1) {
                 ForEach(shapes, id: \.self) { id in
                     ShapeTile(id: id, selected: document.drawShapeID == id)
@@ -165,7 +172,7 @@ struct InstructionsView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Editor").font(.headline)
             Group {
-                Text("Mode tiles: T select, S draw a series of points (⏎ commits), P phrase divisions, M meter, C chikaris, R loop region.")
+                Text("Mode tiles (⌘1–⌘6): Select, Draw a series of points (⏎ commits), Phrases (divisions), Meter, Chikari, Loop (region).")
                 Text("Click a trajectory to select it; shift-drag a box; drag its dots (applied on release); ←→ nudge the selected dot, ↑↓ pitch, ⇧ snaps to the raga, ⌥ ×5.")
                 Text("Right-click trajectories, divisions and chikaris for the full menus. ⌘Z undo, ⌘C/⌘V copy and paste at the playhead, ⌘S save.")
                 Text("Nothing on screen slides: the playhead is a one-second block and the view jumps when it leaves.")

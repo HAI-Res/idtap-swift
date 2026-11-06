@@ -29,6 +29,9 @@ struct EditorScreen: View {
         }
         .background(WebTheme.black)
         .font(WebTheme.font())
+        #if os(macOS)
+        .background(InstructionLayerInstaller().frame(width: 0, height: 0))
+        #endif
         .navigationTitle(document.summary.title)
         .navigationSubtitle([document.summary.ragaName, document.summary.ownerName].compactMap { $0 }.joined(separator: " · "))
     }
@@ -104,6 +107,10 @@ struct ModeRow: View {
                             .help("Draw and paste on the \(name.lowercased()) string")
                     }
                 }
+            }
+            if let info = Self.modes.first(where: { $0.mode == document.editMode }) {
+                InstructionLine(text: "\(info.name): \(info.help).")
+                    .lineLimit(1)
             }
             Spacer()
             if document.editMode == .draw {

@@ -13,6 +13,7 @@ struct IDTAPApp: App {
     // The delegate owns the model, so quitting can ask about unsaved edits (WindowLifecycle).
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private var model: AppModel { appDelegate.model }
+    @AppStorage(Instructions.storageKey) private var showInstructions = false
     #else
     @State private var model = AppModel()
     #endif
@@ -43,6 +44,10 @@ struct IDTAPApp: App {
                 } else {
                     Button("Sign In…") { Task { await model.signIn() } }
                 }
+            }
+            CommandGroup(before: .help) {
+                Toggle("Show Instructions", isOn: $showInstructions)
+                Divider()
             }
             CommandMenu("Go") {
                 Button(model.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await model.goBack() } }
@@ -495,15 +500,30 @@ struct RootView: View {
                 @MainActor func report(_ step: String, _ before: Double) {
                     let after = doc.viewport.timeStart
                     if abs(after - before) > 0.01 { moved += 1 }
-                    log("sbtest: \(abs(after - before) > 0.01 ? "ok  " : "FAIL") \(step): start \(String(format: "%.2f", before)) → \(String(format: "%.2f", after)) (span \(String(format: "%.2f", doc.viewport.timeSpan)))")
+                    log("sbtest: \(abs(after - before) > 0.01 ? "ok  " : "FAIL") [playing=\(doc.isPlaying) playhead=\(String(format: "%.2f", doc.playheadTime))] \(step): start \(String(format: "%.2f", before)) → \(String(format: "%.2f", after)) (span \(String(format: "%.2f", doc.viewport.timeSpan)))")
                 }
                 let y = track.midY
+                // Wait until the scroll track (horizontal or vertical) has caught up with the view,
+                // so a press lands on the thumb where it now is.
+                @MainActor func settled(vertical: Bool, _ expected: Double) async {
+                    func find(_ v: NSView) -> ScrollTrackView? {
+                        if let t = v as? ScrollTrackView, t.vertical == vertical { return t }
+                        for sub in v.subviews { if let f = find(sub) { return f } }
+                        return nil
+                    }
+                    for _ in 0..<40 {
+                        if let t = find(content), abs(t.position - expected) < 0.0001 { return }
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                    log("sbtest: (track did not settle at \(expected))")
+                }
                 // Control: the same synthetic click on a mode tile, so a failure below is the bar's.
                 let modeBefore = doc.editMode
                 await click(113, 67)
                 // An inactive window rightly spends a first click on activation; macOS may refuse to
                 // bring a terminal-launched app forward, so the control only counts when active.
                 let tileWorked = doc.editMode != modeBefore || !NSApp.isActive
+                log("sbtest: after control click: playing=\(doc.isPlaying) playhead=\(doc.playheadTime)")
                 log("sbtest: \(doc.editMode != modeBefore ? "ok  " : (NSApp.isActive ? "FAIL" : "skip")) control — Draw tile click: mode \(modeBefore) → \(doc.editMode)\(NSApp.isActive ? "" : " (app not frontmost)")")
                 doc.editMode = modeBefore
                 // 0. A view moved away from the paused playhead stays there (follow-playhead used
@@ -524,7 +544,7 @@ struct RootView: View {
                 report("track click (page right)", before)
                 // 3. Drag the thumb back to the left by half the track.
                 doc.scrollView(byFraction: -10)   // start of the piece; the thumb sits at the left
-                try? await Task.sleep(for: .milliseconds(300))
+                await settled(vertical: false, 0)
                 before = doc.viewport.timeStart
                 let x0 = track.minX + 8
                 mouse(.leftMouseDown, x0, y); try? await Task.sleep(for: .milliseconds(60))
@@ -532,10 +552,64 @@ struct RootView: View {
                     mouse(.leftMouseDragged, x0 + CGFloat(i) * track.width / 20, y)
                     try? await Task.sleep(for: .milliseconds(40))
                 }
+                // Synthetic drag events can be dropped; end on one at the destination, as a real
+                // mouse does, before letting go.
+                try? await Task.sleep(for: .milliseconds(150))
+                mouse(.leftMouseDragged, x0 + track.width / 2, y); try? await Task.sleep(for: .milliseconds(150))
                 mouse(.leftMouseUp, x0 + track.width / 2, y); try? await Task.sleep(for: .milliseconds(1000))
                 report("thumb drag right by half the track", before)
+                // The pitch bar, right of the plot: ▲ above the track, the track, the thumb.
+                let ptrack = PitchScrollBar.debugTrackFrame
+                var pitchMoved = 0
+                @MainActor func reportPitch(_ step: String, _ before: Double) {
+                    let after = doc.viewport.logFreqMax
+                    let ok = abs(after - before) > 0.001
+                    if ok { pitchMoved += 1 }
+                    log("sbtest: \(ok ? "ok  " : "FAIL") pitch \(step): top \(String(format: "%.3f", before)) → \(String(format: "%.3f", after)) (span \(String(format: "%.3f", doc.viewport.logFreqSpan)), limits \(doc.piece.map { "\($0.pitchLimits)" } ?? "-"))")
+                }
+                log("sbtest: pitch track=\(ptrack)")
+                // Start from the bottom of the pitch range, so ▲ has room to move.
+                if let limits = doc.piece?.pitchLimits {
+                    var v = doc.viewport
+                    let span = min(v.logFreqSpan, limits.upperBound - limits.lowerBound)
+                    v.logFreqMin = limits.lowerBound; v.logFreqMax = limits.lowerBound + span
+                    doc.viewport = v
+                    await settled(vertical: true, (limits.upperBound - limits.lowerBound) - span)
+                }
+                var top = doc.viewport.logFreqMax
+                await click(ptrack.midX, ptrack.minY - 10)
+                reportPitch("▲ (up half a view)", top)
+                if let limits = doc.piece?.pitchLimits {
+                    var v = doc.viewport
+                    let span = min(v.logFreqSpan, limits.upperBound - limits.lowerBound)
+                    v.logFreqMax = limits.upperBound; v.logFreqMin = limits.upperBound - span
+                    doc.viewport = v
+                    await settled(vertical: true, 0)
+                }
+                top = doc.viewport.logFreqMax
+                await click(ptrack.midX, ptrack.maxY - 4)
+                reportPitch("track click below the thumb (page down)", top)
+                // Drag the thumb back up to the top (from the bottom).
+                if let limits = doc.piece?.pitchLimits {
+                    var v = doc.viewport
+                    let span = min(v.logFreqSpan, limits.upperBound - limits.lowerBound)
+                    v.logFreqMin = limits.lowerBound; v.logFreqMax = limits.lowerBound + span
+                    doc.viewport = v
+                    await settled(vertical: true, (limits.upperBound - limits.lowerBound) - span)
+                }
+                top = doc.viewport.logFreqMax
+                let thumbY = ptrack.maxY - 10
+                mouse(.leftMouseDown, ptrack.midX, thumbY); try? await Task.sleep(for: .milliseconds(60))
+                for i in 1...10 {
+                    mouse(.leftMouseDragged, ptrack.midX, thumbY - CGFloat(i) * ptrack.height / 10)
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+                mouse(.leftMouseDragged, ptrack.midX, ptrack.minY); try? await Task.sleep(for: .milliseconds(150))
+                mouse(.leftMouseUp, ptrack.midX, ptrack.minY); try? await Task.sleep(for: .milliseconds(1000))
+                reportPitch("thumb drag to the top", top)
                 UserDefaults.standard.removeObject(forKey: TimelineNavigator.storageKey)
-                exit(tileWorked && moved == 4 ? 0 : 4)
+                exit(tileWorked && moved == 4 && pitchMoved == 3 ? 0 : 4)
                 #endif
             }
             // IDTAP_KEY_TEST=1: focus a text field and type into it through NSApp.sendEvent, the
@@ -610,6 +684,17 @@ struct RootView: View {
                             // The rep's context is in points with a bottom-left origin.
                             let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
                             g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
+                        }
+                        // The instruction notes live in a click-through hosting view on top of the
+                        // window; cacheDisplay does not draw SwiftUI hosting views, so draw it last.
+                        let notesLayer = view.subviews.first { $0 is PassThroughHostingView<InstructionLayer> }
+                        log("snapshot: notes layer installed=\(notesLayer != nil) topmost=\(view.subviews.last === notesLayer && notesLayer != nil) frame=\(notesLayer?.frame ?? .zero) notes=\(InstructionStore.shared.entries.count)")
+                        if notesLayer != nil {
+                            let renderer = ImageRenderer(content: InstructionLayer().frame(width: view.bounds.width, height: view.bounds.height))
+                            renderer.scale = scale
+                            if let img = renderer.cgImage {
+                                g.cgContext.draw(img, in: CGRect(x: 0, y: 0, width: view.bounds.width, height: view.bounds.height))
+                            }
                         }
                         g.flushGraphics()
                     }

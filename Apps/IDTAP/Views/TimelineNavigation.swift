@@ -30,9 +30,16 @@ enum TimelineNavigator: String, CaseIterable, Identifiable {
 /// The settings, shown in the toolbar popover and in the Settings window (⌘,).
 struct SettingsView: View {
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
+    @AppStorage(Instructions.storageKey) private var showInstructions = false
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Show instructions on screen", isOn: $showInstructions)
+            } footer: {
+                Text("Short notes next to each part of the editor. Also the ? in the toolbar, and Help ▸ Show Instructions.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section {
                 Picker("Timeline navigation", selection: $navigator) {
                     ForEach(TimelineNavigator.allCases) { n in
@@ -86,8 +93,9 @@ struct TimelineScrollBar: View {
         HStack(spacing: 0) {
             arrow("chevron.left", help: "Scroll left half a view ([)") { document.scrollView(byFraction: -0.5) }
             ScrollTrackRepresentable(
-                duration: duration, start: document.viewport.timeStart, span: span,
-                onSetStart: { s in document.centerViewport(on: s + span / 2) },
+                total: duration, position: document.viewport.timeStart, span: span,
+                describe: { s in "Showing \(clock(s))–\(clock(s + span)). Drag the thumb, or click beside it to page." },
+                onSetPosition: { s in document.centerViewport(on: s + span / 2) },
                 onPage: { direction in document.scrollView(byFraction: Double(direction)) })
                 .frame(height: height)
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Self.debugTrackFrame = $0 }
@@ -107,57 +115,123 @@ struct TimelineScrollBar: View {
         .buttonStyle(.plain)
         .help(help)
     }
+
+    private func clock(_ t: Double) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
+}
+
+/// The pitch scroll bar in the column right of the plot: ▲ and ▼ step half a view, the thumb
+/// shows which part of the piece's pitch range is on screen (top = high). Drag it to move in
+/// quarter-view jumps; click above or below it to page.
+struct PitchScrollBar: View {
+    @Bindable var document: DocumentSession
+
+    /// The track's frame in window-content coordinates, for IDTAP_SCROLLBAR_TEST.
+    @MainActor static var debugTrackFrame: CGRect = .zero
+
+    var body: some View {
+        let limits = document.piece?.pitchLimits ?? (document.viewport.logFreqMin...document.viewport.logFreqMax)
+        let total = max(limits.upperBound - limits.lowerBound, 0.001)
+        let span = min(document.viewport.logFreqSpan, total)
+        // Distance of the view's top below the top of the range.
+        let position = min(max(limits.upperBound - document.viewport.logFreqMax, 0), total - span)
+        VStack(spacing: 0) {
+            step("chevron.up", help: "Up in pitch, half a view") { setTop(position - span / 2, limits, span) }
+            ScrollTrackRepresentable(
+                vertical: true, total: total, position: position, span: span,
+                describe: { _ in "Pitch: drag the thumb to move up or down, or click above or below it to page." },
+                onSetPosition: { p in setTop(p, limits, span) },
+                onPage: { direction in setTop(position + Double(direction) * span, limits, span) })
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Self.debugTrackFrame = $0 }
+            step("chevron.down", help: "Down in pitch, half a view") { setTop(position + span / 2, limits, span) }
+        }
+        .background(Color(white: 0.86))
+    }
+
+    /// Put the view's top `position` below the top of the range (clamped), keeping its height.
+    private func setTop(_ position: Double, _ limits: ClosedRange<Double>, _ span: Double) {
+        let total = limits.upperBound - limits.lowerBound
+        let p = min(max(position, 0), max(total - span, 0))
+        var v = document.viewport
+        v.logFreqMax = limits.upperBound - p
+        v.logFreqMin = v.logFreqMax - span
+        document.viewport = v
+    }
+
+    private func step(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Color(white: 0.25))
+                .frame(maxWidth: .infinity).frame(height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
 }
 
 #if os(macOS)
 import AppKit
 
+/// A scroll track along either axis. `total` is the full range, `span` the visible part, and
+/// `position` how far the visible part starts from the leading edge (the left, or the top).
 struct ScrollTrackRepresentable: NSViewRepresentable {
-    var duration: Double
-    var start: Double
+    var vertical = false
+    var total: Double
+    var position: Double
     var span: Double
-    var onSetStart: (Double) -> Void
+    var describe: (Double) -> String = { _ in "" }
+    var onSetPosition: (Double) -> Void
     var onPage: (Int) -> Void
 
     func makeNSView(context: Context) -> ScrollTrackView { ScrollTrackView() }
 
     func updateNSView(_ view: ScrollTrackView, context: Context) {
-        view.onSetStart = onSetStart
+        view.vertical = vertical
+        view.onSetPosition = onSetPosition
         view.onPage = onPage
-        view.set(duration: duration, start: start, span: span)
+        view.describe = describe
+        view.set(total: total, position: position, span: span)
     }
 }
 
 /// The scroll bar's track and thumb. A press on the thumb drags it: the view moves in
 /// quarter-view steps (each step one jump). A press beside the thumb pages one view that way.
 final class ScrollTrackView: NSView {
-    var onSetStart: ((Double) -> Void)?
+    var vertical = false { didSet { if vertical != oldValue { needsDisplay = true } } }
+    var onSetPosition: ((Double) -> Void)?
+    /// −1 toward the leading edge (left / top), +1 toward the trailing edge.
     var onPage: ((Int) -> Void)?
+    var describe: ((Double) -> String)?
 
-    private(set) var duration: Double = 1
-    private(set) var start: Double = 0
+    private(set) var total: Double = 1
+    private(set) var position: Double = 0
     private(set) var span: Double = 1
-    private var drag: (x: CGFloat, start: Double)?
+    private var drag: (along: CGFloat, position: Double)?
     private let minThumb: CGFloat = 28
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func set(duration: Double, start: Double, span: Double) {
-        guard duration != self.duration || start != self.start || span != self.span else { return }
-        self.duration = duration; self.start = start; self.span = span
-        toolTip = "Showing \(clock(start))–\(clock(start + span)). Drag the thumb, or click beside it to page."
+    func set(total: Double, position: Double, span: Double) {
+        let total = max(total, 0.000_001), span = min(max(span, 0), total)
+        guard total != self.total || position != self.position || span != self.span else { return }
+        self.total = total; self.position = position; self.span = span
+        toolTip = describe?(position)
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
     }
 
-    private var scrollable: Double { max(duration - span, 0) }
+    private var scrollable: Double { max(total - span, 0) }
+    private var length: CGFloat { vertical ? bounds.height : bounds.width }
+    private func along(_ p: CGPoint) -> CGFloat { vertical ? p.y : p.x }
 
     var thumbRect: CGRect {
-        let w = min(max(bounds.width * CGFloat(span / duration), minThumb), bounds.width)
-        let travel = max(bounds.width - w, 0)
-        let x = scrollable > 0 ? travel * CGFloat(start / scrollable) : 0
-        return CGRect(x: x, y: 3, width: w, height: max(bounds.height - 6, 2))
+        let w = min(max(length * CGFloat(span / total), minThumb), length)
+        let travel = max(length - w, 0)
+        let x = scrollable > 0 ? travel * CGFloat(min(max(position, 0), scrollable) / scrollable) : 0
+        return vertical
+            ? CGRect(x: 3, y: x, width: max(bounds.width - 6, 2), height: w)
+            : CGRect(x: x, y: 3, width: w, height: max(bounds.height - 6, 2))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -174,23 +248,26 @@ final class ScrollTrackView: NSView {
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         let thumb = thumbRect
-        if thumb.insetBy(dx: -2, dy: -bounds.height).contains(p) {
-            drag = (p.x, start)
+        let grab = vertical ? thumb.insetBy(dx: -bounds.width, dy: -2) : thumb.insetBy(dx: -2, dy: -bounds.height)
+        if grab.contains(p) {
+            drag = (along(p), position)
             needsDisplay = true
         } else {
-            onPage?(p.x < thumb.minX ? -1 : 1)
+            let lead = vertical ? thumb.minY : thumb.minX
+            onPage?(along(p) < lead ? -1 : 1)
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let drag, scrollable > 0 else { return }
         let p = convert(event.locationInWindow, from: nil)
-        let travel = max(bounds.width - thumbRect.width, 1)
-        let raw = drag.start + Double((p.x - drag.x) / travel) * scrollable
+        let thumbLength = vertical ? thumbRect.height : thumbRect.width
+        let travel = max(length - thumbLength, 1)
+        let raw = drag.position + Double((along(p) - drag.along) / travel) * scrollable
         // Quarter-view steps: the plot jumps, never slides.
-        let step = max(span / 4, 0.001)
+        let step = max(span / 4, 0.000_001)
         let snapped = min(max((raw / step).rounded() * step, 0), scrollable)
-        if abs(snapped - start) > step / 100 { onSetStart?(snapped) }
+        if abs(snapped - position) > step / 100 { onSetPosition?(snapped) }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -198,7 +275,5 @@ final class ScrollTrackView: NSView {
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
     }
-
-    private func clock(_ t: Double) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
 }
 #endif
