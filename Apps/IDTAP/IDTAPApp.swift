@@ -545,6 +545,27 @@ struct RootView: View {
                     }
                     return out
                 }
+                /// Trajectories whose drawn line disagrees with the model (start/end time or pitch).
+                @MainActor func staleOnScreen() -> [String] {
+                    guard let m = doc.piece?.model else { return ["no model"] }
+                    let shown = Dictionary((doc.piece?.display.trajectories ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    var out: [String] = []
+                    for t in m.phraseGrid.indices {
+                        for (pi, ph) in m.phraseGrid[t].enumerated() {
+                            for traj in ph.trajectories where traj.id != 12 {
+                                guard let d = shown[traj.uniqueId], let first = d.points.first, let last = d.points.last else { continue }
+                                let start = (ph.startTime ?? 0) + (traj.startTime ?? 0)
+                                let lf0 = traj.compute(0, logScale: true), lf1 = traj.compute(1, logScale: true)
+                                if abs(first.t - start) > 1e-3 || abs(last.t - (start + traj.durTot)) > 1e-3
+                                    || abs(first.lf - lf0) > 1e-3 || abs(last.lf - lf1) > 1e-3 {
+                                    out.append(String(format: "phrase %d %@: model %.3f–%.3f lf %.3f→%.3f, drawn %.3f–%.3f lf %.3f→%.3f",
+                                                      pi + 1, traj.name, start, start + traj.durTot, lf0, lf1, first.t, last.t, first.lf, last.lf))
+                                }
+                            }
+                        }
+                    }
+                    return out
+                }
                 @MainActor func mouse(_ type: NSEvent.EventType, _ p: CGPoint) {
                     let w = tv.convert(p, to: nil)
                     if let e = NSEvent.mouseEvent(with: type, location: w, modifierFlags: [],
@@ -554,12 +575,19 @@ struct RootView: View {
                         NSApp.sendEvent(e)
                     }
                 }
+                // An inactive window spends its first click on coming forward: spend it on empty space.
+                mouse(.leftMouseDown, CGPoint(x: tv.bounds.midX, y: tv.bounds.maxY - 6)); try? await Task.sleep(for: .milliseconds(60))
+                mouse(.leftMouseUp, CGPoint(x: tv.bounds.midX, y: tv.bounds.maxY - 6)); try? await Task.sleep(for: .milliseconds(300))
                 var allOK = true
                 // IDTAP_DRAG_MAGNET=0 runs the same drags with Sargam Magnet off (the other path).
                 if env["IDTAP_DRAG_MAGNET"] == "0" { doc.sargamMagnet = false }
                 log("drag: sargam magnet \(doc.sargamMagnet ? "on" : "off")")
-                for (label, phraseIdx, trajIdx, dotLast, dx) in [("end dot of phrase 1, trajectory 3 → right", 0, 2, true, CGFloat(40)),
-                                                                 ("start dot of phrase 2, trajectory 4 → left", 1, 3, false, CGFloat(-40))] {
+                for (label, phraseIdx, trajIdx, dotLast, dx, dy) in [("end dot of phrase 1, trajectory 3 → right", 0, 2, true, CGFloat(40), CGFloat(0)),
+                                                                     ("start dot of phrase 2, trajectory 4 → left", 1, 3, false, CGFloat(-40), CGFloat(0)),
+                                                                     ("start dot of a Fixed (phrase 1, trajectory 4) → down", 0, 3, false, CGFloat(-6), CGFloat(60)),
+                                                                     ("start dot of the Fixed after a silence (phrase 2, trajectory 2) → far left and down", 1, 1, false, CGFloat(-80), CGFloat(60)),
+                                                                     ("start dot of a Fixed (phrase 3, trajectory 4) → straight down (pitch only)", 2, 3, false, CGFloat(0), CGFloat(60)),
+                                                                     ("end dot of a Fixed (phrase 3, trajectory 6) → straight up (pitch only)", 2, 5, true, CGFloat(0), CGFloat(-60))] {
                     guard let m = doc.piece?.model, m.phraseGrid[0].indices.contains(phraseIdx) else { continue }
                     let target = m.phraseGrid[0][phraseIdx].trajectories[trajIdx]
                     doc.editMode = .select
@@ -570,8 +598,9 @@ struct RootView: View {
                     let before = spans()
                     let p0 = CGPoint(x: tv.viewport.x(forTime: h.time, in: tv.bounds), y: tv.viewport.y(forLogFreq: h.logFreq, in: tv.bounds))
                     mouse(.leftMouseDown, p0); try? await Task.sleep(for: .milliseconds(60))
-                    for i in 1...8 { mouse(.leftMouseDragged, CGPoint(x: p0.x + dx * CGFloat(i) / 8, y: p0.y)); try? await Task.sleep(for: .milliseconds(30)) }
-                    mouse(.leftMouseUp, CGPoint(x: p0.x + dx, y: p0.y))
+                    for i in 1...8 { mouse(.leftMouseDragged, CGPoint(x: p0.x + dx * CGFloat(i) / 8, y: p0.y + dy * CGFloat(i) / 8)); try? await Task.sleep(for: .milliseconds(30)) }
+                    mouse(.leftMouseDragged, CGPoint(x: p0.x + dx, y: p0.y + dy)); try? await Task.sleep(for: .milliseconds(100))
+                    mouse(.leftMouseUp, CGPoint(x: p0.x + dx, y: p0.y + dy))
                     try? await Task.sleep(for: .milliseconds(700))
                     let after = spans()
                     var changed: [String] = []
@@ -581,10 +610,17 @@ struct RootView: View {
                             changed.append(String(format: "%@ %.3f–%.3f → %.3f–%.3f", id, b.0, b.1, a.0, a.1))
                         }
                     }
-                    let ok = changed.count == 2 && changed.contains { $0.hasPrefix(target.uniqueId) }
+                    // A pitch-only drag changes no times; a time drag changes two trajectories.
+                    let wantChanged = dx.magnitude > 20 ? 2 : 0   // (a squeezed-out silence makes it 1 changed + 1 gone)
+                    let stale = staleOnScreen()
+                    let modelTraj = doc.piece?.model.flatMap { m in m.location(ofTrajectory: target.uniqueId).flatMap { m.trajectory(at: $0) } }
+                    let pitchMoved = dy == 0 || (modelTraj.map { abs(($0.compute(0, logScale: true)) - h.logFreq) > 0.01 } ?? false)
+                    let ok = (wantChanged == 0 ? changed.count <= 2 : (changed.count == 2 && changed.contains { $0.hasPrefix(target.uniqueId) }))
+                        && stale.isEmpty && pitchMoved
                     allOK = allOK && ok
-                    log("drag: \(ok ? "ok  " : "FAIL") \(label): dot \(h.index) at \(String(format: "%.3f", h.time)) s; \(changed.count) trajectories changed (want 2)")
+                    log("drag: \(ok ? "ok  " : "FAIL") \(label): dot \(h.index) at \(String(format: "%.3f", h.time)) s; \(changed.count) trajectories' times changed (want \(wantChanged == 2 ? "2" : "≤ 2")); pitch moved in the model: \(pitchMoved); \(stale.count) drawn differently from the model")
                     for c in changed { log("drag:      \(c)") }
+                    for c in stale { log("drag:      STALE \(c)") }
                     if doc.isDirty { doc.undo() }
                     try? await Task.sleep(for: .milliseconds(300))
                 }
