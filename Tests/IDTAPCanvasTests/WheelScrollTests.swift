@@ -59,3 +59,22 @@ final class WheelScrollTests: XCTestCase {
     }
 }
 #endif
+
+#if canImport(AppKit)
+/// Reverse flips both directions, for a mouse wheel and a trackpad alike.
+final class ReversedWheelScrollTests: XCTestCase {
+    func testReversedNotchGoesTheOtherWay() {
+        let view = TimelineView(frame: CGRect(x: 0, y: 0, width: 1000, height: 400))
+        view.limits = ViewportLimits(duration: 120, logFreqMin: 6, logFreqMax: 11)
+        view.viewport = Viewport(timeStart: 20, timeEnd: 40, logFreqMin: 7, logFreqMax: 9)
+        view.wheelScrollingEnabled = true
+        let notch = NSEvent(cgEvent: CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: -1, wheel2: 0, wheel3: 0)!)!
+        view.scrollWheel(with: notch)
+        XCTAssertEqual(view.viewport.timeStart, 25, accuracy: 1e-9)
+        view.reverseWheelDirection = true
+        view.scrollWheel(with: notch)
+        view.scrollWheel(with: notch)
+        XCTAssertEqual(view.viewport.timeStart, 15, accuracy: 1e-9, "reversed, the same notch should go back")
+    }
+}
+#endif

@@ -10,6 +10,7 @@ struct TimelineHost: View {
     @Bindable var document: DocumentSession
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
     @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
+    @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = true
 
     private var style: CanvasStyle { WebTheme.canvasStyle() }
 
@@ -54,6 +55,7 @@ struct TimelineHost: View {
             pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },
             wheelScrollingEnabled: wheelScrolling)
         c.showsPausedPlayheadLine = !document.isPlaying
+        c.reverseWheelDirection = reverseScroll
         return c
     }
 

@@ -168,6 +168,8 @@ public final class TimelineView: TimelinePlatformView {
     /// When false, scroll-wheel and trackpad scrolling are ignored entirely (default), so
     /// the picture only moves through explicit steps: keys, axis clicks, the overview strip.
     public var wheelScrollingEnabled = false
+    /// Flip the wheel and trackpad directions (both axes), for the opposite convention.
+    public var reverseWheelDirection = false
     public var wheelStepFraction: Double = 0.25
     /// Pinch: accumulate this much magnification before one discrete zoom step of this factor.
     public var pinchStepThreshold: CGFloat = 0.12
@@ -992,12 +994,14 @@ public final class TimelineView: TimelinePlatformView {
             // A mouse wheel reports lines, far below the trackpad threshold: one notch is one step.
             // The wheel moves through time; Shift + wheel (which macOS sends as a sideways delta)
             // moves in pitch.
-            let time = -event.scrollingDeltaY, pitch = event.scrollingDeltaX
+            let flip: CGFloat = reverseWheelDirection ? -1 : 1
+            let time = -event.scrollingDeltaY * flip, pitch = event.scrollingDeltaX * flip
             if time != 0 { setViewport(viewport.scrolled(byFraction: (time > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
             if pitch != 0 { setViewport(viewport.scrolledVertically(byFraction: (pitch > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
             return
         }
-        accumulateScroll(dx: -event.scrollingDeltaX, dy: -event.scrollingDeltaY)
+        let flip: CGFloat = reverseWheelDirection ? -1 : 1
+        accumulateScroll(dx: -event.scrollingDeltaX * flip, dy: -event.scrollingDeltaY * flip)
         if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }
     }
 

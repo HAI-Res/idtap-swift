@@ -3,6 +3,9 @@ import SwiftUI
 /// Mouse wheel / trackpad scrolling of the timeline and the scroll bars. On by default.
 enum WheelScrolling {
     static let storageKey = "studio.swara.idtap.wheelScrolling"
+    /// Flip the wheel and trackpad directions (both axes). On by default.
+    static let reverseKey = "studio.swara.idtap.reverseScroll"
+    static var reversed: Bool { UserDefaults.standard.object(forKey: reverseKey) as? Bool ?? true }
 }
 
 /// How the bar under the timeline moves the view through the piece. Chosen in Settings.
@@ -37,6 +40,7 @@ struct SettingsView: View {
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
     @AppStorage(Instructions.storageKey) private var showInstructions = false
     @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
+    @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = true
 
     var body: some View {
         Form {
@@ -59,8 +63,10 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.radioGroup)
                 Toggle("Mouse wheel and trackpad scrolling", isOn: $wheelScrolling)
+                Toggle("Reverse scroll direction", isOn: $reverseScroll)
+                    .disabled(!wheelScrolling)
             } footer: {
-                Text("Either way the timeline jumps rather than slides. The wheel moves through time a quarter view per notch; Shift + wheel moves in pitch. A trackpad swipes sideways for time, up and down for pitch. [ and ] scroll half a view.")
+                Text("Either way the timeline jumps rather than slides. The wheel moves through time a quarter view per notch; Shift + wheel moves in pitch; Reverse flips both. A trackpad swipes sideways for time, up and down for pitch. [ and ] scroll half a view.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -288,7 +294,8 @@ final class ScrollTrackView: NSView {
     override func scrollWheel(with event: NSEvent) {
         guard wheelEnabled, event.momentumPhase == [] else { return }
         // Either wheel axis moves along the bar; a trackpad needs a real swipe, not a graze.
-        let d = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) ? event.scrollingDeltaY : -event.scrollingDeltaX
+        var d = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) ? event.scrollingDeltaY : -event.scrollingDeltaX
+        if WheelScrolling.reversed { d = -d }
         let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 12 : 0
         guard abs(d) > threshold else { return }
         onWheelStep?(d > 0 ? -1 : 1)

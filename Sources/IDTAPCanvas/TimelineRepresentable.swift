@@ -53,6 +53,8 @@ public struct TimelineConfiguration {
     /// Whether the scroll wheel / trackpad moves the view. Off by default: the web app's
     /// accommodation suppresses wheel scrolling; the axes, keys and overview strip navigate.
     public var wheelScrollingEnabled: Bool = false
+    /// Flip wheel and trackpad scrolling (both axes).
+    public var reverseWheelDirection: Bool = false
 
     public init(displayPiece: DisplayPiece? = nil,
                 spectrogram: SpectrogramData? = nil,
@@ -184,6 +186,7 @@ public struct TimelineRepresentable {
         if view.legendText != c.legendText { view.legendText = c.legendText }
         if view.pendingPoints != c.pendingPoints { view.pendingPoints = c.pendingPoints }
         if view.wheelScrollingEnabled != c.wheelScrollingEnabled { view.wheelScrollingEnabled = c.wheelScrollingEnabled }
+        if view.reverseWheelDirection != c.reverseWheelDirection { view.reverseWheelDirection = c.reverseWheelDirection }
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
