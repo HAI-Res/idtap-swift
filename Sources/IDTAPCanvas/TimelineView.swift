@@ -168,7 +168,8 @@ public final class TimelineView: TimelinePlatformView {
     /// When false, scroll-wheel and trackpad scrolling are ignored entirely (default), so
     /// the picture only moves through explicit steps: keys, axis clicks, the overview strip.
     public var wheelScrollingEnabled = false
-    /// Flip the wheel and trackpad directions (both axes), for the opposite convention.
+    /// Flip the wheel and trackpad directions (both axes) and the pinch-zoom direction, for
+    /// the opposite convention. Off: spreading two fingers zooms out. On: it zooms in.
     public var reverseWheelDirection = false
     public var wheelStepFraction: Double = 0.25
     /// Pinch: accumulate this much magnification before one discrete zoom step of this factor.
@@ -977,6 +978,13 @@ public final class TimelineView: TimelinePlatformView {
         }
     }
 
+    /// A trackpad pinch of this magnification (positive: fingers spreading). Spreading zooms
+    /// out, or in when `reverseWheelDirection` is set.
+    public func pinch(_ magnification: CGFloat, around point: CGPoint?) {
+        let flip: CGFloat = reverseWheelDirection ? -1 : 1
+        accumulateMagnification(-magnification * flip, around: point)
+    }
+
     public func resetGestureAccumulators() {
         scrollAccumulator = 0
         verticalScrollAccumulator = 0
@@ -1007,7 +1015,7 @@ public final class TimelineView: TimelinePlatformView {
 
     public override func magnify(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        accumulateMagnification(-event.magnification, around: point)
+        pinch(event.magnification, around: point)
         if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }
     }
 

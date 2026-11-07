@@ -63,10 +63,9 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.radioGroup)
                 Toggle("Mouse wheel and trackpad scrolling", isOn: $wheelScrolling)
-                Toggle("Reverse scroll direction", isOn: $reverseScroll)
-                    .disabled(!wheelScrolling)
+                Toggle("Reverse scroll and zoom direction", isOn: $reverseScroll)
             } footer: {
-                Text("Either way the timeline jumps rather than slides. The wheel moves through time a quarter view per notch; Shift + wheel moves in pitch; Reverse flips both. A trackpad swipes sideways for time, up and down for pitch. [ and ] scroll half a view.")
+                Text("Either way the timeline jumps rather than slides. The wheel moves through time a quarter view per notch; Shift + wheel moves in pitch. Pinch zooms. Reverse flips scrolling on both axes and the pinch. A trackpad swipes sideways for time, up and down for pitch. [ and ] scroll half a view.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

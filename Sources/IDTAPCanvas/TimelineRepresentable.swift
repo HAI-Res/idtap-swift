@@ -53,7 +53,7 @@ public struct TimelineConfiguration {
     /// Whether the scroll wheel / trackpad moves the view. Off by default: the web app's
     /// accommodation suppresses wheel scrolling; the axes, keys and overview strip navigate.
     public var wheelScrollingEnabled: Bool = false
-    /// Flip wheel and trackpad scrolling (both axes).
+    /// Flip wheel and trackpad scrolling (both axes) and pinch zoom.
     public var reverseWheelDirection: Bool = false
 
     public init(displayPiece: DisplayPiece? = nil,

@@ -78,3 +78,31 @@ final class ReversedWheelScrollTests: XCTestCase {
     }
 }
 #endif
+
+#if canImport(AppKit)
+/// Pinch zoom follows the same Reverse setting: off, spreading the fingers zooms out; on, in.
+final class PinchDirectionTests: XCTestCase {
+    private func makeView(reversed: Bool) -> TimelineView {
+        let view = TimelineView(frame: CGRect(x: 0, y: 0, width: 1000, height: 400))
+        view.limits = ViewportLimits(duration: 120, logFreqMin: 6, logFreqMax: 11)
+        view.viewport = Viewport(timeStart: 20, timeEnd: 40, logFreqMin: 7, logFreqMax: 9)
+        view.reverseWheelDirection = reversed
+        return view
+    }
+
+    func testSpreadZoomsOutByDefault() {
+        let view = makeView(reversed: false)
+        view.pinch(0.2, around: CGPoint(x: 500, y: 200))
+        XCTAssertGreaterThan(view.viewport.timeSpan, 20)
+    }
+
+    func testSpreadZoomsInWhenReversed() {
+        let view = makeView(reversed: true)
+        view.pinch(0.2, around: CGPoint(x: 500, y: 200))
+        XCTAssertLessThan(view.viewport.timeSpan, 20)
+        view.resetGestureAccumulators()
+        view.pinch(-0.2, around: CGPoint(x: 500, y: 200))
+        XCTAssertEqual(view.viewport.timeSpan, 20, accuracy: 1e-9, "pinching back did not return")
+    }
+}
+#endif
