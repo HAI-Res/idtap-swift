@@ -122,6 +122,10 @@ final class DemoAwareClient: IDTAPClientProtocol {
     func transcriptionJSON(id: String) async throws -> Data {
         if DemoPiece.isDemo(id) { return DemoPiece.marker }
         if let d = localDocuments[id] { return d }
+        // A transcription file in the local library ("On this Mac").
+        if let url = LocalLibrary.url(forID: id), let data = try? Data(contentsOf: url),
+           let obj = LocalLibrary.pieceObject(from: data),
+           let piece = try? JSONSerialization.data(withJSONObject: obj) { return piece }
         return try await inner.transcriptionJSON(id: id)
     }
     func ragaRulesJSON(name: String) async throws -> Data { try await inner.ragaRulesJSON(name: name) }

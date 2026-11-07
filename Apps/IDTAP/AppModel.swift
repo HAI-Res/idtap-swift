@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import IDTAPAPI
 
+/// The two halves of the library: transcriptions on swara.studio, and files on this Mac.
+enum LibrarySource: String, CaseIterable, Identifiable {
+    case online, local
+    var id: String { rawValue }
+}
+
 /// App-wide state shared by every window: the API client, the session, the library, recently
 /// opened pieces, and the open windows. Each window's own piece and history live in its
 /// `WindowModel` (WindowModel.swift).
@@ -13,12 +19,15 @@ final class AppModel {
 
     var user: SessionUser?
     var library: [TranscriptionSummary] = []
-    var libraryFilter = ""
     var isLoadingLibrary = false
     var isSigningIn = false
     /// Errors from library operations (sign-in, refresh, rename…); the active window shows them.
     var lastError: String?
     var recent: [TranscriptionSummary] = AppModel.loadRecent()
+    /// Transcription files on this Mac ("On this Mac" in the library).
+    let local = LocalLibrary()
+    /// Which part of the library the library windows show.
+    var librarySource: LibrarySource = .online
 
     /// Every open window, in the order they opened.
     private(set) var windows: [WindowModel] = []
@@ -68,16 +77,6 @@ final class AppModel {
             user = client.currentUser
         }
         if user != nil { await refreshLibrary() }
-    }
-
-    var filteredLibrary: [TranscriptionSummary] {
-        let q = libraryFilter.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return library }
-        return library.filter {
-            $0.title.lowercased().contains(q)
-                || ($0.ragaName ?? "").lowercased().contains(q)
-                || $0.instrumentation.joined(separator: " ").lowercased().contains(q)
-        }
     }
 
     func signIn() async {
@@ -177,6 +176,30 @@ final class AppModel {
         catch { lastError = "Add to collection failed: \(error)" }
     }
 
+    // MARK: Local transcriptions
+
+    /// Upload a local transcription to swara.studio as a new private transcription owned by
+    /// the signed-in user. Returns the new transcription's summary (the caller may open it).
+    func upload(_ item: LocalLibrary.Item) async -> TranscriptionSummary? {
+        guard user != nil, let real = realClient else {
+            lastError = "Sign in to upload “\(item.summary.title)” to swara.studio."
+            return nil
+        }
+        guard let data = try? Data(contentsOf: item.url), let body = LocalLibrary.uploadBody(from: data) else {
+            lastError = "“\(item.summary.title)” could not be read as a transcription."
+            return nil
+        }
+        do {
+            let newID = try await real.insertNewTranscription(pieceJSON: body)
+            local.markUploaded(item, as: newID)
+            await refreshLibrary()
+            return library.first { $0.id == newID }
+        } catch {
+            lastError = "Upload of “\(item.summary.title)” failed: \(error)"
+            return nil
+        }
+    }
+
     // MARK: Recently opened
 
     private static let recentKey = "studio.swara.idtap.recent"
@@ -194,7 +217,10 @@ final class AppModel {
         if recent.count > Self.recentLimit { recent.removeLast(recent.count - Self.recentLimit) }
         // Local files and the demo do not survive a relaunch as server pieces; keep them for
         // this session only.
-        let lasting = recent.filter { !$0.id.hasPrefix("local:") && !DemoPiece.isDemo($0.id) }
+        // Files in the local library are kept (they are still there after a relaunch).
+        let lasting = recent.filter {
+            (!$0.id.hasPrefix("local:") || LocalLibrary.url(forID: $0.id) != nil) && !DemoPiece.isDemo($0.id)
+        }
         if let data = try? JSONEncoder().encode(lasting) { UserDefaults.standard.set(data, forKey: Self.recentKey) }
     }
 

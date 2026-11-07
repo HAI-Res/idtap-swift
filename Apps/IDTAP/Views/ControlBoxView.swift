@@ -64,7 +64,10 @@ struct ControlBoxView: View {
 
     /// One short line: what state the piece is in with respect to saving.
     @ViewBuilder private var saveStatus: some View {
-        if document.isDirty, document.canSave {
+        if document.localFileURL != nil {
+            Text(document.isDirty ? "Unsaved changes (⌘S saves to this Mac)" : "Saved on this Mac")
+                .font(WebTheme.font(11)).foregroundStyle(document.isDirty ? WebTheme.text : WebTheme.secondaryText)
+        } else if document.isDirty, document.canSave {
             Label("Unsaved changes", systemImage: "circle.fill")
                 .labelStyle(StatusLabelStyle(color: Color(red: 0.95, green: 0.6, blue: 0.2)))
         } else if !document.canSave {

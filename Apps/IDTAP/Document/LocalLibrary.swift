@@ -1,0 +1,180 @@
+import Foundation
+import Observation
+import IDTAPAPI
+import IDTAPCore
+
+/// Transcription files kept on this Mac ("On this Mac" in the library): imported from anywhere
+/// (File ▸ Import Transcription…, or dropped on the library), opened and edited offline, saved
+/// back to their file with ⌘S, and uploaded to swara.studio as a new transcription when wanted.
+///
+/// They live in `~/Library/Application Support/studio.swara.idtap/Local Transcriptions/`, one
+/// Piece JSON per file. `.uploads.json` beside them records which were uploaded, and as what.
+@Observable
+@MainActor
+final class LocalLibrary {
+    struct Item: Identifiable, Equatable {
+        var id: String { summary.id }
+        let url: URL
+        var summary: TranscriptionSummary
+        /// The swara.studio transcription this file became, if it was uploaded.
+        var uploadedID: String?
+        var uploadedDate: Date?
+    }
+
+    private(set) var items: [Item] = []
+
+    /// The folder the local transcriptions live in (created on first use).
+    nonisolated static var folder: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // IDTAP_LOCAL_LIBRARY_DIR points scripted checks at a scratch folder.
+        let dir = ProcessInfo.processInfo.environment["IDTAP_LOCAL_LIBRARY_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? base.appendingPathComponent("studio.swara.idtap/Local Transcriptions", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private nonisolated static var indexURL: URL { folder.appendingPathComponent(".uploads.json") }
+
+    /// A local item's id: "local:" + its file name.
+    nonisolated static func id(for url: URL) -> String { "local:" + url.lastPathComponent }
+
+    /// The file behind a local id, if it is one of this library's (and still exists).
+    nonisolated static func url(forID id: String) -> URL? {
+        guard id.hasPrefix("local:") else { return nil }
+        let name = String(id.dropFirst("local:".count))
+        guard !name.isEmpty, !name.contains("/") else { return nil }
+        let url = folder.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    init() { reload() }
+
+    // MARK: Listing
+
+    func reload() {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey],
+                                                  options: [.skipsHiddenFiles])) ?? []
+        let index = Self.readIndex()
+        items = files.filter { $0.pathExtension.lowercased() == "json" }.compactMap { url in
+            guard let data = try? Data(contentsOf: url), var s = Self.summary(from: data, url: url) else { return nil }
+            s.dateModified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let up = index[url.lastPathComponent]
+            return Item(url: url, summary: s, uploadedID: up?.id, uploadedDate: up?.date)
+        }
+    }
+
+    /// The library row for a transcription file: title, raga, instrumentation and length from
+    /// the JSON; editable, since it is the user's own copy. Nil if it is not a transcription.
+    nonisolated static func summary(from data: Data, url: URL) -> TranscriptionSummary? {
+        guard let obj = Self.pieceObject(from: data) else { return nil }
+        let raga = (obj["raga"] as? [String: Any])?["name"] as? String
+        let inst = (obj["instrumentation"] as? [Any])?.compactMap { $0 as? String } ?? []
+        // An empty or default title says nothing; the file name does.
+        let stored = (obj["title"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+        let title = (stored.isEmpty || stored.lowercased() == "untitled") ? url.deletingPathExtension().lastPathComponent : stored
+        return TranscriptionSummary(id: id(for: url), title: title, audioID: obj["audioID"] as? String,
+                                    instrumentation: inst, ragaName: raga, userID: nil, dateModified: nil,
+                                    canEdit: true, durTot: obj["durTot"] as? Double)
+    }
+
+    /// The Piece JSON object in a file: a transcription document, or one wrapped in
+    /// `pieceJson` (contract fixtures). Nil for anything that is not a transcription.
+    nonisolated static func pieceObject(from data: Data) -> [String: Any]? {
+        guard var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        if let inner = obj["pieceJson"] as? [String: Any] { obj = inner }
+        guard obj["phraseGrid"] is [Any] || obj["phrases"] is [Any] else { return nil }
+        return obj
+    }
+
+    // MARK: Import
+
+    /// Copy transcription files into the local library. Returns the new items and, for each
+    /// file that was not imported, why.
+    @discardableResult
+    func importFiles(_ urls: [URL]) -> (imported: [Item], errors: [String]) {
+        var made: [URL] = []
+        var errors: [String] = []
+        for src in urls {
+            let scoped = src.startAccessingSecurityScopedResource()
+            defer { if scoped { src.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: src) else { errors.append("\(src.lastPathComponent): could not be read"); continue }
+            guard let obj = Self.pieceObject(from: data) else {
+                errors.append("\(src.lastPathComponent): not an IDTAP transcription (no phrases)")
+                continue
+            }
+            // It must also load as a piece with something in it.
+            guard let json = try? JSONSerialization.data(withJSONObject: obj),
+                  let value = try? JSONValue.parse(json),
+                  !Piece.fromJSON(value).phraseGrid.allSatisfy({ $0.isEmpty }) else {
+                errors.append("\(src.lastPathComponent): the transcription has no phrases")
+                continue
+            }
+            let dest = Self.freeName(for: src.deletingPathExtension().lastPathComponent)
+            do { try json.write(to: dest, options: .atomic); made.append(dest) }
+            catch { errors.append("\(src.lastPathComponent): \(error.localizedDescription)") }
+        }
+        reload()
+        return (items.filter { made.contains($0.url) }, errors)
+    }
+
+    /// `name.json`, or `name 2.json`, `name 3.json`… so an import never overwrites a file.
+    private static func freeName(for base: String) -> URL {
+        let clean = base.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
+        let stem = clean.isEmpty ? "Transcription" : clean
+        var url = folder.appendingPathComponent(stem + ".json")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = folder.appendingPathComponent("\(stem) \(n).json")
+            n += 1
+        }
+        return url
+    }
+
+    // MARK: Changes
+
+    /// Move a file to the Trash (recoverable from there).
+    func moveToTrash(_ item: Item) throws {
+        try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
+        var index = Self.readIndex()
+        index[item.url.lastPathComponent] = nil
+        Self.writeIndex(index)
+        reload()
+    }
+
+    func markUploaded(_ item: Item, as id: String) {
+        var index = Self.readIndex()
+        index[item.url.lastPathComponent] = .init(id: id, date: Date())
+        Self.writeIndex(index)
+        reload()
+    }
+
+    /// The body for `insertNewTranscription`: the file's transcription as a NEW document —
+    /// no `_id` (a copy of a server piece would otherwise clash with the original), fresh
+    /// `dateCreated` / `dateModified` (the server runs `new Date()` on both), and private
+    /// sharing. The server stamps the owner from the session.
+    nonisolated static func uploadBody(from data: Data, now: Date = Date()) -> Data? {
+        guard var obj = pieceObject(from: data) else { return nil }
+        obj["_id"] = nil
+        obj["userID"] = nil
+        let stamp = WireDate.string(now)
+        obj["dateCreated"] = stamp
+        obj["dateModified"] = stamp
+        obj["permissions"] = "Private"
+        obj["explicitPermissions"] = ["edit": [String](), "view": [String](), "publicView": false] as [String: Any]
+        return try? JSONSerialization.data(withJSONObject: obj)
+    }
+
+    // MARK: Upload index
+
+    private struct Upload: Codable { var id: String; var date: Date }
+
+    private static func readIndex() -> [String: Upload] {
+        guard let data = try? Data(contentsOf: indexURL) else { return [:] }
+        return (try? JSONDecoder().decode([String: Upload].self, from: data)) ?? [:]
+    }
+
+    private static func writeIndex(_ index: [String: Upload]) {
+        if let data = try? JSONEncoder().encode(index) { try? data.write(to: indexURL, options: .atomic) }
+    }
+}

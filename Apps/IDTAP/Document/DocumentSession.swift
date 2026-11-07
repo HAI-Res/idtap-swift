@@ -99,7 +99,14 @@ final class DocumentSession {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var isEditable: Bool { piece?.model != nil }
-    var canSave: Bool { isEditable && summary.canEdit && !summary.id.hasPrefix("local:") && !DemoPiece.isDemo(summary.id) }
+    var canSave: Bool {
+        guard isEditable else { return false }
+        if localFileURL != nil { return true }
+        return summary.canEdit && !summary.id.hasPrefix("local:") && !DemoPiece.isDemo(summary.id)
+    }
+
+    /// The file behind a piece from the local library ("On this Mac"); ⌘S writes there.
+    var localFileURL: URL? { LocalLibrary.url(forID: summary.id) }
 
     // Transport
     var isPlaying = false
@@ -875,6 +882,26 @@ final class DocumentSession {
     /// What changed on the server since this document was opened (empty = safe to save).
     var conflictSummary: [String] = []
 
+    /// Set when the recording could not be fetched (offline, say): the piece opens with the
+    /// transcription and the synths only, and this says why.
+    var mediaUnavailable: String?
+
+    /// The recording, spectrogram and melograph for `audioID`, or nil with `mediaUnavailable`
+    /// set: a transcription opens without them rather than not at all. Media fetched before is
+    /// cached, so it still opens offline.
+    private func fetchMediaOrNote(audioID: String) async -> MediaBundle? {
+        status = "Downloading media…"
+        do {
+            return try await client.media(audioID: audioID) { [weak self] p in
+                Task { @MainActor in self?.mediaProgress = p }
+            }
+        } catch {
+            // Offline, or not on swara.studio any more: say so plainly, keep the transcription.
+            mediaUnavailable = "Recording not available (offline, or not found on swara.studio): showing the transcription with synths only."
+            return nil
+        }
+    }
+
     /// POST the current model back as the web's `updateTranscription` does, after checking
     /// that nobody else saved a newer copy in the meantime.
     func save(force: Bool = false) async {
@@ -882,6 +909,24 @@ final class DocumentSession {
         let problems = newProblems(in: model)
         if !problems.isEmpty {
             lastEditMessage = "Not saved: \(problems.count) problem(s) — \(problems[0])"
+            return
+        }
+        if let url = localFileURL {
+            // A local transcription saves back to its file; no server, no sign-in.
+            do {
+                var saved = model
+                saved.dateModified = Date()
+                try saved.toJSON().serializedData().write(to: url, options: .atomic)
+                piece?.model?.dateModified = saved.dateModified
+                loadedDateModified = saved.dateModified
+                loadedModel = piece?.model
+                problemsAtOpen = Set(piece?.model?.validate() ?? [])
+                isDirty = false
+                discardDraft()
+                lastEditMessage = "Saved to this Mac"
+            } catch {
+                lastEditMessage = "Save failed: \(error.localizedDescription)"
+            }
             return
         }
         do {
@@ -972,11 +1017,8 @@ final class DocumentSession {
             engine.setMasterGain(masterGain)
             self.engine = engine
 
-            if let audioID = summary.audioID {
-                status = "Downloading media…"
-                let media = try await client.media(audioID: audioID) { [weak self] p in
-                    Task { @MainActor in self?.mediaProgress = p }
-                }
+            if let audioID = summary.audioID,
+               let media = await fetchMediaOrNote(audioID: audioID) {
                 status = "Loading spectrogram…"
                 let fileDuration = MediaLoaders.recordingDuration(of: media.audioURL) ?? loaded.duration
                 let excerpt = loaded.excerpt
@@ -1004,7 +1046,7 @@ final class DocumentSession {
             }
             try engine.startOutput()
             isReady = true
-            status = "Ready"
+            status = mediaUnavailable ?? "Ready"
             startTimer()
         } catch {
             loadError = "Could not open “\(summary.title)”: \(error.localizedDescription)"

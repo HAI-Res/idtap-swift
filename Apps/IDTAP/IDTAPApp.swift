@@ -52,6 +52,16 @@ struct EditorCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Window") { openWindow(value: WindowContent.library(token: UUID())) }
                 .keyboardShortcut("n", modifiers: [.command])
+            Button("Import Transcription…") {
+                // Into "On this Mac"; the window in front shows it (a new window if none).
+                guard let urls = LibraryImport.chooseFiles() else { return }
+                let result = app.local.importFiles(urls)
+                app.librarySource = .local
+                if !result.errors.isEmpty { app.lastError = "Not imported:\n" + result.errors.joined(separator: "\n") }
+                if let window { Task { await window.showLibrary() } }
+                else { openWindow(value: WindowContent.library(token: UUID())) }
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
             Divider()
             Button("Open in swara.studio") {
                 let id = document?.summary.id
@@ -335,6 +345,20 @@ struct RootView: View {
                 DemoRender.write(to: URL(fileURLWithPath: out), seconds: 24)
                 exit(0)
             }
+            // IDTAP_LIBRARY_SNAPSHOT=<png>: picture the library window (IDTAP_LIBRARY_SOURCE=local
+            // for the "On this Mac" tab) and exit.
+            #if canImport(AppKit)
+            if let out = env["IDTAP_LIBRARY_SNAPSHOT"] {
+                if env["IDTAP_LIBRARY_SOURCE"] == "local" { app.librarySource = .local }
+                try? await Task.sleep(for: .seconds(2))
+                guard let view = window.nsWindow?.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { log("snapshot: no window"); exit(2) }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                log("snapshot: wrote \(out)")
+                exit(0)
+            }
+            #endif
             var summary = DemoPiece.summary
             if env["IDTAP_LIST"] != nil || env["IDTAP_OPEN"] != nil {
                 // Use the stored session: list the library, optionally open one by id and report.
@@ -523,6 +547,85 @@ struct RootView: View {
             if env["IDTAP_PLAY"] != nil { doc.togglePlay() }
             // IDTAP_SNAPSHOT=path writes a PNG of the window after `IDTAP_SNAPSHOT_DELAY`
             // seconds (default 3), through the real view hierarchy, and exits.
+            // IDTAP_LIBRARY_TEST=1 (with IDTAP_LOCAL_LIBRARY_DIR=<scratch folder>, and
+            // IDTAP_TEST_PIECE=<a transcription JSON>): library search and sorting, importing,
+            // opening a local transcription offline, saving it back to its file, opening one whose
+            // recording cannot be fetched, and the upload body. Exit 0 if every step held.
+            if env["IDTAP_LIBRARY_TEST"] != nil, let piecePath = env["IDTAP_TEST_PIECE"] {
+                var ok = true
+                @MainActor func check(_ step: String, _ cond: Bool) {
+                    ok = ok && cond
+                    log("lib: \(cond ? "ok  " : "FAIL") \(step)")
+                }
+                // Search and sort, on rows like the library's.
+                func summary(_ title: String, _ raga: String, _ days: Double) -> TranscriptionSummary {
+                    TranscriptionSummary(id: title, title: title, audioID: nil, instrumentation: ["Vocal (M)"], ragaName: raga,
+                                         userID: nil, dateModified: Date(timeIntervalSince1970: 1_700_000_000 + days * 86_400), canEdit: true,
+                                         ownerName: "Jon Myers")
+                }
+                let rows = [summary("SIP Judy Garland Somewhere", "Bilawal", 3), summary("Babul Mora", "Bhairavi", 1),
+                            summary("Yaman alap", "Yaman", 2), summary("Puriya taalim", "Puriya", 4)].map { LibraryRow($0) }
+                let titles = { (r: [LibraryRow]) in r.map(\.title) }
+                check("plain search: every word somewhere (\"jon yaman\")",
+                      titles(LibrarySearch.filter(rows, query: "jon yaman", regex: false).rows) == ["Yaman alap"])
+                check("regex anchors to a column (\"^SIP|^bab\")",
+                      Set(titles(LibrarySearch.filter(rows, query: "^SIP|^bab", regex: true).rows)) == ["SIP Judy Garland Somewhere", "Babul Mora"])
+                check("regex over the raga column (\"^(yaman|puriya)$\")",
+                      Set(titles(LibrarySearch.filter(rows, query: "^(yaman|puriya)$", regex: true).rows)) == ["Yaman alap", "Puriya taalim"])
+                let bad = LibrarySearch.filter(rows, query: "([", regex: true)
+                check("an invalid regex says so and filters nothing", bad.error != nil && bad.rows.count == rows.count)
+                check("sort by Modified, newest first",
+                      titles(rows.sorted(using: [KeyPathComparator(\LibraryRow.modified, order: .reverse)]))
+                        == ["Puriya taalim", "SIP Judy Garland Somewhere", "Yaman alap", "Babul Mora"])
+                check("sort by Raga A–Z",
+                      rows.sorted(using: [KeyPathComparator(\LibraryRow.raga)]).map(\.raga) == ["Bhairavi", "Bilawal", "Puriya", "Yaman"])
+                // Import: a transcription comes in; something else is refused with a reason.
+                let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("idtap-libtest-\(UUID().uuidString)")
+                try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+                let notPiece = scratch.appendingPathComponent("settings.json")
+                try? Data("{\"hello\": 1}".utf8).write(to: notPiece)
+                let src = URL(fileURLWithPath: piecePath)
+                let result = app.local.importFiles([src, notPiece])
+                check("import: the transcription comes in, the other file is refused",
+                      result.imported.count == 1 && result.errors.count == 1 && app.local.items.contains { $0.url.lastPathComponent.hasPrefix(src.deletingPathExtension().lastPathComponent) })
+                guard let item = result.imported.first else { exit(4) }
+                // Open it (no sign-in), edit, save back to the file.
+                await window.open(item.summary)
+                for _ in 0..<40 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let ldoc = window.document, ldoc.isReady else { check("the local transcription opens", false); exit(4) }
+                check("the local transcription opens, editable and savable", ldoc.isEditable && ldoc.canSave && ldoc.localFileURL != nil)
+                let before = (try? Data(contentsOf: item.url)) ?? Data()
+                if let t = ldoc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                    ldoc.selectTrajectory(t.id, extend: false)
+                    ldoc.shiftSelectedOctave(1)
+                }
+                check("an edit makes it unsaved", ldoc.isDirty)
+                await ldoc.save()
+                let after = (try? Data(contentsOf: item.url)) ?? Data()
+                check("⌘S writes it back to its file on this Mac", !ldoc.isDirty && after != before && ldoc.lastEditMessage == "Saved to this Mac")
+                // Its recording cannot be fetched: it still opens, transcription only.
+                if var obj = LocalLibrary.pieceObject(from: before) {
+                    obj["audioID"] = "000000000000000000000000"
+                    obj["title"] = "Missing recording"
+                    let f = scratch.appendingPathComponent("missing-recording.json")
+                    try? JSONSerialization.data(withJSONObject: obj).write(to: f)
+                    if let m = app.local.importFiles([f]).imported.first {
+                        await window.open(m.summary)
+                        for _ in 0..<100 where window.document?.isReady != true && window.document != nil { try? await Task.sleep(for: .milliseconds(100)) }
+                        check("a piece whose recording cannot be fetched still opens (\(window.document?.status ?? "-"))",
+                              window.document?.isReady == true && window.document?.mediaUnavailable != nil)
+                    } else { check("imported the missing-recording copy", false) }
+                }
+                // The upload body: a new document, private, with dates the server can parse.
+                var withID = LocalLibrary.pieceObject(from: before) ?? [:]
+                withID["_id"] = "64b0aaaaaaaaaaaaaaaaaaaa"
+                let body = (try? JSONSerialization.data(withJSONObject: withID)).flatMap { LocalLibrary.uploadBody(from: $0) }
+                let up = body.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+                check("upload body: no _id, fresh dates, private",
+                      up["_id"] == nil && WireDate.parse(string: up["dateCreated"] as? String ?? "") != nil
+                        && (up["explicitPermissions"] as? [String: Any])?["publicView"] as? Bool == false)
+                exit(ok ? 0 : 4)
+            }
             // IDTAP_DRAG_TEST=1 (with IDTAP_PIECE=<editable piece>): select a trajectory, drag one
             // of its dots with real mouse events (press on the dot, move, release), and log which
             // trajectories' start or end times changed. Only the dragged one and the neighbour
