@@ -119,16 +119,79 @@ final class LocalLibrary {
     }
 
     /// `name.json`, or `name 2.json`, `name 3.json`… so an import never overwrites a file.
-    private static func freeName(for base: String) -> URL {
+    private nonisolated static func freeName(for base: String, in dir: URL? = nil, ext: String = "json") -> URL {
+        let dir = dir ?? folder
         let clean = base.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
         let stem = clean.isEmpty ? "Transcription" : clean
-        var url = folder.appendingPathComponent(stem + ".json")
+        var url = dir.appendingPathComponent(stem + "." + ext)
         var n = 2
         while FileManager.default.fileExists(atPath: url.path) {
-            url = folder.appendingPathComponent("\(stem) \(n).json")
+            url = dir.appendingPathComponent("\(stem) \(n).\(ext)")
             n += 1
         }
         return url
+    }
+
+    // MARK: New transcriptions
+
+    /// Make a new, empty transcription file (one silent phrase of `duration` seconds) and return
+    /// it. With `recording`, that audio file is copied in as its recording, and the transcription
+    /// is as long as the recording.
+    func createTranscription(title: String, ragaName: String, fundamental: Double, instrument: Instrument,
+                             duration: Double, recording: URL? = nil) throws -> Item {
+        let length = recording.flatMap { MediaLoaders.recordingDuration(of: $0) } ?? duration
+        let piece = Piece.newTranscription(title: title, ragaName: ragaName, fundamental: fundamental,
+                                           instrument: instrument, duration: length)
+        let url = Self.freeName(for: title)
+        try piece.toJSON().serializedData().write(to: url, options: .atomic)
+        if let recording { try attachRecording(recording, to: url) }
+        reload()
+        guard let item = items.first(where: { $0.url == url }) else { throw CocoaError(.fileWriteUnknown) }
+        return item
+    }
+
+    // MARK: Recordings
+
+    /// Where the recordings of local transcriptions are kept (a folder beside them; the
+    /// listing shows only the .json files).
+    nonisolated static var recordingsFolder: URL {
+        let dir = folder.appendingPathComponent("Recordings", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private nonisolated static var recordingsIndexURL: URL { folder.appendingPathComponent(".recordings.json") }
+
+    /// The recording attached to a local transcription file, if it has one (and it is still there).
+    nonisolated static func recordingURL(for file: URL) -> URL? {
+        guard let data = try? Data(contentsOf: recordingsIndexURL),
+              let index = try? JSONDecoder().decode([String: String].self, from: data),
+              let name = index[file.lastPathComponent] else { return nil }
+        let url = recordingsFolder.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Copy an audio file in as a local transcription's recording (replacing any earlier one)
+    /// and return the copy.
+    @discardableResult
+    nonisolated static func attachRecording(_ audio: URL, toFile file: URL) throws -> URL {
+        let scoped = audio.startAccessingSecurityScopedResource()
+        defer { if scoped { audio.stopAccessingSecurityScopedResource() } }
+        var index: [String: String] = (try? Data(contentsOf: recordingsIndexURL))
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        if let old = index[file.lastPathComponent] {
+            try? FileManager.default.trashItem(at: recordingsFolder.appendingPathComponent(old), resultingItemURL: nil)
+        }
+        let dest = freeName(for: file.deletingPathExtension().lastPathComponent, in: recordingsFolder,
+                            ext: audio.pathExtension.isEmpty ? "audio" : audio.pathExtension.lowercased())
+        try FileManager.default.copyItem(at: audio, to: dest)
+        index[file.lastPathComponent] = dest.lastPathComponent
+        try JSONEncoder().encode(index).write(to: recordingsIndexURL, options: .atomic)
+        return dest
+    }
+
+    func attachRecording(_ audio: URL, to file: URL) throws {
+        try Self.attachRecording(audio, toFile: file)
     }
 
     // MARK: Changes

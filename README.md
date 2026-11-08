@@ -75,6 +75,11 @@ prompt; your edits are still kept as a draft, but saving first is safer.)
   expression (`^SIP`, `^(yaman|puriya)$`). Click a row to highlight it, double-click or Return
   to open it (⌘ for a new window), right-click for more, including **Delete**; ⌫ deletes the
   highlighted row, after asking.
+- **New transcription**: the library's **New Transcription…** button (File ▸ New
+  Transcription…, ⌥⌘N) asks for a title, raga, instrument, Sa and either a length or a
+  recording from your Mac, and opens it, empty, ready to draw. It is saved on this Mac; add or
+  replace its recording later with the inspector's **Recording** section (File ▸ Add
+  Recording…).
 - **On this Mac** (the library's second tab): transcription files kept on your Mac, edited
   offline. Import JSON files with File ▸ Import Transcription… (⇧⌘I) or by dropping them on the
   library; ⌘S saves back to the file; right-click ▸ **Upload to swara.studio…** makes a new

@@ -178,6 +178,12 @@ final class AppModel {
 
     // MARK: Local transcriptions
 
+    /// Raga names for the new-transcription sheet (from swara.studio; empty when offline).
+    func ragaNames() async -> [String] {
+        guard let real = realClient else { return [] }
+        return ((try? await real.ragaNames()) ?? []).sorted()
+    }
+
     /// Upload a local transcription to swara.studio as a new private transcription owned by
     /// the signed-in user. Returns the new transcription's summary (the caller may open it).
     func upload(_ item: LocalLibrary.Item) async -> TranscriptionSummary? {

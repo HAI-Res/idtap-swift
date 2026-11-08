@@ -35,6 +35,24 @@ struct ControlBoxView: View {
                         .help("Not connected in this app yet: switching it has no effect.")
                 }
 
+                if document.localFileURL != nil {
+                    section("Recording")
+                    HStack(spacing: 8) {
+                        Text(document.recordingFileName ?? "None")
+                            .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        #if os(macOS)
+                        Button(document.recordingFileName == nil ? "Add…" : "Replace…") {
+                            if let url = RecordingPicker.choose() { Task { await document.addRecording(from: url) } }
+                        }
+                        .buttonStyle(WebButtonStyle())
+                        .help("Choose an audio file on this Mac to play with this transcription; it is copied in beside it (File ▸ Add Recording…)")
+                        #endif
+                    }
+                    .padding(.trailing, 4)
+                }
+
                 section("Save")
                 HStack(spacing: 8) {
                     Button("Save") { Task { await document.save() } }

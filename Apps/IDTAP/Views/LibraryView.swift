@@ -123,6 +123,9 @@ struct LibraryView: View {
             Button("Cancel", role: .cancel) { trashTarget = nil }
         } message: { Text("You can get it back from the Trash. Anything uploaded to swara.studio is not affected.") }
         .onChange(of: model.librarySource) { selection = nil }
+        .sheet(isPresented: Binding(get: { window.showNewTranscription }, set: { window.showNewTranscription = $0 })) {
+            NewTranscriptionSheet()
+        }
     }
 
     // MARK: Pieces
@@ -130,6 +133,8 @@ struct LibraryView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Text("IDTAP").font(.title2.weight(.semibold))
+            Button { window.showNewTranscription = true } label: { Label("New Transcription…", systemImage: "plus") }
+                .help("Start a new, empty transcription on this Mac, with a recording from this Mac if you have one (⌥⌘N)")
             Spacer()
             if let user = model.user {
                 Text(user.name ?? user.email ?? user.uid).foregroundStyle(.secondary)

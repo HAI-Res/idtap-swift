@@ -51,6 +51,20 @@ struct EditorCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Window") { openWindow(value: WindowContent.library(token: UUID())) }
                 .keyboardShortcut("n", modifiers: [.command])
+            Button("New Transcription…") {
+                // In the window in front (back to its library first), or a new window.
+                if let window {
+                    Task { await window.showLibrary(); window.showNewTranscription = true }
+                } else {
+                    openWindow(value: WindowContent.library(token: UUID()))
+                }
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option])
+            Button("Add Recording…") {
+                guard let doc = document, let url = RecordingPicker.choose() else { return }
+                Task { await doc.addRecording(from: url) }
+            }
+            .disabled(document?.localFileURL == nil)
             Button("Import Transcription…") {
                 // Into "On this Mac"; the window in front shows it (a new window if none).
                 guard let urls = LibraryImport.chooseFiles() else { return }
@@ -247,6 +261,73 @@ struct RootView: View {
     let content: WindowContent?
     /// The scripted IDTAP_* checks run once per launch, in the first window, not in every window.
     @MainActor static var debugHooksRan = false
+
+    /// IDTAP_NEW_TEST: File ▸ New Transcription… brings up its sheet; a new transcription
+    /// without a recording opens empty at the asked length, takes a drawn trajectory, saves to
+    /// its file and reopens with it; Add Recording… plays the file at once and keeps the
+    /// length when the recording is shorter; a new transcription made with a recording is the
+    /// recording's length and plays it on opening. Exit 0 if every step held.
+    @MainActor static func newTranscriptionTest(app: AppModel, window: WindowModel, audio: URL) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("new: \(cond ? "ok  " : "FAIL") \(step)") }
+        func waitReady() async { for _ in 0..<60 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) } }
+        // The sheet (as the menu item does it: back to the library first).
+        await window.showLibrary()
+        window.showNewTranscription = true
+        try? await Task.sleep(for: .milliseconds(800))
+        check("New Transcription… shows its sheet", window.nsWindow?.attachedSheet != nil)
+        if let out = ProcessInfo.processInfo.environment["IDTAP_SHEET_SNAPSHOT"], let v = window.nsWindow?.attachedSheet?.contentView,
+           let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+        }
+        window.showNewTranscription = false
+        try? await Task.sleep(for: .milliseconds(500))
+        // 1. Without a recording: 2 minutes, empty.
+        guard let item = try? app.local.createTranscription(title: "Scripted new", ragaName: "Yaman", fundamental: 220,
+                                                            instrument: .vocalM, duration: 120) else { check("created", false); exit(1) }
+        check("the file is in the library (\(item.url.lastPathComponent))", app.local.items.contains { $0.url == item.url })
+        await window.open(item.summary); await waitReady()
+        guard let doc = window.document, doc.isReady, let m = doc.piece?.model else { check("it opens", false); exit(1) }
+        check("it opens empty and editable, 120 s (\(m.durTot ?? -1))", doc.isEditable && doc.canSave && abs((m.durTot ?? 0) - 120) < 1e-6
+              && (doc.piece?.display.trajectories.allSatisfy(\.isSilent) ?? false))
+        check("no recording yet", doc.recordingFileName == nil)
+        // Draw one bend and save.
+        let lf = log2(220.0)
+        doc.editMode = .draw
+        doc.drawShapeID = 1
+        doc.pendingPoints = [TrajectoryPoint(time: 10, logFreq: lf), TrajectoryPoint(time: 11, logFreq: lf + 0.25)]
+        doc.commitPendingPoints()
+        let drawn = doc.piece?.display.trajectories.filter { !$0.isSilent }.count ?? 0
+        check("a drawn bend goes in (\(drawn))", drawn == 1)
+        await doc.save()
+        let saved = (try? Data(contentsOf: item.url)).flatMap { try? JSONValue.parse($0) }.map { Piece.fromJSON($0) }
+        check("⌘S writes it to the file (\(saved?.phraseGrid.first?.first?.trajectories.map(\.id) ?? []))",
+              saved?.phraseGrid.first?.first?.trajectories.contains { $0.id == 1 } == true && !doc.isDirty)
+        // 2. Add a (shorter) recording.
+        await doc.addRecording(from: audio)
+        check("Add Recording… plays it at once (\(doc.recordingFileName ?? "-"), \(doc.recordingDuration ?? -1) s)",
+              doc.recordingFileName != nil && abs((doc.recordingDuration ?? 0) - 24) < 0.1)
+        check("a shorter recording keeps the 120 s", abs((doc.piece?.model?.durTot ?? 0) - 120) < 1e-6)
+        check("the copy sits beside it", LocalLibrary.recordingURL(for: item.url) != nil)
+        // Reopen: the recording comes back with it.
+        await window.showLibrary()
+        await window.open(item.summary); await waitReady()
+        check("reopened, it plays its recording again (\(window.document?.recordingFileName ?? "-"))",
+              window.document?.recordingFileName != nil && abs((window.document?.recordingDuration ?? 0) - 24) < 0.1)
+        // 3. With a recording from the start: the recording's length.
+        await window.showLibrary()
+        guard let withAudio = try? app.local.createTranscription(title: "Scripted with audio", ragaName: "Bhairavi", fundamental: 233,
+                                                                 instrument: .sitar, duration: 600, recording: audio) else { check("created with audio", false); exit(1) }
+        await window.open(withAudio.summary); await waitReady()
+        let d2 = window.document
+        check("made with a recording: its length (\(d2?.piece?.model?.durTot ?? -1) s), playing it (\(d2?.recordingFileName ?? "-"))",
+              abs((d2?.piece?.model?.durTot ?? 0) - 24) < 0.1 && d2?.recordingFileName != nil)
+        check("raga and Sa as asked (\(d2?.piece?.model?.raga.name ?? "-"), \(d2?.piece?.model?.raga.fundamental ?? -1))",
+              d2?.piece?.model?.raga.name == "Bhairavi" && abs((d2?.piece?.model?.raga.fundamental ?? 0) - 233) < 1e-6)
+        exit(ok ? 0 : 1)
+    }
 
     /// See IDTAP_DOT_SWEEP.
     @MainActor static func dotSweep(doc: DocumentSession) {
@@ -639,6 +720,10 @@ struct RootView: View {
             #if canImport(AppKit)
             // IDTAP_NUMBER_TEST=<transcription JSON> with IDTAP_LOCAL_LIBRARY_DIR=<scratch folder>:
             // imported as a file on this Mac, which opens editable.
+            // IDTAP_NEW_TEST=<audio file> (+ IDTAP_LOCAL_LIBRARY_DIR=<scratch folder>): see newTranscriptionTest.
+            if let audio = env["IDTAP_NEW_TEST"] {
+                await Self.newTranscriptionTest(app: app, window: window, audio: URL(fileURLWithPath: audio))
+            }
             // IDTAP_DOT_SWEEP=<transcription JSON> (+ IDTAP_LOCAL_LIBRARY_DIR): for every shape, drag
             // every dot of one trajectory up, down, left and right through the document's own
             // release path, and report the drags that left its curve unchanged.

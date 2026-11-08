@@ -1092,6 +1092,16 @@ final class DocumentSession {
                 } catch {
                     status = "Recording unavailable (\(error)); synths only."
                 }
+            } else if let file = localFileURL, let rec = LocalLibrary.recordingURL(for: file) {
+                // A transcription on this Mac plays the recording kept beside it.
+                status = "Opening recording…"
+                do {
+                    try await engine.loadRecording(url: rec)
+                    recordingFileName = rec.lastPathComponent
+                    if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
+                } catch {
+                    mediaUnavailable = "The recording “\(rec.lastPathComponent)” could not be opened; synths only."
+                }
             }
             try engine.startOutput()
             isReady = true
@@ -1099,6 +1109,34 @@ final class DocumentSession {
             startTimer()
         } catch {
             loadError = "Could not open “\(summary.title)”: \(error.localizedDescription)"
+        }
+    }
+
+    /// The file name of the recording a transcription on this Mac plays, if it has one.
+    var recordingFileName: String?
+
+    /// Add (or replace) the recording of a transcription on this Mac: the audio file is copied
+    /// in beside it, plays at once, and the transcription grows to the recording's length if it
+    /// is shorter (an undoable edit; ⌘S saves it).
+    func addRecording(from audio: URL) async {
+        guard let file = localFileURL else {
+            lastEditMessage = "Recordings can be added to transcriptions on this Mac."
+            return
+        }
+        do {
+            let copy = try LocalLibrary.attachRecording(audio, toFile: file)
+            guard let engine else { return }
+            try await engine.loadRecording(url: copy)
+            recordingFileName = copy.lastPathComponent
+            if let d = engine.recordingDuration {
+                if (piece?.model?.durTot ?? 0) < d - 1e-3 {
+                    applyEdit("Fit to recording") { $0.extend(toDuration: d) }
+                }
+                if d > (piece?.duration ?? 0) { piece?.duration = d }
+            }
+            lastEditMessage = "Recording added: \(copy.lastPathComponent)"
+        } catch {
+            lastEditMessage = "Could not add the recording: \(error.localizedDescription)"
         }
     }
 

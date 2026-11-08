@@ -80,6 +80,8 @@ final class WindowModel: Identifiable {
     var isNavigating = false
     /// Errors from this window's own actions (a piece failing to open, a failed save).
     var lastError: String?
+    /// The New Transcription sheet is up (File ▸ New Transcription…, or the library's button).
+    var showNewTranscription = false
     #if os(macOS)
     /// The AppKit window, set when the view lands in it.
     @ObservationIgnored weak var nsWindow: NSWindow?
