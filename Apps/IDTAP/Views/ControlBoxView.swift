@@ -16,23 +16,23 @@ struct ControlBoxView: View {
             VStack(alignment: .leading, spacing: 6) {
                 section("Playback")
                 row("Loop", isOn: $document.loopEnabled)
-                InstructionLine(text: "Repeat the loop region while playing. Set the region in Loop mode.")
+                    .help("Repeat the loop region while playing. Set the region in Loop mode.")
                 row("Playhead Return", isOn: $document.playheadReturn)
-                InstructionLine(text: "When you pause, the playhead jumps back to where you pressed play.")
+                    .help("When you pause, the playhead jumps back to where you pressed play.")
                 Button("Back to Start") { document.seek(to: 0) }
                     .buttonStyle(WebButtonStyle())
                     .help("Move the playhead to the beginning of the piece")
 
                 section("Snapping")
                 row("Meter Magnet", isOn: $document.meterMagnet)
-                InstructionLine(text: "Arrow-key nudges of a selected point in time snap to the meter's pulses.")
+                    .help("Arrow-key nudges of a selected point in time snap to the meter's pulses.")
                 row("Sargam Magnet", isOn: $document.sargamMagnet)
-                InstructionLine(text: "Dragged or nudged points snap to the raga's notes.")
+                    .help("Dragged or nudged points snap to the raga's notes.")
 
                 if isVocal {
                     section("Vocal")
                     row("Uniform Vowel", isOn: $document.uniformVowel)
-                    InstructionLine(text: "Not connected in this app yet: switching it has no effect.")
+                        .help("Not connected in this app yet: switching it has no effect.")
                 }
 
                 section("Save")
@@ -43,7 +43,9 @@ struct ControlBoxView: View {
                         .help("Save your edits to swara.studio (⌘S)")
                     saveStatus
                 }
-                InstructionLine(text: "Save sends your edits to swara.studio (⌘S). Edits are also kept as a draft on this Mac.")
+                .help(document.localFileURL != nil
+                      ? "Save writes your edits back to the file on this Mac (⌘S)."
+                      : "Save sends your edits to swara.studio (⌘S). Edits are also kept as a draft on this Mac.")
 
                 section("Shape")
                 TrajSelectPanelView(document: document)
@@ -126,7 +128,6 @@ struct TrajSelectPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            InstructionLine(text: "The curve new trajectories are drawn with. In Select mode, with a trajectory selected, a click changes its shape.")
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 1), count: 4), spacing: 1) {
                 ForEach(shapes, id: \.self) { id in
                     ShapeTile(id: id, selected: document.drawShapeID == id)
@@ -139,7 +140,7 @@ struct TrajSelectPanelView: View {
                         .onHover { inside in
                             if inside { hoveredShape = id } else if hoveredShape == id { hoveredShape = nil }
                         }
-                        .help(Trajectory.names[id])
+                        .help("\(Trajectory.names[id]). Click: new trajectories are drawn with this curve; in Select mode it also changes the selected trajectory's shape.")
                 }
             }
             // The name of the hovered tile, else the shape new trajectories are drawn with.
@@ -163,10 +164,13 @@ struct TrajSelectPanelView: View {
                 }
                 .font(WebTheme.font(12))
                 if traj.sloped {
-                    HStack {
-                        Text("Slope").font(WebTheme.font(11))
+                    VStack(alignment: .leading, spacing: 4) {
+                        NumberRow(label: "Slope", labelWidth: 40, value: traj.slope, range: 0.1...10, step: 0.1, format: "%.2f") {
+                            document.setSlopeSelected($0)
+                        }
                         Slider(value: Binding(get: { traj.slope }, set: { document.setSlopeSelected($0) }), in: 0.1...10)
                     }
+                    .font(WebTheme.font(11))
                 }
                 if traj.id == 13 { VibratoPanel(document: document) }
             }

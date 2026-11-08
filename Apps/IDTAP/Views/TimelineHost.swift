@@ -121,15 +121,11 @@ struct TimelineHost: View {
                     },
                     onRegionChange: { r in document.regionChanged(r) })
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { document.timelinePixelWidth = $0 }
-                    .instruction("The time axis (top): click it to move the playhead; the tan row names the phrases. The pitch axis (left) names the raga's notes. The +/− corners zoom pitch (left) and time (right).",
-                                 alignment: .topLeading, maxWidth: 300)
-                    .instruction("The transcription: pitch goes up, time goes across. What a click does depends on the mode above. The mouse wheel moves through time (Shift + wheel: pitch); ⌘= and ⌘− zoom time; Space plays.",
-                                 alignment: .topTrailing, maxWidth: 300)
+                    .areaTooltip("The transcription: pitch goes up, time goes across. What a click does depends on the mode above. Wheel: through time (Shift + wheel: pitch); pinch or ⌘= ⌘− zoom; Space plays.\nTime axis (top): click to move the playhead; the tan row names the phrases. Pitch axis (left): the raga's notes. The +/− corners zoom pitch (left) and time (right).")
                 // The vertical scroll column: ▲ ▼ and a pitch scroll bar between them.
                 PitchScrollBar(document: document)
                     .frame(width: WebTheme.scrollBar)
-                    .instruction("Move up and down in pitch: ▲ ▼, drag the thumb, or click above or below it.",
-                                 alignment: .trailing, offset: CGSize(width: -26, height: 0), maxWidth: 190)
+                    .areaTooltip("Move up and down in pitch: ▲ ▼, drag the thumb, or click above or below it.")
             }
             // The horizontal navigation row, chosen in Settings: the overview strip or a scroll
             // bar. Both jump rather than slide.
@@ -146,9 +142,7 @@ struct TimelineHost: View {
                         intensityPower: document.intensity,
                         style: style,
                         onCenterRequest: { t in document.centerViewport(on: t) })
-                        .help("Click to jump there, or drag the box and let go. A scroll bar is in Settings.")
-                        .instruction("The whole piece in miniature. Click to jump there, or drag the box and let go. The gear (top right) switches to a scroll bar.",
-                                     alignment: .topTrailing, offset: CGSize(width: -4, height: -44), maxWidth: 300)
+                        .areaTooltip("The whole piece in miniature. Click to jump there, or drag the box and let go. The gear (top right) switches to a scroll bar.")
                     Color(white: 0.5).frame(width: WebTheme.scrollBar)
                 }
                 .frame(height: 44)
@@ -156,8 +150,7 @@ struct TimelineHost: View {
                 HStack(spacing: 0) {
                     Color(white: 0.5).frame(width: axisWidth)
                     TimelineScrollBar(document: document)
-                        .instruction("Move through the piece: drag the thumb, click beside it to page, or use ◀ ▶. The gear (top right) switches back to the overview.",
-                                     alignment: .topTrailing, offset: CGSize(width: -4, height: -40), maxWidth: 300)
+                        .areaTooltip("Move through the piece: drag the thumb, click beside it to page, or use ◀ ▶. The gear (top right) switches back to the overview.")
                     Color(white: 0.5).frame(width: WebTheme.scrollBar)
                 }
                 .frame(height: TimelineScrollBar.height)

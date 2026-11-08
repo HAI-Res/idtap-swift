@@ -30,8 +30,7 @@ struct PlayerBar: View {
                     .padding(.horizontal, 20)
                 Spacer()
                 transport
-                    .instruction("Play / pause (Space). Jump back or forward 15 s (⌘← ⌘→).",
-                                 alignment: .top, offset: CGSize(width: 0, height: -30), maxWidth: 220)
+                    .instruction("Play / pause (Space). Jump back or forward 15 s (⌘← ⌘→).")
                 Spacer()
                 HStack(spacing: 0) {
                     ForEach(icons, id: \.1) { file, mode, caption, help in
@@ -69,8 +68,7 @@ struct PlayerBar: View {
                     .frame(width: 60, height: WebTheme.playerHeight - 8)
                     .help("Show / hide the controls panel")
                 }
-                .instruction("Each icon opens its panel above (display, labels, meter, download, share, tuning, mix); click it again to close. Hide / Show folds the panel away.",
-                             alignment: .top, offset: CGSize(width: 0, height: -40), maxWidth: 320)
+                .instruction("Each icon opens its panel above (display, labels, meter, download, share, tuning, mix); click it again to close. Hide / Show folds the panel away.")
             }
         }
         .background(WebTheme.black)

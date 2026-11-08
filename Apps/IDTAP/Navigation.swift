@@ -80,8 +80,6 @@ final class WindowModel: Identifiable {
     var isNavigating = false
     /// Errors from this window's own actions (a piece failing to open, a failed save).
     var lastError: String?
-    /// This window's floating instruction notes.
-    let notes = InstructionStore()
     #if os(macOS)
     /// The AppKit window, set when the view lands in it.
     @ObservationIgnored weak var nsWindow: NSWindow?

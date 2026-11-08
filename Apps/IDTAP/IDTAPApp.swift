@@ -42,7 +42,6 @@ struct EditorCommands: Commands {
     let app: AppModel
     @FocusedValue(\.windowModel) private var window
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(Instructions.storageKey) private var showInstructions = false
     @AppStorage(Inspector.storageKey) private var inspectorShown = true
     private var document: DocumentSession? { window?.document }
 
@@ -80,10 +79,6 @@ struct EditorCommands: Commands {
         CommandGroup(after: .toolbar) {
             Toggle("Show Inspector", isOn: $inspectorShown)
                 .keyboardShortcut("0", modifiers: [.command, .option])
-        }
-        CommandGroup(before: .help) {
-            Toggle("Show Instructions", isOn: $showInstructions)
-            Divider()
         }
         CommandMenu("Go") {
             Button(window?.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await window?.goBack() } }
@@ -239,7 +234,6 @@ struct WindowRoot: View {
         RootView(content: content)
             .environment(app)
             .environment(window)
-            .environment(window.notes)
             .focusedSceneValue(\.windowModel, window)
     }
 }
@@ -253,6 +247,116 @@ struct RootView: View {
     let content: WindowContent?
     /// The scripted IDTAP_* checks run once per launch, in the first window, not in every window.
     @MainActor static var debugHooksRan = false
+
+    #if os(macOS)
+    // IDTAP_NUMBER_TEST: the inspector's number boxes. A trajectory
+    // made a vibrato shows Rate / Extent / Offset boxes; scrolling over Rate steps it (Shift ×10),
+    // typing a value and pressing Return sets it (clamped), ↑ while typing steps it; a sloped
+    // shape's Slope box does the same. Also: the hover tooltips over the AppKit areas are
+    // there and take no clicks. Exit 0 if every step held.
+    @MainActor static func numberTest(window: WindowModel, doc: DocumentSession, firstID: String) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+                var ok = true
+                @MainActor func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("num: \(cond ? "ok  " : "FAIL") \(step)") }
+                let defaults = UserDefaults.standard
+                let hadInspector = defaults.object(forKey: Inspector.storageKey)
+                defaults.set(true, forKey: Inspector.storageKey)
+                defer { if let hadInspector { defaults.set(hadInspector, forKey: Inspector.storageKey) } else { defaults.removeObject(forKey: Inspector.storageKey) } }
+                doc.selectTrajectory(firstID, extend: false)
+                doc.retypeSelected(to: 13)
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard let nsw = window.nsWindow, let content = nsw.contentView else { log("num: no window"); exit(2) }
+                func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] { ((v as? T).map { [$0] } ?? []) + v.subviews.flatMap { all(type, in: $0) } }
+                // Top to bottom: Rate, Extent, Offset.
+                log("num: selected=\(doc.selection.count) traj id=\(doc.selectedTrajectory?.id ?? -1) inspector=\(UserDefaults.standard.bool(forKey: Inspector.storageKey)) lastEdit=\(doc.lastEditMessage ?? "-") editable=\(doc.isEditable)")
+                var fields = all(ScrollableNumberField.self, in: content).sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+                check("vibrato shows its number boxes (\(fields.map(\.stringValue)))", fields.count >= 3)
+                guard let rate = fields.first else { exit(1) }
+                let r0 = doc.selectedTrajectory?.vibObj.rate ?? 0
+                func wheel(_ dy: Int32, precise: Bool, shift: Bool = false) -> NSEvent {
+                    let cg = CGEvent(scrollWheelEvent2Source: nil, units: precise ? .pixel : .line, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0)!
+                    if precise { cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }
+                    if shift { cg.flags = .maskShift }
+                    return NSEvent(cgEvent: cg)!
+                }
+                // Normalise for the Mac's natural-scrolling setting the way the field does.
+                let probe = wheel(1, precise: false)
+                let up: Int32 = probe.isDirectionInvertedFromDevice ? -1 : 1
+                rate.scrollWheel(with: wheel(up, precise: false))
+                try? await Task.sleep(for: .milliseconds(300))
+                let r1 = doc.selectedTrajectory?.vibObj.rate ?? 0
+                check("one wheel notch up: rate \(r0) → \(r1) (+0.1)", abs(r1 - (r0 + 0.1)) < 1e-6)
+                rate.scrollWheel(with: wheel(up, precise: false, shift: true))
+                try? await Task.sleep(for: .milliseconds(300))
+                let r2 = doc.selectedTrajectory?.vibObj.rate ?? 0
+                check("Shift + notch: rate \(r1) → \(r2) (+1.0)", abs(r2 - (r1 + 1)) < 1e-6)
+                for _ in 0..<5 { rate.scrollWheel(with: wheel(-up * 12, precise: true)); try? await Task.sleep(for: .milliseconds(20)) }
+                try? await Task.sleep(for: .milliseconds(300))
+                let r3 = doc.selectedTrajectory?.vibObj.rate ?? 0
+                check("a trackpad swipe down runs through values fast: \(r2) → \(r3) (−1.0)", abs(r3 - (r2 - 1)) < 1e-6)
+                check("the box shows it (\(rate.stringValue))", rate.stringValue == String(format: "%.1f", r3))
+                // Type a value.
+                nsw.makeFirstResponder(rate)
+                rate.currentEditor()?.string = "7.5"
+                rate.sendAction(rate.action, to: rate.target)
+                try? await Task.sleep(for: .milliseconds(300))
+                check("typing 7.5 + Return sets the rate (\(doc.selectedTrajectory?.vibObj.rate ?? -1))", abs((doc.selectedTrajectory?.vibObj.rate ?? 0) - 7.5) < 1e-6)
+                rate.currentEditor()?.string = "99"
+                rate.sendAction(rate.action, to: rate.target)
+                try? await Task.sleep(for: .milliseconds(300))
+                check("typing 99 clamps to 12 (\(doc.selectedTrajectory?.vibObj.rate ?? -1), shows \(rate.stringValue))",
+                      abs((doc.selectedTrajectory?.vibObj.rate ?? 0) - 12) < 1e-6 && rate.stringValue == "12.0")
+                rate.currentEditor()?.string = "abc"
+                rate.sendAction(rate.action, to: rate.target)
+                try? await Task.sleep(for: .milliseconds(300))
+                check("typing nonsense changes nothing and shows the value again (\(rate.stringValue))",
+                      abs((doc.selectedTrajectory?.vibObj.rate ?? 0) - 12) < 1e-6 && rate.stringValue == "12.0")
+                rate.currentEditor()?.string = "6"
+                rate.sendAction(rate.action, to: rate.target)
+                if let tv = rate.currentEditor() as? NSTextView { rate.delegate?.control?(rate, textView: tv, doCommandBy: #selector(NSResponder.moveUp(_:))) }
+                try? await Task.sleep(for: .milliseconds(300))
+                check("↑ while typing steps it: 6 → \(doc.selectedTrajectory?.vibObj.rate ?? -1)", abs((doc.selectedTrajectory?.vibObj.rate ?? 0) - 6.1) < 1e-6)
+                // Extent (cents), the second box.
+                fields = all(ScrollableNumberField.self, in: content).sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+                if fields.count >= 2 {
+                    let e0 = (doc.selectedTrajectory?.vibObj.extentStart ?? 0) * 1200
+                    fields[1].scrollWheel(with: wheel(up, precise: false, shift: true))
+                    try? await Task.sleep(for: .milliseconds(300))
+                    let e1 = (doc.selectedTrajectory?.vibObj.extentStart ?? 0) * 1200
+                    check("Shift + notch on Extent: \(Int(e0.rounded())) → \(Int(e1.rounded())) c (+10)", abs(e1 - (e0 + 10)) < 0.01)
+                }
+                // Slope: a sloped shape.
+                nsw.makeFirstResponder(nil)
+                if let sloped = (0..<14).first(where: { id in doc.retypeSelected(to: id); return doc.selectedTrajectory?.sloped == true }) {
+                    try? await Task.sleep(for: .milliseconds(800))
+                    let boxes = all(ScrollableNumberField.self, in: content)
+                    check("a sloped shape (id \(sloped)) shows one Slope box (\(boxes.map(\.stringValue)))", boxes.count == 1)
+                    if let box = boxes.first {
+                        let s0 = doc.selectedTrajectory?.slope ?? 0
+                        box.scrollWheel(with: wheel(up, precise: false))
+                        try? await Task.sleep(for: .milliseconds(300))
+                        let s1 = doc.selectedTrajectory?.slope ?? 0
+                        check("one notch up: slope \(s0) → \(s1)", abs(s1 - ((s0 + 0.1) / 0.1).rounded() * 0.1) < 1e-6 && s1 > s0)
+                        nsw.makeFirstResponder(box)
+                        box.currentEditor()?.string = "3.25"
+                        box.sendAction(box.action, to: box.target)
+                        try? await Task.sleep(for: .milliseconds(300))
+                        check("typing 3.25 sets the slope (\(doc.selectedTrajectory?.slope ?? -1), shows \(box.stringValue))", abs((doc.selectedTrajectory?.slope ?? 0) - 3.25) < 1e-6 && box.stringValue == "3.25")
+                    }
+                } else { check("found a sloped shape", false) }
+                // Tooltips over the AppKit areas.
+                let tips = all(ToolTipView.self, in: content)
+                check("hover tooltips over the timeline, pitch bar and overview (\(tips.count))", tips.count >= 3 && tips.allSatisfy { ($0.toolTip ?? "").count > 20 && $0.bounds.width > 10 && $0.bounds.height > 10 })
+                let clickThrough = tips.allSatisfy { t in
+                    let p = t.convert(CGPoint(x: t.bounds.midX, y: t.bounds.midY), to: nil)
+                    let hit = content.hitTest(content.convert(p, from: nil))
+                    return hit != nil && !(hit is ToolTipView)
+                }
+                check("they take no clicks (the area underneath gets them)", clickThrough)
+                check("no ? toolbar button any more", !(nsw.toolbar?.items.contains { $0.label == "Instructions" } ?? false))
+                exit(ok ? 0 : 1)
+    }
+    #endif
 
     #if os(macOS)
     /// Click a button of the prompt sheet on `nsWindow` the way a mouse does (performClick on
@@ -473,7 +577,10 @@ struct RootView: View {
                 log("demo: model \(counts.joined(separator: "; ")); durTot=\(m.durTot ?? -1) raga=\(m.raga.name) fund=\(m.raga.fundamental) excerpt=\(String(describing: m.excerptRange))")
                 let pts = p.display.trajectories.filter { !$0.isSilent }.prefix(3).map { "\($0.id.prefix(6)) \($0.points.count)pts t=\($0.points.first?.t ?? -1)..\($0.points.last?.t ?? -1) lf=\($0.points.first?.lf ?? -1)" }
                 log("demo: first display trajs: \(pts)")
-                log("demo: viewport \(doc.viewport.timeStart)-\(doc.viewport.timeEnd) lf \(doc.viewport.logFreqMin)-\(doc.viewport.logFreqMax); spectrogram=\(doc.spectrogram.map { "\($0.rows)x\($0.cols) dur \($0.duration)" } ?? "none") melograph chunks=\(doc.melograph?.chunks.count ?? -1)")
+                let vp: Viewport = doc.viewport
+                let spec: String = doc.spectrogram.map { (sp) -> String in "\(sp.rows)x\(sp.cols) dur \(sp.duration)" } ?? "none"
+                let chunks: Int = doc.melograph?.chunks.count ?? -1
+                log("demo: viewport \(vp.timeStart)-\(vp.timeEnd) lf \(vp.logFreqMin)-\(vp.logFreqMax); spectrogram=\(spec) melograph chunks=\(chunks)")
             }
             if let p = doc.piece {
                 log("demo: piece '\(p.title)' dur=\(p.duration) fund=\(p.fundamental) tracks=\(p.tracks.map { $0.name }) trajs=\(p.display.trajectories.count) markers=\(p.display.markers.count) segments=\(p.score.tracks.map { $0.strings.map { $0.segments.count } }) pulses=\(p.score.meterPulses.count) tuning=\(p.score.tuningTones.map { $0.label })")
@@ -484,6 +591,18 @@ struct RootView: View {
                     log("demo: recording attached, \(doc.recordingDuration ?? -1) s")
                 } catch { log("demo: recording failed: \(error)") }
             }
+            #if canImport(AppKit)
+            // IDTAP_NUMBER_TEST=<transcription JSON> with IDTAP_LOCAL_LIBRARY_DIR=<scratch folder>:
+            // imported as a file on this Mac, which opens editable.
+            if let path = env["IDTAP_NUMBER_TEST"], let item = app.local.importFiles([URL(fileURLWithPath: path)]).imported.first {
+                await window.open(item.summary)
+                for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                if let ldoc = window.document, let first = ldoc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
+                    await Self.numberTest(window: window, doc: ldoc, firstID: first.id)
+                }
+                log("num: could not open \(path)"); exit(2)
+            }
+            #endif
             if env["IDTAP_EDIT_TEST"] != nil, let first = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
                 @MainActor func sounding() -> Int { doc.piece?.display.trajectories.filter { !$0.isSilent }.count ?? 0 }
                 let n0 = sounding()
@@ -1232,17 +1351,6 @@ struct RootView: View {
                             // The rep's context is in points with a bottom-left origin.
                             let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
                             g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
-                        }
-                        // The instruction notes live in a click-through hosting view on top of the
-                        // window; cacheDisplay does not draw SwiftUI hosting views, so draw it last.
-                        let notesLayer = view.subviews.first { $0 is PassThroughHostingView<InstructionLayer> }
-                        log("snapshot: notes layer installed=\(notesLayer != nil) topmost=\(view.subviews.last === notesLayer && notesLayer != nil) frame=\(notesLayer?.frame ?? .zero) notes=\(window.notes.entries.count)")
-                        if notesLayer != nil {
-                            let renderer = ImageRenderer(content: InstructionLayer(store: window.notes).frame(width: view.bounds.width, height: view.bounds.height))
-                            renderer.scale = scale
-                            if let img = renderer.cgImage {
-                                g.cgContext.draw(img, in: CGRect(x: 0, y: 0, width: view.bounds.width, height: view.bounds.height))
-                            }
                         }
                         g.flushGraphics()
                     }

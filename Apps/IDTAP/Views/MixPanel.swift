@@ -211,12 +211,7 @@ struct VibratoPanel: View {
     }
 
     private func row(_ label: String, value: Double, range: ClosedRange<Double>, step: Double, format: String, set: @escaping (Double) -> Void) -> some View {
-        HStack {
-            Text(label).frame(width: 110, alignment: .leading)
-            Stepper(value: Binding(get: { value }, set: set), in: range, step: step) {
-                Text(String(format: format, value)).font(.caption.monospaced()).frame(width: 60, alignment: .trailing)
-            }
-        }
+        NumberRow(label: label, value: value, range: range, step: step, format: format, set: set)
     }
 }
 

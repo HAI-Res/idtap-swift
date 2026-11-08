@@ -38,18 +38,11 @@ enum TimelineNavigator: String, CaseIterable, Identifiable {
 /// The settings, shown in the toolbar popover and in the Settings window (⌘,).
 struct SettingsView: View {
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
-    @AppStorage(Instructions.storageKey) private var showInstructions = false
     @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
     @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = true
 
     var body: some View {
         Form {
-            Section {
-                Toggle("Show instructions on screen", isOn: $showInstructions)
-            } footer: {
-                Text("Short notes next to each part of the editor. Also the ? in the toolbar, and Help ▸ Show Instructions.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             Section {
                 Picker("Timeline navigation", selection: $navigator) {
                     ForEach(TimelineNavigator.allCases) { n in
