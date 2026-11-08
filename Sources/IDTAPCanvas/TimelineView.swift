@@ -73,6 +73,9 @@ public final class TimelineView: TimelinePlatformView {
     public var dragHandles: [DragHandle] = [] { didSet { redraw() } }
     public var handleRadius: CGFloat = 5
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
+    /// Called as a handle is dragged, with the pointer's (time, logFreq), so the app can show
+    /// the edit live; `onHandleDragEnd` still commits it on release.
+    public var onHandleDragMove: ((DragHandle, Double, Double) -> Void)?
     /// A press-and-release on a handle without movement.
     public var onHandleClick: ((DragHandle) -> Void)?
     /// Right-click: the app returns the items for what is under the pointer (trajectory, marker,
@@ -168,8 +171,9 @@ public final class TimelineView: TimelinePlatformView {
     /// When false, scroll-wheel and trackpad scrolling are ignored entirely (default), so
     /// the picture only moves through explicit steps: keys, axis clicks, the overview strip.
     public var wheelScrollingEnabled = false
-    /// Flip the wheel and trackpad directions (both axes) and the pinch-zoom direction, for
-    /// the opposite convention. Off: spreading two fingers zooms out. On: it zooms in.
+    /// Off (default): a trackpad moves the picture with your fingers on both axes, and a pinch
+    /// zooms with them (spread: in; pinch together: out), whatever the Mac's natural-scrolling
+    /// setting. On: all three go the other way (the mouse wheel flips too).
     public var reverseWheelDirection = false
     public var wheelStepFraction: Double = 0.25
     /// Pinch: accumulate this much magnification before one discrete zoom step of this factor.
@@ -979,10 +983,30 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     /// A trackpad pinch of this magnification (positive: fingers spreading). Spreading zooms
-    /// out, or in when `reverseWheelDirection` is set.
+    /// in, pinching together zooms out; the other way round when `reverseWheelDirection` is set.
     public func pinch(_ magnification: CGFloat, around point: CGPoint?) {
-        let flip: CGFloat = reverseWheelDirection ? -1 : 1
-        accumulateMagnification(-magnification * flip, around: point)
+        let r: CGFloat = reverseWheelDirection ? -1 : 1
+        accumulateMagnification(magnification * r, around: point)
+    }
+
+    #if canImport(AppKit)
+    /// How far a trackpad swipe moves the view (dx: later in time, dy: higher in pitch) so the
+    /// picture follows the fingers: swipe right and the view goes back in time, swipe up and it
+    /// goes down in pitch. `isDirectionInvertedFromDevice` undoes the Mac's natural-scrolling
+    /// setting first, so the fingers decide, not the setting.
+    public static func trackpadCameraMove(_ event: NSEvent, reversed: Bool) -> (dx: CGFloat, dy: CGFloat) {
+        trackpadCameraMove(deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+                           invertedFromDevice: event.isDirectionInvertedFromDevice, reversed: reversed)
+    }
+    #endif
+
+    /// The arithmetic of `trackpadCameraMove(_:reversed:)`, on raw deltas.
+    public static func trackpadCameraMove(deltaX: CGFloat, deltaY: CGFloat, invertedFromDevice inverted: Bool,
+                                          reversed: Bool) -> (dx: CGFloat, dy: CGFloat) {
+        let fingersRight = inverted ? deltaX : -deltaX
+        let fingersUp = inverted ? -deltaY : deltaY
+        let r: CGFloat = reversed ? -1 : 1
+        return (-fingersRight * r, -fingersUp * r)
     }
 
     public func resetGestureAccumulators() {
@@ -1002,14 +1026,14 @@ public final class TimelineView: TimelinePlatformView {
             // A mouse wheel reports lines, far below the trackpad threshold: one notch is one step.
             // The wheel moves through time; Shift + wheel (which macOS sends as a sideways delta)
             // moves in pitch.
-            let flip: CGFloat = reverseWheelDirection ? -1 : 1
-            let time = -event.scrollingDeltaY * flip, pitch = event.scrollingDeltaX * flip
+            let r: CGFloat = reverseWheelDirection ? -1 : 1
+            let time = event.scrollingDeltaY * r, pitch = -event.scrollingDeltaX * r
             if time != 0 { setViewport(viewport.scrolled(byFraction: (time > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
             if pitch != 0 { setViewport(viewport.scrolledVertically(byFraction: (pitch > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
             return
         }
-        let flip: CGFloat = reverseWheelDirection ? -1 : 1
-        accumulateScroll(dx: -event.scrollingDeltaX * flip, dy: -event.scrollingDeltaY * flip)
+        let (dx, dy) = Self.trackpadCameraMove(event, reversed: reverseWheelDirection)
+        accumulateScroll(dx: dx, dy: dy)
         if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }
     }
 
@@ -1067,8 +1091,12 @@ public final class TimelineView: TimelinePlatformView {
             redrawContentsPublic()
             return
         }
-        guard draggingHandle != nil else { return }
+        guard let h = draggingHandle else { return }
         dragGhost = p
+        if let s0 = dragStart, abs(s0.x - p.x) >= 3 || abs(s0.y - p.y) >= 3 {
+            let c = coordinates(at: p)
+            onHandleDragMove?(h, c.time, c.logFreq)
+        }
         redrawContentsPublic()
     }
 
@@ -1181,8 +1209,10 @@ public final class TimelineView: TimelinePlatformView {
                 beginRegionDrag(at: p)
             }
         case .changed:
-            if draggingHandle != nil {
+            if let h = draggingHandle {
                 dragGhost = p
+                let c = coordinates(at: p)
+                onHandleDragMove?(h, c.time, c.logFreq)
                 redrawContents()
                 return
             }

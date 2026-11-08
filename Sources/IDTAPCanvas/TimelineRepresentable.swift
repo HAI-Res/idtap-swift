@@ -107,6 +107,7 @@ public struct TimelineRepresentable {
     public var onBackgroundClick: ((Double, Double) -> Void)?
     public var onHover: ((Double, Double, DisplayTrajectory?) -> Void)?
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
+    public var onHandleDragMove: ((DragHandle, Double, Double) -> Void)?
     public var onHandleClick: ((DragHandle) -> Void)?
     public var onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])?
     public var onSelectionRect: (([String], Bool) -> Void)?
@@ -120,6 +121,7 @@ public struct TimelineRepresentable {
                 onBackgroundClick: ((Double, Double) -> Void)? = nil,
                 onHover: ((Double, Double, DisplayTrajectory?) -> Void)? = nil,
                 onHandleDragEnd: ((DragHandle, Double, Double) -> Void)? = nil,
+                onHandleDragMove: ((DragHandle, Double, Double) -> Void)? = nil,
                 onHandleClick: ((DragHandle) -> Void)? = nil,
                 onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])? = nil,
                 onSelectionRect: (([String], Bool) -> Void)? = nil,
@@ -131,6 +133,7 @@ public struct TimelineRepresentable {
         self.onBackgroundClick = onBackgroundClick
         self.onHover = onHover
         self.onHandleDragEnd = onHandleDragEnd
+        self.onHandleDragMove = onHandleDragMove
         self.onHandleClick = onHandleClick
         self.onContextMenu = onContextMenu
         self.onSelectionRect = onSelectionRect
@@ -150,6 +153,7 @@ public struct TimelineRepresentable {
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
+        view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
@@ -188,6 +192,7 @@ public struct TimelineRepresentable {
         if view.wheelScrollingEnabled != c.wheelScrollingEnabled { view.wheelScrollingEnabled = c.wheelScrollingEnabled }
         if view.reverseWheelDirection != c.reverseWheelDirection { view.reverseWheelDirection = c.reverseWheelDirection }
         view.onHandleDragEnd = onHandleDragEnd
+        view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
@@ -216,6 +221,7 @@ extension TimelineRepresentable: NSViewRepresentable {
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
+        view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
@@ -236,6 +242,7 @@ extension TimelineRepresentable: UIViewRepresentable {
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
+        view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect

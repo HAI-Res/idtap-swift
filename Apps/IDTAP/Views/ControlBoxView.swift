@@ -127,10 +127,13 @@ struct TrajSelectPanelView: View {
     }
 
     var body: some View {
+        // The highlighted tile: the selected trajectory's shape, else the shape new trajectories
+        // are drawn with.
+        let current = document.selectedTrajectory?.id ?? document.drawShapeID
         VStack(alignment: .leading, spacing: 6) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 1), count: 4), spacing: 1) {
                 ForEach(shapes, id: \.self) { id in
-                    ShapeTile(id: id, selected: document.drawShapeID == id)
+                    ShapeTile(id: id, selected: current == id)
                         .aspectRatio(1, contentMode: .fit)
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -143,8 +146,8 @@ struct TrajSelectPanelView: View {
                         .help("\(Trajectory.names[id]). Click: new trajectories are drawn with this curve; in Select mode it also changes the selected trajectory's shape.")
                 }
             }
-            // The name of the hovered tile, else the shape new trajectories are drawn with.
-            let shown = hoveredShape ?? document.drawShapeID
+            // The name of the hovered tile, else the highlighted one.
+            let shown = hoveredShape ?? current
             if Trajectory.names.indices.contains(shown) {
                 Text(Trajectory.names[shown])
                     .font(WebTheme.font(12, weight: hoveredShape == nil ? .semibold : .regular))
@@ -196,8 +199,9 @@ struct ShapeTile: View {
             }
             ctx.stroke(path, with: .color(.white), lineWidth: 1.5)
         }
-        .background(selected ? WebTheme.tileSelected : WebTheme.panel)
+        .background(selected ? WebTheme.accent.opacity(0.45) : WebTheme.panel)
         .overlay(Rectangle().stroke(Color(white: 0.83), lineWidth: 1))
+        .overlay(Rectangle().strokeBorder(selected ? WebTheme.accent : .clear, lineWidth: 2.5))
     }
 
     /// Normalised height 0…1 of a representative example of each shape id.

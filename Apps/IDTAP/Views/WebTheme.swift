@@ -6,6 +6,8 @@ import IDTAPCanvas
 enum WebTheme {
     static let black = Color.black
     static let panel = Color(red: 0x20 / 255, green: 0x26 / 255, blue: 0x21 / 255)        // #202621
+    /// The editor accent (playhead, drag handles, selection): #E06C00.
+    static let accent = Color(red: 0xe0 / 255, green: 0x6c / 255, blue: 0x00 / 255)
     static let tileSelected = Color(red: 0x40 / 255, green: 0x4d / 255, blue: 0x43 / 255)  // #404d43
     static let progressTrack = Color(red: 0x24 / 255, green: 0x24 / 255, blue: 0x24 / 255) // #242424
     static let button = Color(red: 0x9c / 255, green: 0x9c / 255, blue: 0x9c / 255)        // scrollDragColor

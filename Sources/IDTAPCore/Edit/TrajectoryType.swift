@@ -48,9 +48,47 @@ public extension Piece {
                                           instrument: instrument)
         // toJSON strips `instrumentation`; keep the model's.
         retyped.instrumentation = traj.instrumentation
+        // Give the new shape the pitches it draws with: a ladle / reverse ladle needs three
+        // (start, middle, end), so a two-pitch bend gains a middle one halfway between its ends
+        // (with two it drew flat and its middle dot moved nothing); a simple bend needs two, so
+        // a longer chain keeps its first and last.
+        let p = retyped.pitches
+        if (id == 4 || id == 5), p.count == 2 {
+            let mid = (log2(p[0].frequency) + log2(p[1].frequency)) / 2
+            retyped.pitches = [p[0], raga.pitchFromLogFreq(mid), p[1]]
+        } else if (1...3).contains(id), p.count > 2 {
+            retyped.pitches = [p[0], p[p.count - 1]]
+        }
         phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx] = retyped
         // A new silence next to an old one is one silence (the loader would merge them anyway).
         if id == 12 { phraseGrid[loc.track][loc.phraseIdx].consolidateSilentTrajs() }
+        settleAfterEdit(track: loc.track)
+    }
+
+    /// Turns a trajectory into a "Bend: Simple Multiple" (id 6) of `parts` equal segments that
+    /// follows its current curve: the pitch at each division is sampled from the curve, so the
+    /// trajectory looks the same but has a dot at every division to drag. Ends, duration,
+    /// phonemes and identity are kept.
+    mutating func divideIntoSimpleMultiple(at loc: TrajectoryLocation, parts: Int) throws {
+        let traj = try requireTrajectory(at: loc)
+        guard parts >= 2 else { throw EditError.notEditable("divide into at least 2 parts") }
+        guard traj.id != 12, !traj.pitches.isEmpty else { throw EditError.notEditable("a silence has no curve to divide") }
+        let lfs = (0...parts).map { traj.compute(Double($0) / Double(parts), logScale: true) }
+        guard var obj = traj.toJSON().objectValue else { return }
+        obj["id"] = .number(6)
+        obj["durArray"] = .array(Array(repeating: .number(1 / Double(parts)), count: parts))
+        let instrument = instrumentation.indices.contains(loc.track) ? instrumentation[loc.track] : nil
+        var divided = Trajectory.fromJSON(.object(obj), ratios: raga.stratifiedRatios, fundamental: raga.fundamental,
+                                          instrument: instrument)
+        divided.instrumentation = traj.instrumentation
+        // The ends keep their exact pitches (so the neighbours still meet them); the inner
+        // divisions take the curve's.
+        var pitches = lfs.map { raga.pitchFromLogFreq($0) }
+        pitches[0] = traj.pitches[0]
+        pitches[parts] = traj.pitches[traj.pitches.count - 1]
+        divided.pitches = pitches
+        divided.durArray = Array(repeating: 1 / Double(parts), count: parts)
+        phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx] = divided
         settleAfterEdit(track: loc.track)
     }
 

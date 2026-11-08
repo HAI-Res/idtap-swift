@@ -10,7 +10,7 @@ struct TimelineHost: View {
     @Bindable var document: DocumentSession
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
     @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
-    @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = true
+    @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = false
 
     private var style: CanvasStyle { WebTheme.canvasStyle() }
 
@@ -114,6 +114,7 @@ struct TimelineHost: View {
                     onBackgroundClick: { time, lf in document.backgroundClick(time: time, logFreq: lf) },
                     onHover: { t, lf, traj in document.hover(time: t, logFreq: lf, trajectory: traj) },
                     onHandleDragEnd: { h, t, lf in document.endHandleDrag(h, time: t, logFreq: lf) },
+                    onHandleDragMove: { h, t, lf in document.previewHandleDrag(h, time: t, logFreq: lf) },
                     onHandleClick: { h in document.clickHandle(h) },
                     onContextMenu: { t, m, time, lf in document.contextMenu(trajectory: t, marker: m, time: time, logFreq: lf) },
                     onSelectionRect: { ids, extend in

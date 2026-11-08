@@ -179,12 +179,17 @@ final class DocumentSession {
     /// Runs one model operation with snapshot undo, then rebuilds score and display and hands
     /// the engine the new score at the same musical position.
     func applyEdit(_ label: String, track: Int? = nil, phrases: Set<Int>? = nil, _ op: (inout Piece) throws -> Void) {
-        guard var model = piece?.model else { return }
+        // A live drag preview shows an uncommitted model; the edit applies to (and undoes back
+        // to) the model from before the drag.
+        let base = dragBase
+        dragBase = nil
+        guard var model = base ?? piece?.model else { return }
         let before = model
         do {
             try op(&model)
         } catch {
             lastEditMessage = "\(label): \(error)"
+            if base != nil { replaceModel(before) }
             return
         }
         undoStack.append(before)
@@ -317,6 +322,48 @@ final class DocumentSession {
         }
     }
 
+    /// The model from before a dot drag began, while the drag is shown live (nil otherwise).
+    @ObservationIgnored private var dragBase: Piece?
+    @ObservationIgnored private var lastDragPreview: Date = .distantPast
+
+    /// The dot drag shown live: the move is applied to the model from before the drag and
+    /// drawn (not played, not undoable) at most ~40 times a second; `endHandleDrag` commits it.
+    func previewHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        guard !handle.trajectoryID.hasPrefix("meter:"), handle.trajectoryID != "pending" else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastDragPreview) > 1.0 / 40 else { return }
+        lastDragPreview = now
+        if dragBase == nil { dragBase = piece?.model }
+        guard var m = dragBase, let loc = m.location(ofTrajectory: handle.trajectoryID) else { return }
+        let r = try? m.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: dragDotOptions())
+        guard r != nil else { return }
+        let phrases = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { m.phraseGrid[loc.track].indices.contains($0) })
+        piece = LoadedPiece.make(from: m, previous: piece?.description, changedTrack: loc.track, changedPhrases: phrases)
+    }
+
+    /// Drop a live preview that is not being committed (a press without a real drag).
+    private func cancelDragPreview() {
+        guard let base = dragBase else { return }
+        dragBase = nil
+        replaceModel(base)
+    }
+
+    private func dragDotOptions() -> DragDotOptions {
+        var opts = DragDotOptions()
+        if sargamMagnet, let raga = piece?.model?.raga {
+            opts.sargamMagnetLogFreqs = raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
+        }
+        opts.timeAttachThreshold = timeAttachThreshold
+        return opts
+    }
+
+    /// "Simple Multiple" from the right-click menu: the selected trajectory becomes a chain of
+    /// `parts` equal bends along its current curve, with a dot at each division to drag.
+    func divideSelected(into parts: Int) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Divide into \(parts)", track: loc.track, phrases: [loc.phraseIdx]) { try $0.divideIntoSimpleMultiple(at: loc, parts: parts) }
+    }
+
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
         if handle.trajectoryID.hasPrefix("meter:") {
             let parts = handle.trajectoryID.split(separator: ":").map(String.init)
@@ -331,13 +378,9 @@ final class DocumentSession {
             pendingPoints.sort { $0.time < $1.time }
             return
         }
-        guard let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { return }
+        guard let model = dragBase ?? piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { cancelDragPreview(); return }
         var applied: (time: Double, logFreq: Double)? = nil
-        var opts = DragDotOptions()
-        if sargamMagnet, let raga = piece?.model?.raga {
-            opts.sargamMagnetLogFreqs = raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
-        }
-        opts.timeAttachThreshold = timeAttachThreshold
+        let opts = dragDotOptions()
         applyEdit("Move point", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts) }
         selectedDot = handle.index
         if let a = applied { auditionPitch(track: loc.track, logFreq: a.logFreq) }
@@ -355,6 +398,7 @@ final class DocumentSession {
     }
 
     func clickHandle(_ handle: DragHandle) {
+        cancelDragPreview()
         if handle.trajectoryID.hasPrefix("meter:") { seek(to: handle.time); return }
         if handle.trajectoryID == "pending" {
             pendingPoints.remove(at: handle.index)   // click a pending point to drop it
@@ -808,6 +852,11 @@ final class DocumentSession {
             items.append(.separator)
             items.append(.submenu("Change Type", Trajectory.names.enumerated().filter { $0.offset != 12 }.map { idx, name in
                 ContextMenuItem(name, isChecked: idx == t.id) { [weak self] in sel(); self?.retypeSelected(to: idx) }
+            }))
+            // Divide the curve into a chain of equal bends (Bend: Simple Multiple), keeping its
+            // shape, so each division gets a dot to drag.
+            items.append(.submenu("Divide into Simple Multiple", [2, 3, 4, 5, 6, 8].map { n in
+                ContextMenuItem("\(n) Parts") { [weak self] in sel(); self?.divideSelected(into: n) }
             }))
             let isVocal = model.instrumentation.indices.contains(loc.track) &&
                 (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)

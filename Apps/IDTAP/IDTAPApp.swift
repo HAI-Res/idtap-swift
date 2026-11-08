@@ -248,6 +248,51 @@ struct RootView: View {
     /// The scripted IDTAP_* checks run once per launch, in the first window, not in every window.
     @MainActor static var debugHooksRan = false
 
+    /// See IDTAP_DOT_SWEEP.
+    @MainActor static func dotSweep(doc: DocumentSession) {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        guard let model = doc.piece?.model else { log("sweep: no model"); exit(2) }
+        // A sounding trajectory with sounding neighbours on both sides, inside its phrase.
+        var targetID: String?
+        outer: for (pi, phrase) in model.phraseGrid[0].enumerated() {
+            let ts = phrase.trajectoryGrid[0]
+            for i in ts.indices.dropFirst().dropLast() where ts[i].id != 12 && ts[i - 1].id != 12 && ts[i + 1].id != 12 && ts[i].durTot > 0.3 {
+                targetID = ts[i].uniqueId; log("sweep: phrase \(pi) traj \(i) dur \(ts[i].durTot)"); break outer
+            }
+        }
+        guard let tid = targetID else { log("sweep: no target"); exit(2) }
+        let ids = model.instrumentation[0].possibleTrajectoryIDs
+        // Magnet off: this measures whether each dot moves the curve, not where notes snap.
+        doc.sargamMagnet = false
+        var dead = 0, total = 0
+        func points() -> [SIMDPoint] { doc.piece?.display.trajectories.first { $0.id == tid }?.points ?? [] }
+        for shape in ids {
+            doc.selectTrajectory(tid, extend: false)
+            doc.retypeSelected(to: shape)
+            doc.selectTrajectory(tid, extend: false)
+            let handles = doc.dragHandles
+            var line = "sweep: shape \(shape) (\(Trajectory.names[shape])) \(handles.count) dots:"
+            for h in handles {
+                let span = (handles.last!.time - handles.first!.time)
+                for (name, dt, dlf) in [("up", 0.0, 0.08), ("down", 0.0, -0.08), ("left", -span * 0.1, 0.0), ("right", span * 0.1, 0.0)] {
+                    doc.selectTrajectory(tid, extend: false)
+                    let before = points()
+                    doc.lastEditMessage = nil
+                    doc.endHandleDrag(h, time: h.time + dt, logFreq: h.logFreq + dlf)
+                    let after = points()
+                    total += 1
+                    let failed = doc.lastEditMessage?.hasPrefix("Move point:") == true
+                    if after == before { dead += 1; line += " \(h.index)\(name)✗\(failed ? "(\(doc.lastEditMessage!))" : "")" }
+                    if !failed { doc.undo() }
+                }
+            }
+            log(line)
+            doc.undo()   // the retype
+        }
+        log("sweep: \(dead) of \(total) drags changed nothing")
+        exit(0)
+    }
+
     #if os(macOS)
     // IDTAP_NUMBER_TEST: the inspector's number boxes. A trajectory
     // made a vibrato shows Rate / Extent / Offset boxes; scrolling over Rate steps it (Shift ×10),
@@ -594,6 +639,15 @@ struct RootView: View {
             #if canImport(AppKit)
             // IDTAP_NUMBER_TEST=<transcription JSON> with IDTAP_LOCAL_LIBRARY_DIR=<scratch folder>:
             // imported as a file on this Mac, which opens editable.
+            // IDTAP_DOT_SWEEP=<transcription JSON> (+ IDTAP_LOCAL_LIBRARY_DIR): for every shape, drag
+            // every dot of one trajectory up, down, left and right through the document's own
+            // release path, and report the drags that left its curve unchanged.
+            if let path = env["IDTAP_DOT_SWEEP"], let item = app.local.importFiles([URL(fileURLWithPath: path)]).imported.first {
+                await window.open(item.summary)
+                for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                if let ldoc = window.document { Self.dotSweep(doc: ldoc) }
+                exit(2)
+            }
             if let path = env["IDTAP_NUMBER_TEST"], let item = app.local.importFiles([URL(fileURLWithPath: path)]).imported.first {
                 await window.open(item.summary)
                 for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
@@ -868,7 +922,14 @@ struct RootView: View {
                                                   timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: nsw.windowNumber, context: nil,
                                                   eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
-                        NSApp.sendEvent(e)
+                        // Straight to the timeline, so the check does not depend on the app
+                        // being frontmost (the window drops synthetic events otherwise).
+                        switch type {
+                        case .leftMouseDown: tv.mouseDown(with: e)
+                        case .leftMouseDragged: tv.mouseDragged(with: e)
+                        case .leftMouseUp: tv.mouseUp(with: e)
+                        default: NSApp.sendEvent(e)
+                        }
                     }
                 }
                 // An inactive window spends its first click on coming forward: spend it on empty space.
@@ -892,12 +953,24 @@ struct RootView: View {
                     let handles = doc.dragHandles
                     guard let h = dotLast ? handles.last : handles.first else { log("drag: no handles"); allOK = false; continue }
                     let before = spans()
+                    let pointsBefore = doc.piece?.display.trajectories.first { $0.id == target.uniqueId }?.points
                     let p0 = CGPoint(x: tv.viewport.x(forTime: h.time, in: tv.bounds), y: tv.viewport.y(forLogFreq: h.logFreq, in: tv.bounds))
                     mouse(.leftMouseDown, p0); try? await Task.sleep(for: .milliseconds(60))
                     for i in 1...8 { mouse(.leftMouseDragged, CGPoint(x: p0.x + dx * CGFloat(i) / 8, y: p0.y + dy * CGFloat(i) / 8)); try? await Task.sleep(for: .milliseconds(30)) }
                     mouse(.leftMouseDragged, CGPoint(x: p0.x + dx, y: p0.y + dy)); try? await Task.sleep(for: .milliseconds(100))
+                    // Live: the drawing follows before the button is released.
+                    let pointsLive = doc.piece?.display.trajectories.first { $0.id == target.uniqueId }?.points
+                    let liveChanged = pointsLive != pointsBefore
                     mouse(.leftMouseUp, CGPoint(x: p0.x + dx, y: p0.y + dy))
                     try? await Task.sleep(for: .milliseconds(700))
+                    // One ⌘Z takes the whole drag back; ⇧⌘Z puts it again.
+                    let committed = doc.piece?.display.trajectories.first { $0.id == target.uniqueId }?.points
+                    doc.undo()
+                    let undone = doc.piece?.display.trajectories.first { $0.id == target.uniqueId }?.points == pointsBefore
+                    doc.redo()
+                    let redone = doc.piece?.display.trajectories.first { $0.id == target.uniqueId }?.points == committed
+                    log("drag: \(liveChanged ? "ok  " : "FAIL") live: the line moved before release; \(undone && redone ? "ok  " : "FAIL") one undo step (undo \(undone), redo \(redone))")
+                    allOK = allOK && liveChanged && undone && redone
                     let after = spans()
                     var changed: [String] = []
                     for (id, b) in before.sorted(by: { $0.value.0 < $1.value.0 }) {

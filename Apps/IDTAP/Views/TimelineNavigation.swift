@@ -3,9 +3,11 @@ import SwiftUI
 /// Mouse wheel / trackpad scrolling of the timeline and the scroll bars. On by default.
 enum WheelScrolling {
     static let storageKey = "studio.swara.idtap.wheelScrolling"
-    /// Flip the wheel and trackpad directions (both axes). On by default.
-    static let reverseKey = "studio.swara.idtap.reverseScroll"
-    static var reversed: Bool { UserDefaults.standard.object(forKey: reverseKey) as? Bool ?? true }
+    /// Off (default): trackpad swipes and pinches move the picture with the fingers. On: swipes,
+    /// pinch and the mouse wheel all go the other way. (A new key: the old "reverseScroll" flipped
+    /// the two trackpad axes inconsistently.)
+    static let reverseKey = "studio.swara.idtap.reverseScrollAndZoom"
+    static var reversed: Bool { UserDefaults.standard.bool(forKey: reverseKey) }
 }
 
 /// How the bar under the timeline moves the view through the piece. Chosen in Settings.
@@ -39,7 +41,7 @@ enum TimelineNavigator: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
     @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
-    @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = true
+    @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = false
 
     var body: some View {
         Form {
@@ -58,7 +60,7 @@ struct SettingsView: View {
                 Toggle("Mouse wheel and trackpad scrolling", isOn: $wheelScrolling)
                 Toggle("Reverse scroll and zoom direction", isOn: $reverseScroll)
             } footer: {
-                Text("Either way the timeline jumps rather than slides. The wheel moves through time a quarter view per notch; Shift + wheel moves in pitch. Pinch zooms. Reverse flips scrolling on both axes and the pinch. A trackpad swipes sideways for time, up and down for pitch. [ and ] scroll half a view.")
+                Text("Either way the timeline jumps rather than slides. The wheel moves through time a quarter view per notch; Shift + wheel moves in pitch. On a trackpad the picture follows your fingers: swipe right to go back in time, swipe up to go down in pitch, pinch together to zoom out. Reverse flips all of them. A trackpad swipes sideways for time, up and down for pitch. [ and ] scroll half a view.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -178,6 +180,7 @@ struct PitchScrollBar: View {
 
 #if os(macOS)
 import AppKit
+import IDTAPCanvas
 
 /// A scroll track along either axis. `total` is the full range, `span` the visible part, and
 /// `position` how far the visible part starts from the leading edge (the left, or the top).
@@ -285,11 +288,20 @@ final class ScrollTrackView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         guard wheelEnabled, event.momentumPhase == [] else { return }
-        // Either wheel axis moves along the bar; a trackpad needs a real swipe, not a graze.
+        let reversed = WheelScrolling.reversed
+        if event.hasPreciseScrollingDeltas {
+            // Trackpad: the bar's view follows the fingers, as on the timeline (+1 is later in
+            // time / lower in pitch). A real swipe, not a graze.
+            let (dx, dy) = TimelineView.trackpadCameraMove(event, reversed: reversed)
+            let d = vertical ? -dy : dx
+            guard abs(d) > 12 else { return }
+            onWheelStep?(d > 0 ? 1 : -1)
+            return
+        }
+        // Mouse wheel: either axis moves along the bar.
         var d = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) ? event.scrollingDeltaY : -event.scrollingDeltaX
-        if WheelScrolling.reversed { d = -d }
-        let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 12 : 0
-        guard abs(d) > threshold else { return }
+        if !reversed { d = -d }
+        guard d != 0 else { return }
         onWheelStep?(d > 0 ? -1 : 1)
     }
 
