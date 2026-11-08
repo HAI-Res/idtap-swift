@@ -23,6 +23,8 @@ struct LibraryView: View {
     @State private var onlineOrder = [KeyPathComparator(\LibraryRow.modified, order: .reverse)]
     @State private var localOrder = [KeyPathComparator(\LibraryRow.modified, order: .reverse)]
     @State private var notice: String?
+    /// The highlighted row (one click selects; double-click or Return opens).
+    @State private var selection: String?
 
     var body: some View {
         @Bindable var model = model
@@ -90,7 +92,10 @@ struct LibraryView: View {
             Button("Cancel", role: .cancel) { cloneTarget = nil }
         } message: { Text("The copy is private and owned by you.") }
         .alert("Delete transcription?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
-            Button("Delete", role: .destructive) { if let t = deleteTarget { Task { await model.delete(t) } }; deleteTarget = nil }
+            Button("Delete", role: .destructive) {
+                if let t = deleteTarget { if selection == t.id { selection = nil }; Task { await model.delete(t) } }
+                deleteTarget = nil
+            }
             Button("Cancel", role: .cancel) { deleteTarget = nil }
         } message: { Text(deleteTarget.map { "“\($0.title)” will be removed from the server. This cannot be undone." } ?? "") }
         .alert(uploadTarget.map { "Upload “\($0.summary.title)” to swara.studio?" } ?? "",
@@ -111,11 +116,13 @@ struct LibraryView: View {
             Button("Move to Trash", role: .destructive) {
                 let item = trashTarget
                 if let item {
+                    if selection == item.id { selection = nil }
                     do { try model.local.moveToTrash(item) } catch { model.lastError = "Could not move it to the Trash: \(error.localizedDescription)" }
                 }
             }
             Button("Cancel", role: .cancel) { trashTarget = nil }
         } message: { Text("You can get it back from the Trash. Anything uploaded to swara.studio is not affected.") }
+        .onChange(of: model.librarySource) { selection = nil }
     }
 
     // MARK: Pieces
@@ -196,6 +203,12 @@ struct LibraryView: View {
             : model.local.items.map { LibraryRow($0.summary, local: $0) }
     }
 
+    /// Sorted by the clicked column; rows that tie keep a fixed order (by title, then id), so a
+    /// redraw never swaps them under the pointer.
+    private func sorted(_ rows: [LibraryRow], _ order: [KeyPathComparator<LibraryRow>]) -> [LibraryRow] {
+        rows.sorted(using: order + [KeyPathComparator(\LibraryRow.title), KeyPathComparator(\LibraryRow.id)])
+    }
+
     private var filtered: LibrarySearch.Result {
         LibrarySearch.filter(allRows, query: query, regex: regex)
     }
@@ -203,7 +216,7 @@ struct LibraryView: View {
     @ViewBuilder private var table: some View {
         #if os(macOS)
         if model.librarySource == .online {
-            Table(filtered.rows.sorted(using: onlineOrder), sortOrder: $onlineOrder) {
+            Table(sorted(filtered.rows, onlineOrder), selection: $selection, sortOrder: $onlineOrder) {
                 TableColumn("Title", value: \LibraryRow.title) { row in titleCell(row) }
                     .width(min: 160, ideal: 260)
                 TableColumn("Raga", value: \LibraryRow.raga) { Text($0.raga) }
@@ -217,6 +230,7 @@ struct LibraryView: View {
                 TableColumn("Edit", value: \LibraryRow.editable) { Text($0.summary.canEdit ? "✓" : "") }
                     .width(min: 34, ideal: 40)
             }
+            .modifier(RowActions(rows: filtered.rows, selection: $selection, open: open, menu: rowMenu, delete: requestDelete))
         } else if model.local.items.isEmpty {
             ContentUnavailableView {
                 Label("No transcription files yet", systemImage: "doc.badge.plus")
@@ -227,7 +241,7 @@ struct LibraryView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            Table(filtered.rows.sorted(using: localOrder), sortOrder: $localOrder) {
+            Table(sorted(filtered.rows, localOrder), selection: $selection, sortOrder: $localOrder) {
                 TableColumn("Title", value: \LibraryRow.title) { row in titleCell(row) }
                     .width(min: 160, ideal: 300)
                 TableColumn("Raga", value: \LibraryRow.raga) { Text($0.raga) }
@@ -240,6 +254,7 @@ struct LibraryView: View {
                         .foregroundStyle(row.localItem?.uploadedID == nil ? .secondary : .primary)
                 }
             }
+            .modifier(RowActions(rows: filtered.rows, selection: $selection, open: open, menu: rowMenu, delete: requestDelete))
         }
         #else
         List(filtered.rows) { row in
@@ -255,12 +270,26 @@ struct LibraryView: View {
     }
 
     private func titleCell(_ row: LibraryRow) -> some View {
-        Button(row.title) { open(row.summary) }
-            .buttonStyle(.plain)
-            .help("Open (⌘-click: open in a new window)")
-            .contextMenu {
-                if let item = row.localItem { localMenu(item) } else { onlineMenu(row.summary) }
-            }
+        Text(row.title)
+            .help("Double-click to open (⌘-double-click: a new window). Right-click for more, including Delete.")
+    }
+
+    /// The right-click menu for a row (the row is highlighted while the menu is up).
+    @ViewBuilder
+    private func rowMenu(_ row: LibraryRow) -> some View {
+        if let item = row.localItem { localMenu(item) } else { onlineMenu(row.summary) }
+    }
+
+    /// Delete (or, for a file on this Mac, move to the Trash) after asking. Online pieces only
+    /// their owner can delete.
+    private func requestDelete(_ row: LibraryRow) {
+        if let item = row.localItem { trashTarget = item }
+        else if model.isOwner(row.summary) { deleteTarget = row.summary }
+        else {
+            #if os(macOS)
+            NSSound.beep()
+            #endif
+        }
     }
 
     @ViewBuilder
@@ -275,8 +304,11 @@ struct LibraryView: View {
             Divider()
             Button("Make Publicly Viewable") { Task { await model.setPublicView(row, true) } }
             Button("Make Private") { Task { await model.setPublicView(row, false) } }
-            Button("Delete…", role: .destructive) { deleteTarget = row }
         }
+        Divider()
+        Button("Delete…", role: .destructive) { deleteTarget = row }
+            .disabled(!model.isOwner(row))
+            .help(model.isOwner(row) ? "" : "Only the owner can delete it")
         if !model.editableCollections.isEmpty {
             Divider()
             Menu("Add to Collection") {
@@ -380,6 +412,31 @@ enum LibraryImport {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.json]
         return panel.runModal() == .OK ? panel.urls : nil
+    }
+}
+#endif
+
+#if os(macOS)
+/// Finder-style rows: right-click anywhere on a row for its menu (Open, Upload, Delete…);
+/// double-click or Return opens it; Delete (⌫) deletes the highlighted row, after asking.
+private struct RowActions<Menu: View>: ViewModifier {
+    let rows: [LibraryRow]
+    @Binding var selection: String?
+    let open: (TranscriptionSummary) -> Void
+    @ViewBuilder let menu: (LibraryRow) -> Menu
+    let delete: (LibraryRow) -> Void
+
+    private func row(_ id: String?) -> LibraryRow? { id.flatMap { id in rows.first { $0.id == id } } }
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu(forSelectionType: String.self) { ids in
+                if let r = row(ids.first) { menu(r) }
+            } primaryAction: { ids in
+                if let r = row(ids.first) { open(r.summary) }
+            }
+            .onDeleteCommand { if let r = row(selection) { delete(r) } }
+            .onKeyPress(.delete) { if let r = row(selection) { delete(r); return .handled }; return .ignored }
     }
 }
 #endif

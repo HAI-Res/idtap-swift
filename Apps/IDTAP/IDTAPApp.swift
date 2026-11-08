@@ -345,6 +345,80 @@ struct RootView: View {
                 DemoRender.write(to: URL(fileURLWithPath: out), seconds: 24)
                 exit(0)
             }
+            // IDTAP_LIBRARY_DELETE_TEST=1 (with IDTAP_LOCAL_LIBRARY_DIR=<scratch folder holding at
+            // least two transcription files>): on the "On this Mac" tab, a click highlights a row
+            // (and opens nothing); the right-click menu of that row offers Move to Trash…, which
+            // asks and then trashes that file only; ⌫ on the next highlighted row does the same.
+            // IDTAP_DELETE_SNAPSHOT=<png> pictures the highlighted row. Exit 0 if every step held.
+            #if canImport(AppKit)
+            if env["IDTAP_LIBRARY_DELETE_TEST"] != nil {
+                var ok = true
+                @MainActor func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("del: \(cond ? "ok  " : "FAIL") \(step)") }
+                app.librarySource = .local
+                app.local.reload()
+                NSApp.activate(ignoringOtherApps: true)
+                try? await Task.sleep(for: .seconds(2))
+                guard let nsw = window.nsWindow, let content = nsw.contentView else { log("del: no window"); exit(2) }
+                func table(_ v: NSView) -> NSTableView? {
+                    if let t = v as? NSTableView { return t }
+                    for sub in v.subviews { if let t = table(sub) { return t } }
+                    return nil
+                }
+                guard let tv = table(content) else { log("del: no table"); exit(2) }
+                let startCount = app.local.items.count
+                check("starts with \(startCount) files (need 2+)", startCount >= 2 && tv.numberOfRows == startCount)
+                func event(_ type: NSEvent.EventType, row: Int) -> NSEvent? {
+                    let r = tv.rect(ofRow: row)
+                    let p = tv.convert(CGPoint(x: r.minX + 40, y: r.midY), to: nil)
+                    return NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: nsw.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                              pressure: type == .leftMouseUp ? 0 : 1)
+                }
+                // A click as the table gets it (its mouseDown tracks until the queued mouseUp), so
+                // the check does not depend on the app being frontmost.
+                func clickRow(_ row: Int) {
+                    guard let d = event(.leftMouseDown, row: row), let u = event(.leftMouseUp, row: row) else { return }
+                    nsw.makeFirstResponder(tv)
+                    NSApp.postEvent(u, atStart: false)
+                    tv.mouseDown(with: d)
+                }
+                // 1. A click highlights the row and opens nothing.
+                clickRow(0)
+                try? await Task.sleep(for: .milliseconds(800))
+                check("a click highlights row 0 (selected row \(tv.selectedRow))", tv.selectedRow == 0)
+                check("a click opens nothing", window.document == nil)
+                if let out = env["IDTAP_DELETE_SNAPSHOT"], let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                    content.cacheDisplay(in: content.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                }
+                // 2. Right-click on that row: the menu offers Move to Trash…, which asks first.
+                guard let rd = event(.rightMouseDown, row: 0), let menu = tv.menu(for: rd) else { check("right-click gives a menu", false); exit(1) }
+                menu.delegate?.menuNeedsUpdate?(menu)
+                try? await Task.sleep(for: .milliseconds(300))
+                let titles = menu.items.map(\.title).filter { !$0.isEmpty }
+                log("del: menu: \(titles)")
+                check("the row menu has Move to Trash…", titles.contains("Move to Trash…"))
+                let before = Set(app.local.items.map(\.url.lastPathComponent))
+                if let i = menu.items.firstIndex(where: { $0.title == "Move to Trash…" }) { menu.performActionForItem(at: i) }
+                check("it asks first (clicked Move to Trash on the prompt)", await RootView.clickPromptButton("Move to Trash", on: nsw))
+                try? await Task.sleep(for: .milliseconds(800))
+                let after = Set(app.local.items.map(\.url.lastPathComponent))
+                check("exactly one file went to the Trash (\(before.subtracting(after)))", after.count == startCount - 1 && after.isSubset(of: before))
+                // 3. Click the next row, press ⌫, confirm.
+                clickRow(0)
+                try? await Task.sleep(for: .milliseconds(600))
+                check("the next row highlights", tv.selectedRow == 0)
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: nsw.windowNumber, context: nil, characters: "\u{7f}",
+                                                charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51) { NSApp.sendEvent(e) }
+                }
+                check("⌫ asks first (clicked Move to Trash on the prompt)", await RootView.clickPromptButton("Move to Trash", on: nsw))
+                try? await Task.sleep(for: .milliseconds(800))
+                check("⌫ trashed one more (\(app.local.items.count) left)", app.local.items.count == startCount - 2)
+                exit(ok ? 0 : 1)
+            }
+            #endif
             // IDTAP_LIBRARY_SNAPSHOT=<png>: picture the library window (IDTAP_LIBRARY_SOURCE=local
             // for the "On this Mac" tab) and exit.
             #if canImport(AppKit)
