@@ -3,10 +3,98 @@
 Native macOS editor and iPad player for [IDTAP](https://swara.studio), the Interactive
 Digital Transcription and Analysis Platform for Hindustani music.
 
-**Status (2026-09-05):** the macOS player works end to end against local documents: sign-in
-client, model port with contract conformance, single-clock C++ audio engine (sitar, chikari,
-sarangi, vocal, metronome, tuning drones, time-stretch), motion-free Metal/CoreGraphics
-timeline. First run against swara.studio needs a browser sign-in. Editing is not started.
+## Download and install (macOS)
+
+There is no prebuilt download yet: you build the app from this repository once, and a script
+installs it as an ordinary app in `~/Applications`. It takes about five minutes the first time.
+
+### 1. What you need
+
+- **macOS 15 or later.**
+- **Xcode 26 or later** from the Mac App Store. Open it once afterwards and let it finish
+  installing its components, then accept the license in Terminal:
+  ```bash
+  sudo xcodebuild -license accept
+  ```
+- **XcodeGen**, which generates the Xcode project. With [Homebrew](https://brew.sh):
+  ```bash
+  brew install xcodegen
+  ```
+- **Access to this repository** (it is private to HAI-Res). Cloning over ssh needs an ssh key
+  added to your GitHub account; cloning over https asks for a GitHub token.
+
+### 2. Get the code
+
+```bash
+git clone git@github.com:HAI-Res/idtap-swift.git ~/idtap-swift
+cd ~/idtap-swift
+git checkout raymond8        # optional: the branch with the newest app features
+```
+
+### 3. Build and install
+
+```bash
+bash scripts/install-app.sh
+```
+
+It builds the app (Release) and installs it as **`~/Applications/IDTAP.app`**; it ends by
+printing the commit it installed. Open it from Spotlight (⌘Space, "IDTAP"), Launchpad, or
+Finder, and drag it to the Dock if you like.
+
+### 4. Update to a newer version
+
+Save your work and quit IDTAP, then:
+
+```bash
+cd ~/idtap-swift
+git pull
+bash scripts/install-app.sh
+```
+
+Each install **replaces** the previous app; there is only ever one copy. Your settings, sign-in,
+recent pieces, unsaved-edit drafts and transcription files on this Mac live outside the app and
+are kept. (If IDTAP is still running, the script quits it first, without the unsaved-changes
+prompt; your edits are still kept as a draft, but saving first is safer.)
+
+### Trouble?
+
+| Problem | Fix |
+| --- | --- |
+| `xcodegen: command not found` | `brew install xcodegen` |
+| `xcode-select: error: tool 'xcodebuild' requires Xcode` | `sudo xcode-select -s /Applications/Xcode.app` |
+| Build stops asking you to agree to the Xcode license | `sudo xcodebuild -license accept` |
+| `Permission denied (publickey)` on clone | Add an ssh key to GitHub, or clone with `https://github.com/HAI-Res/idtap-swift.git` |
+| `Build failed` | The script prints the errors and the path of the full log; make sure Xcode is up to date and `git pull` again |
+
+## Using the app
+
+- **Sign in** (File ▸ Sign In…) with your swara.studio account in the browser window that opens.
+  The library then lists your transcriptions and those shared with you.
+- **Library**: click a column header to sort (Title, Raga, Artist, Owner, Length, Created,
+  Modified…). The search box looks through every column; turn on **.\*** for a regular
+  expression (`^SIP`, `^(yaman|puriya)$`). Click a row to highlight it, double-click or Return
+  to open it (⌘ for a new window), right-click for more, including **Delete**; ⌫ deletes the
+  highlighted row, after asking.
+- **On this Mac** (the library's second tab): transcription files kept on your Mac, edited
+  offline. Import JSON files with File ▸ Import Transcription… (⇧⌘I) or by dropping them on the
+  library; ⌘S saves back to the file; right-click ▸ **Upload to swara.studio…** makes a new
+  private online copy. The folder is
+  `~/Library/Application Support/studio.swara.idtap/Local Transcriptions/`.
+- **Editor**: mode tiles ⌘1–⌘6 (Select, Draw, Phrases, Meter, Chikari, Loop); Space plays;
+  ⌘Z undoes; ⌘S saves. Rest the pointer on anything for a tooltip saying what it does; the
+  inspector's **Keys & Mouse** section lists every shortcut. Vibrato and slope values can be
+  typed, or scrolled over (Shift: ×10).
+- **Windows**: each piece can open in its own window (⌘-double-click in the library, or
+  right-click ▸ Open in New Window), like Logic; File ▸ New Window (⌘N) opens another library. Back / Forward (⌘[ ⌘]) move between the library and pieces.
+- **Settings** (⌘, or the gear): overview strip or scroll bar for moving through time, mouse
+  wheel and trackpad scrolling, and **Reverse scroll and zoom direction**.
+
+## For developers
+
+**Status:** the macOS app opens, plays and edits transcriptions from swara.studio or from local
+files: sign-in client, model port with contract conformance, single-clock C++ audio engine
+(sitar, chikari, sarangi, vocal, metronome, tuning drones, time-stretch), motion-free
+Metal/CoreGraphics timeline.
 
 - `PLAN.md` — the engineering plan and the rules every contributor follows.
 - `HANDOFF.md` — where things stand right now (kept current at every checkpoint).
@@ -16,16 +104,23 @@ timeline. First run against swara.studio needs a browser sign-in. Editing is not
 - `Apps/` — the SwiftUI app (xcodegen `project.yml`; run `xcodegen generate` in `Apps/`).
 
 ```bash
-swift build && swift test                                              # 255 tests
+swift build && swift test                                              # 600+ tests
 IDTAP_CONTRACT_DIR=../idtap-contract REQUIRE_CONTRACT=1 swift test     # with golden fixtures
-cd Apps && xcodegen generate && xcodebuild -scheme IDTAP-macOS build   # the app
+cd Apps && xcodegen generate && xcodebuild -scheme IDTAP-macOS build   # the app (Debug)
+bash scripts/install-app.sh                                            # Release, into ~/Applications
 bash scripts/pull-fixtures.sh                                          # real data (needs ssh)
 ```
 
+If your shell runs under Rosetta on Apple silicon, run the tests as
+`arch -arm64 swift test --build-system native`.
+
 Shell verification of the built app uses environment variables (AppKit swallows some argv
 combinations): `IDTAP_DEMO=1 IDTAP_PLAY=1 IDTAP_EXIT_AFTER=6`, `IDTAP_PIECE=<json>`,
-`IDTAP_RECORDING=<audio file>`, `IDTAP_SPEED=0.5`, `IDTAP_RENDER=out.wav`. Run the binary
-directly with output redirected to a file.
+`IDTAP_RECORDING=<audio file>`, `IDTAP_SPEED=0.5`, `IDTAP_RENDER=out.wav`, and scripted UI
+checks such as `IDTAP_NAV_TEST=1`, `IDTAP_MULTIWINDOW_TEST=1`, `IDTAP_LIBRARY_TEST=1`,
+`IDTAP_LIBRARY_DELETE_TEST=1` and `IDTAP_NUMBER_TEST=<json>` (each documented where it is
+handled in `Apps/IDTAP/IDTAPApp.swift`). Add `IDTAP_NO_KEYCHAIN=1` so a scripted run never
+stops at a keychain prompt. Run the binary directly with output redirected to a file.
 
 Requires Xcode 26 / Swift 6.3 on macOS 15+. Targets macOS 15 and iPadOS 18 (the iOS platform
 must be installed in Xcode to build the iPad target).
