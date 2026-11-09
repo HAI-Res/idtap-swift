@@ -42,17 +42,17 @@ struct SettingsView: View {
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
     @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
     @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = false
-    @AppStorage(BarAppearance.storageKey) private var barAppearance = BarAppearance.web
+    @AppStorage(BarAppearance.storageKey) private var barAppearance = BarAppearance.defaultValue
 
     var body: some View {
         Form {
             Section {
-                Picker("Editor bar look", selection: $barAppearance) {
+                Picker("Look", selection: $barAppearance) {
                     ForEach(BarAppearance.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
             } footer: {
-                Text("The bar above the timeline: the swara.studio editor's look, or a Mac look modelled on Logic Pro. Also in the bar's View menu.")
+                Text("Mac: a look modelled on Logic Pro, with the transport and position display at the top. swara.studio: the web editor's look, with the player at the bottom. Also in the editor bar's View menu.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

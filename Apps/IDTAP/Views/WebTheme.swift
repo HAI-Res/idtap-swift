@@ -1,21 +1,30 @@
 import SwiftUI
 import IDTAPCanvas
 
-/// The web app's look, taken from its stylesheets: black chrome, the #202621 panels with white
-/// text, lightgrey-bordered tiles, an aliceblue plot with tan axes, Avenir/Helvetica.
+/// The editor's chrome in one of two looks (Settings ▸ Look): the web app's, taken from its
+/// stylesheets (black chrome, the #202621 panels with white text, lightgrey-bordered tiles,
+/// Avenir), or the Mac look modelled on Logic Pro (neutral greys, the system font, blue for
+/// what is on). The plot itself (aliceblue, tan axes) is the same in both. Views that use
+/// these are rebuilt when the look changes (EditorScreen keys its content on it).
 enum WebTheme {
-    static let black = Color.black
-    static let panel = Color(red: 0x20 / 255, green: 0x26 / 255, blue: 0x21 / 255)        // #202621
-    /// The editor accent (playhead, drag handles, selection): #E06C00.
+    static var isMac: Bool { BarAppearance.current == .mac }
+
+    static var black: Color { isMac ? Color(white: 0.12) : .black }
+    static var panel: Color { isMac ? Color(white: 0.17) : Color(red: 0x20 / 255, green: 0x26 / 255, blue: 0x21 / 255) } // #202621
+    /// The editor accent (playhead, drag handles, selection): #E06C00 in both looks, so the
+    /// plot's "where you are / what you hold" colour does not change.
     static let accent = Color(red: 0xe0 / 255, green: 0x6c / 255, blue: 0x00 / 255)
-    static let tileSelected = Color(red: 0x40 / 255, green: 0x4d / 255, blue: 0x43 / 255)  // #404d43
-    static let progressTrack = Color(red: 0x24 / 255, green: 0x24 / 255, blue: 0x24 / 255) // #242424
-    static let button = Color(red: 0x9c / 255, green: 0x9c / 255, blue: 0x9c / 255)        // scrollDragColor
-    static let buttonHover = Color(red: 0xaa / 255, green: 0xaa / 255, blue: 0xaa / 255)
+    static var tileSelected: Color { isMac ? Color(white: 0.30) : Color(red: 0x40 / 255, green: 0x4d / 255, blue: 0x43 / 255) } // #404d43
+    static var progressTrack: Color { isMac ? Color(white: 0.22) : Color(red: 0x24 / 255, green: 0x24 / 255, blue: 0x24 / 255) } // #242424
+    static var button: Color { isMac ? Color(white: 0.30) : Color(red: 0x9c / 255, green: 0x9c / 255, blue: 0x9c / 255) } // scrollDragColor
+    static var buttonHover: Color { isMac ? Color(white: 0.36) : Color(red: 0xaa / 255, green: 0xaa / 255, blue: 0xaa / 255) }
+    static var buttonText: Color { isMac ? Color(white: 0.92) : .black }
     static let axisBackground = Color(red: 0xf0 / 255, green: 0xf0 / 255, blue: 0xf0 / 255) // #f0f0f0
     static let cornerBox = Color(red: 0.83, green: 0.83, blue: 0.83)                        // lightgray
-    static let text = Color.white
-    static let secondaryText = Color(white: 0.75)
+    static var text: Color { isMac ? Color(white: 0.92) : .white }
+    static var secondaryText: Color { isMac ? Color(white: 0.62) : Color(white: 0.75) }
+    /// Thin lines between panels.
+    static var hairline: Color { isMac ? Color(white: 0.28) : Color(white: 0.3) }
 
     static let modeTileSize: CGFloat = 30
     static let controlBoxWidth: CGFloat = 240
@@ -25,7 +34,7 @@ enum WebTheme {
     static let scrollBar: CGFloat = 20
 
     static func font(_ size: CGFloat = 13, weight: Font.Weight = .regular) -> Font {
-        .custom("Avenir", size: size).weight(weight)
+        isMac ? .system(size: size - 1, weight: weight) : .custom("Avenir", size: size).weight(weight)
     }
 
     /// Canvas colours as the web editor's defaults (EditorComponent data()).
@@ -100,7 +109,7 @@ struct WebButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(WebTheme.font(12))
-            .foregroundStyle(.black)
+            .foregroundStyle(WebTheme.buttonText)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(configuration.isPressed ? WebTheme.buttonHover : WebTheme.button)

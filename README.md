@@ -85,11 +85,18 @@ prompt; your edits are still kept as a draft, but saving first is safer.)
   library; ⌘S saves back to the file; right-click ▸ **Upload to swara.studio…** makes a new
   private online copy. The folder is
   `~/Library/Application Support/studio.swara.idtap/Local Transcriptions/`.
+- **Look**: Mac (the default, modelled on Logic Pro) or swara.studio (the web editor's), in
+  Settings or the editor bar's View menu.
+- **Control bar** (Mac look, across the top): inspector and panel buttons (Mix, Display,
+  Tuning, Labels, Meter, Assemblages; … for Analyze, Share, Download), the transport (back /
+  forward 15 s, stop, play, loop), the **position display** (time, cycle · beat and tempo inside
+  a meter, raga and Sa, speed; click the time to jump to one, Sa to change it, the speed for a
+  menu, the thin line under it to seek), metronome, volume and Save. The swara.studio look
+  keeps the web's player at the bottom instead.
 - **Editor bar** (above the timeline, modelled on Logic Pro's): what is selected, **Edit /
   Functions / View** menus, the tools (⌘1–⌘6), the draw shape while drawing, **Snap** (Sargam,
   Meter Pulse, both, or off), **Drag** (Joined: a dot where two trajectories meet moves both;
-  Detached: only the selected one), and pitch and time zoom sliders. Its look, swara.studio or
-  Mac (Logic-style), is in Settings and the bar's View menu.
+  Detached: only the selected one), and pitch and time zoom sliders.
 - **Editor**: tools ⌘1–⌘6 (Select, Draw, Phrases, Meter, Chikari, Loop); Space plays;
   ⌘Z undoes; ⌘S saves. Rest the pointer on anything for a tooltip saying what it does; the
   inspector's **Keys & Mouse** section lists every shortcut. Vibrato and slope values can be

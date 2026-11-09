@@ -2,12 +2,19 @@ import SwiftUI
 import IDTAPCanvas
 import IDTAPCore
 
-/// How the editor bar looks: the web editor's (dark green tiles, Avenir) or a Mac / Logic Pro
-/// style (grey, system font, blue for what is on). Settings ▸ Editor bar look, or the bar's
-/// View menu, switch it; nothing else changes.
+/// How the editor looks: the web editor's (dark green tiles, Avenir, the player at the bottom)
+/// or a Mac / Logic Pro style (grey, system font, blue for what is on, the control bar at the
+/// top). Settings ▸ Look, or the editor bar's View menu, switch it.
 enum BarAppearance: String, CaseIterable, Identifiable {
     case web, mac
     static let storageKey = "studio.swara.idtap.barAppearance"
+    /// The Mac look is the default.
+    static let defaultValue = BarAppearance.mac
+    /// The current look (IDTAP_BAR_APPEARANCE=web|mac overrides it for scripted snapshots).
+    static var current: BarAppearance {
+        if let e = ProcessInfo.processInfo.environment["IDTAP_BAR_APPEARANCE"].flatMap(BarAppearance.init) { return e }
+        return UserDefaults.standard.string(forKey: storageKey).flatMap(BarAppearance.init) ?? defaultValue
+    }
     var id: String { rawValue }
     var title: String { self == .web ? "swara.studio" : "Mac (Logic-style)" }
 }
@@ -43,14 +50,12 @@ struct BarTheme {
 ///     | Track ⌄ String ⌄ | … status … | Snap: ⏻ Sargam ⌄ | Drag: Joined ⌄ | ↕ ━━ ↔ ━━
 struct EditorBar: View {
     @Bindable var document: DocumentSession
-    @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.web
+    @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
     /// What Snap turns back on after it was switched off.
     @AppStorage("studio.swara.idtap.snapChoice") private var lastSnap = SnapChoice.sargam.rawValue
 
     /// IDTAP_BAR_APPEARANCE=web|mac overrides the setting for scripted snapshots.
-    private var theme: BarTheme {
-        BarTheme(ProcessInfo.processInfo.environment["IDTAP_BAR_APPEARANCE"].flatMap(BarAppearance.init) ?? appearance)
-    }
+    private var theme: BarTheme { _ = appearance; return BarTheme(BarAppearance.current) }
 
     /// Narrow windows drop words before controls: 0 = everything; 1 = tools by icon (the
     /// current one still named in the Mac look) and no status text; 2 = also no "Snap:" /
@@ -182,7 +187,7 @@ struct EditorBar: View {
             Divider()
             Toggle("Follow Playhead", isOn: $document.followPlayhead)
             Divider()
-            Picker("Editor Bar Look", selection: $appearance) {
+            Picker("Look", selection: $appearance) {
                 ForEach(BarAppearance.allCases) { Text($0.title).tag($0) }
             }
         } label: { Text("View") }

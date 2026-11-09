@@ -12,9 +12,23 @@ struct EditorScreen: View {
     /// The bottom panel starts closed each time a piece opens; a player-bar icon opens it.
     @State private var controlsShown = false
     @AppStorage(Inspector.storageKey) private var inspectorShown = true
+    @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
 
     var body: some View {
+        // Keyed on the look: WebTheme's colours are read when views are built, so a change of
+        // look rebuilds the editor's chrome (the timeline keeps its state in the document).
+        content.id(BarAppearance.current)
+    }
+
+    private var isMac: Bool { _ = appearance; return BarAppearance.current == .mac }
+
+    private var content: some View {
         VStack(spacing: 0) {
+            // Mac look: Logic's control bar at the top (transport, position display, panels)
+            // instead of the web's player at the bottom.
+            if isMac {
+                ControlBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
+            }
             HStack(spacing: 0) {
                 rendererArea
                 if inspectorShown {
@@ -27,8 +41,10 @@ struct EditorScreen: View {
                 ControlsPanelView(document: document, mode: controlsMode, onClose: { controlsShown = false })
                     .frame(height: WebTheme.controlsHeight)
             }
-            PlayerBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
-                .frame(height: WebTheme.playerHeight)
+            if !isMac {
+                PlayerBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
+                    .frame(height: WebTheme.playerHeight)
+            }
         }
         .background(WebTheme.black)
         .font(WebTheme.font())
@@ -196,7 +212,7 @@ struct ControlsPanelView: View {
             .help("Close this panel (or click its icon again)")
             .padding(4)
         }
-        .overlay(alignment: .top) { Rectangle().fill(Color(white: 0.3)).frame(height: 1) }
+        .overlay(alignment: .top) { Rectangle().fill(WebTheme.hairline).frame(height: 1) }
     }
 }
 
