@@ -7,7 +7,7 @@ build_piece for Sa and the Piece. stdout carries one JSON event per line; everyt
 goes to stderr.
 
     python idtap_transcribe.py --audio take.wav --out take.json --voice M --title "Take 2" \
-        --raga Yaman --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25
+        --raga Yaman --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
 
 Exit codes: 0 ok, 2 bad arguments, 3 environment, 4 stale pin, 5 audio/no singing, 6 decoding failed.
 """
@@ -21,6 +21,7 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model_pin  # noqa: E402
+import hum_filter  # noqa: E402
 
 EVENTS = sys.stdout
 sys.stdout = sys.stderr       # library prints go to the log, not the event stream
@@ -74,6 +75,8 @@ def main():
     ap.add_argument('--cutter', choices=('voicing', 'rms'), required=True)
     ap.add_argument('--overlap', type=float, required=True)
     ap.add_argument('--octave-margin', type=float, required=True)
+    ap.add_argument('--hum-filter', choices=('auto', 'off'), required=True,
+                    help='auto: find steady hum in the pauses and notch it out before transcribing (hum_filter.py)')
     ap.add_argument('--device', default='cpu')
     ap.add_argument('--home')
     ap.add_argument('--allow-stale-pin', action='store_true', help='run even if the code differs from its pin (warns)')
@@ -95,7 +98,7 @@ def main():
                  + '. Check with model_pin.py verify, re-pin with model_pin.py update.')
         emit('warning', message='running with a stale pin: ' + '; '.join(problems))
     want = pin['settings']
-    asked = dict(rerank=a.rerank, cutter=a.cutter, overlap_s=a.overlap, octave_margin=a.octave_margin)
+    asked = dict(rerank=a.rerank, cutter=a.cutter, overlap_s=a.overlap, octave_margin=a.octave_margin, hum_filter=a.hum_filter)
     differ = [f'{k} {asked[k]!r} (pin {want.get(k)!r})' for k in asked if asked[k] != want.get(k)]
     if differ:
         fail('settings', 2, 'Decoding settings differ from PINNED.json: ' + ', '.join(differ))
@@ -129,6 +132,17 @@ def main():
     emit('start', audio_s=round(dur, 2), model=pin['model'], pin=pin['tree_sha1'][:12], device=a.device)
     if dur < 0.5:
         fail('audio', 5, 'The recording is too short to transcribe.')
+
+    hum = []
+    if a.hum_filter == 'auto':
+        emit('phase', phase='hum')
+        hum = hum_filter.detect(y, F.SR)
+        if hum:
+            filtered = hum_filter.remove(y, F.SR, hum)
+            emit('hum', hz=[round(h, 1) for h in hum], removed_dbfs=round(hum_filter.removed_dbfs(y, filtered), 1))
+            y = filtered
+        else:
+            emit('hum', hz=[], removed_dbfs=None)
 
     if a.tonic:
         tonic, estimated = float(a.tonic), False
@@ -173,7 +187,8 @@ def main():
     emit('done', out=a.out, phrases=len(spans), trajectories=n_sung, tonic_hz=round(tonic, 2), phrase_starts=starts,
          seconds=round(time.perf_counter() - t_start, 1),
          provenance=dict(model=pin['model'], tree_sha1=pin['tree_sha1'], weights_sha1=pin['weights']['sha1'],
-                         copied_at=pin['copied_at'], settings=want, tonic_estimated=estimated))
+                         copied_at=pin['copied_at'], settings=want, tonic_estimated=estimated,
+                         hum_hz=[round(h, 1) for h in hum]))
 
 
 if __name__ == '__main__':

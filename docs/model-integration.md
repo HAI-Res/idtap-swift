@@ -60,6 +60,7 @@ IDTAP.app ──Process──▶ <home>/.venv/bin/python <app>/Resources/model/i
 | overlap past each phrase | 0.5 s | flag |
 | octave check | margin 1.25, min 0.1 s, skip cosine | margin as a flag; min and skip are fixed inside `decode_phrase` and covered by its sha1 |
 | device | cpu | flag |
+| hum filter | auto | flag (`--hum-filter`); `Tools/model/hum_filter.py` |
 
 The helper also checks that the flags it was given match `PINNED.json`'s `settings`. If a
 cluster default changes, an app run is unaffected until someone re-pins and reviews the diff.
@@ -68,13 +69,14 @@ cluster default changes, an app run is unaffected until someone re-pins and revi
 
 ```
 idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga NAME
-                    [--tonic HZ] --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25
+                    [--tonic HZ] --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
                     [--device cpu] [--home DIR] [--allow-stale-pin]
 ```
 
 - **stdout**: JSON lines, one event per line, each with an `event` key.
   - `{"event":"start","audio_s":60.0,"model":"rg_world_tx","pin":"<tree sha1 prefix>"}`
   - `{"event":"phase","phase":"load"|"tonic"|"cut"|"decode"}`
+  - `{"event":"hum","hz":[58.0,116.0,174.0],"removed_dbfs":-51.7}` (`hz` empty: no hum)
   - `{"event":"tonic","hz":145.6,"estimated":true}`
   - `{"event":"phrases","total":25}`
   - `{"event":"progress","done":7,"total":25}`
@@ -100,6 +102,27 @@ idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga N
     the file. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
   never leaves a half-written file.
 - **Cancel**: the app sends SIGTERM, and Python's default handler exits at once.
+
+## Hum (`hum_filter.py`)
+
+Steady hum (mains, a fridge, a fan) breaks transcription. The phrase cutter decides where someone
+sings from pyin voicing and a gate 50 dB below the loud level. Hum 30 dB down passes both, so
+pauses count as singing, phrases are not cut, and the model writes notes for the hum.
+
+Example: "100 Memorial Dr 120", with a 58 Hz hum at −46 dBFS. Before the filter, almost the whole
+38 s was cut as singing, with a held Sa before most phrases. After it, 8 phrases at the real
+pauses and no stray notes.
+
+- **Detection.** The quietest 15% of 50 ms frames show the hum as a narrow peak (12 dB above its
+  neighbourhood, 40–130 Hz); its harmonics up to 500 Hz are included when they stand 6 dB out.
+- **Removal.** Each is removed with a 2 Hz wide zero-phase notch, before Sa, cutting and
+  decoding.
+- **Without hum** the audio is untouched. The Koyaliya take's output is identical with the filter
+  on.
+- **Tests:** `Tools/model/test_hum_filter.py`.
+- **Note:** this is app-side preprocessing; the evals and `sing_to_idtap.py` don't use it. The
+  real fix is a cutter that ignores steady noise, which is a shared-code question for the model
+  sessions.
 
 ## Errors the user can see
 

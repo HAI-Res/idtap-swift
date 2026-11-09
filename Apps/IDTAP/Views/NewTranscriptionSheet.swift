@@ -106,7 +106,8 @@ struct NewTranscriptionSheet: View {
                     } else {
                         ProgressView().progressViewStyle(.linear)
                     }
-                    Text(transcriber.phase + (transcriber.tonicHz.map { String(format: "  Sa %.1f Hz", $0) } ?? ""))
+                    Text(transcriber.phase + (transcriber.tonicHz.map { String(format: "  Sa %.1f Hz", $0) } ?? "")
+                         + (transcriber.humHz.first.map { String(format: "  hum %.0f Hz removed", $0) } ?? ""))
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
             }

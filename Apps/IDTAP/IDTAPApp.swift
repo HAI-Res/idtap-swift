@@ -461,6 +461,7 @@ struct RootView: View {
         check("it finishes in \(Int(Date().timeIntervalSince(start))) s, Sa \(t.tonicHz ?? -1) (estimated \(t.tonicEstimated)), \(t.total) phrases",
               t.total > 0 && t.tonicEstimated)
         check("progress came in phrase by phrase (\(t.done)/\(t.total))", sawProgress && t.done == t.total)
+        log("transcribe: hum removed: \(t.humHz.isEmpty ? "none" : t.humHz.map { String(format: "%.0f", $0) }.joined(separator: ", ") + " Hz")")
         let prov = t.provenance
         let settings = prov["settings"] as? [String: Any] ?? [:]
         check("pinned model and settings (\(prov["model"] ?? "-"), rerank \(settings["rerank"] ?? "-"), \(settings["cutter"] ?? "-"))",

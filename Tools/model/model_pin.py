@@ -8,6 +8,7 @@ first:
     python model_pin.py verify            # does <home> still match PINNED.json?
     python model_pin.py update            # copy from the cluster, show what changed, ask, re-pin
     python model_pin.py update --yes      # the same without asking (first setup)
+    python model_pin.py settings          # set the pin's decoding settings to SETTINGS (shows the change, asks)
 
 <home> is ~/idtap-model, or $IDTAP_MODEL_HOME, or --home. Reads the cluster over `ssh slurm`
 and never writes there.
@@ -32,7 +33,8 @@ WEIGHTS = ('export/rg_world_tx_weights.pt', 'rg_world_tx_weights.pt')
 MODEL = 'rg_world_tx'
 # The decoding the app uses. Keep in step with TranscriptionSettings.pinned in the app.
 SETTINGS = dict(decoding='greedy', rerank=0, cutter='voicing', voicing_gate_db=50.0, overlap_s=0.5,
-                octave_margin=1.25, octave_min_s=0.1, octave_skip_types=['cosine'], device='cpu')
+                octave_margin=1.25, octave_min_s=0.1, octave_skip_types=['cosine'], device='cpu',
+                hum_filter='auto')
 
 
 def home_dir(arg=None):
@@ -174,7 +176,7 @@ def update(home, yes=False, with_weights=True):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=('verify', 'update'))
+    ap.add_argument('command', choices=('verify', 'update', 'settings'))
     ap.add_argument('--home')
     ap.add_argument('--yes', action='store_true', help='update without asking')
     ap.add_argument('--code-only', action='store_true', help='update: leave the weights alone')
@@ -190,6 +192,28 @@ def main():
             return 4
         print(f'{home} matches its pin: {len(pin["files"])} files from {pin["copied_from"]} on {pin["copied_at"]}, '
               f'tree {pin["tree_sha1"][:12]}, weights {pin["weights"]["sha1"][:12]}')
+        return 0
+    if a.command == 'settings':
+        pin = read_pin(home)
+        if pin is None:
+            print(f'no PINNED.json in {home}; run update first')
+            return 3
+        old = pin.get('settings', {})
+        changes = [(k, old.get(k), SETTINGS.get(k)) for k in sorted(set(old) | set(SETTINGS)) if old.get(k) != SETTINGS.get(k)]
+        if not changes:
+            print('the pin already has these settings')
+            return 0
+        for k, o, n in changes:
+            print(f'  {k}: {o!r} -> {n!r}')
+        if not a.yes and input('write these settings into the pin? [y/N] ').strip().lower() != 'y':
+            print('left as it was')
+            return 1
+        pin['settings'] = SETTINGS
+        with open(os.path.join(home, 'PINNED.json.tmp'), 'w') as f:
+            json.dump(pin, f, indent=2)
+            f.write('\n')
+        os.replace(os.path.join(home, 'PINNED.json.tmp'), os.path.join(home, 'PINNED.json'))
+        print('settings written')
         return 0
     os.makedirs(home, exist_ok=True)
     return update(home, yes=a.yes, with_weights=not a.code_only)

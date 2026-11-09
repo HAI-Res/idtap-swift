@@ -12,14 +12,18 @@ struct TranscriptionSettings: Equatable, Sendable {
     var overlapSeconds: Double
     var octaveMargin: Double
     var device: String
+    /// "auto": steady hum (mains, fridge…) found in the pauses is notched out first (hum_filter.py).
+    var humFilter: String
 
     /// rg_world_tx, greedy, voicing cutter (50 dB gate, in the pinned code), 0.5 s overlap,
-    /// octave check margin 1.25 (min 0.1 s, skip cosine: fixed in the pinned decode_phrase), CPU.
-    static let pinned = TranscriptionSettings(rerank: 0, cutter: "voicing", overlapSeconds: 0.5, octaveMargin: 1.25, device: "cpu")
+    /// octave check margin 1.25 (min 0.1 s, skip cosine: fixed in the pinned decode_phrase), CPU,
+    /// hum filter auto.
+    static let pinned = TranscriptionSettings(rerank: 0, cutter: "voicing", overlapSeconds: 0.5, octaveMargin: 1.25, device: "cpu",
+                                              humFilter: "auto")
 
     var arguments: [String] {
         ["--rerank", String(rerank), "--cutter", cutter, "--overlap", String(overlapSeconds),
-         "--octave-margin", String(octaveMargin), "--device", device]
+         "--octave-margin", String(octaveMargin), "--device", device, "--hum-filter", humFilter]
     }
 }
 
@@ -73,6 +77,8 @@ final class ModelTranscriber {
     private(set) var total = 0
     private(set) var tonicHz: Double?
     private(set) var tonicEstimated = false
+    /// The hum removed before transcribing (Hz, fundamental first); empty when there was none.
+    private(set) var humHz: [Double] = []
     /// What the helper reported about the model and settings of the finished run.
     private(set) var provenance: [String: Any] = [:]
     /// Where the sung phrases after a pause start (s): the app divides the transcription there.
@@ -143,7 +149,7 @@ final class ModelTranscriber {
                 self?.finish(status: status, signalled: reason == .uncaughtSignal, out: out)
             }
         }
-        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]; phraseStarts = []
+        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]; phraseStarts = []; humHz = []
         stdoutBuffer = Data(); stderrTail = Data(); errorMessage = nil; sawDone = false; cancelRequested = false
         do {
             try p.run()
@@ -181,6 +187,7 @@ final class ModelTranscriber {
         case "phase":
             switch e["phase"] as? String {
             case "load": phase = "Reading the recording…"
+            case "hum": phase = "Checking for hum…"
             case "tonic": phase = "Finding Sa…"
             case "cut": phase = "Cutting phrases…"
             case "decode": phase = total > 0 ? "Phrase 1 of \(total)…" : "Transcribing…"
@@ -189,6 +196,8 @@ final class ModelTranscriber {
         case "tonic":
             tonicHz = e["hz"] as? Double
             tonicEstimated = e["estimated"] as? Bool ?? false
+        case "hum":
+            humHz = (e["hz"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
         case "phrases":
             total = e["total"] as? Int ?? 0
         case "progress":
