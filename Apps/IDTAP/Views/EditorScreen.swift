@@ -40,9 +40,9 @@ struct EditorScreen: View {
     /// the left, zoom corner boxes, and the overview strip standing in for the scrollbar.
     private var rendererArea: some View {
         VStack(spacing: 0) {
-            ModeRow(document: document)
-                .frame(height: WebTheme.modeTileSize)
-                .background(WebTheme.panel)
+            // The editor bar (Logic's "Region:" row): selection, Edit / Functions / View, tools,
+            // Snap, Drag and zoom. ModeRow (the web's tile row) keeps the tool list.
+            EditorBar(document: document)
             if document.isReady {
                 TimelineHost(document: document)
             } else {

@@ -1,0 +1,461 @@
+import SwiftUI
+import IDTAPCanvas
+import IDTAPCore
+
+/// How the editor bar looks: the web editor's (dark green tiles, Avenir) or a Mac / Logic Pro
+/// style (grey, system font, blue for what is on). Settings ▸ Editor bar look, or the bar's
+/// View menu, switch it; nothing else changes.
+enum BarAppearance: String, CaseIterable, Identifiable {
+    case web, mac
+    static let storageKey = "studio.swara.idtap.barAppearance"
+    var id: String { rawValue }
+    var title: String { self == .web ? "swara.studio" : "Mac (Logic-style)" }
+}
+
+/// Colours, fonts and shapes for one appearance.
+struct BarTheme {
+    let mac: Bool
+    init(_ a: BarAppearance) { mac = a == .mac }
+
+    /// Logic's "on" blue.
+    static let logicBlue = Color(red: 0.04, green: 0.52, blue: 1.0)
+
+    var background: Color { mac ? Color(white: 0.16) : WebTheme.panel }
+    var control: Color { mac ? Color(white: 0.26) : WebTheme.panel }
+    var controlHover: Color { mac ? Color(white: 0.32) : Color(red: 0x30 / 255, green: 0x3a / 255, blue: 0x32 / 255) }
+    var active: Color { mac ? Self.logicBlue : WebTheme.tileSelected }
+    var border: Color { mac ? Color.clear : Color(white: 0.55) }
+    var activeBorder: Color { mac ? Color.clear : Color(white: 0.9) }
+    var text: Color { mac ? Color(white: 0.92) : .white }
+    var secondary: Color { mac ? Color(white: 0.62) : WebTheme.secondaryText }
+    var divider: Color { mac ? Color(white: 0.30) : Color(white: 0.35) }
+    var corner: CGFloat { mac ? 5 : 0 }
+    var height: CGFloat { mac ? 36 : WebTheme.modeTileSize + 4 }
+    var controlHeight: CGFloat { mac ? 22 : WebTheme.modeTileSize - 4 }
+    func font(_ size: CGFloat = 12, weight: Font.Weight = .regular) -> Font {
+        mac ? .system(size: size, weight: weight) : WebTheme.font(size + 0.5, weight: weight)
+    }
+}
+
+/// Band 2 of the Logic-inspired layout: the editor's own bar, above the timeline.
+///
+///     Trajectory: Bend ⌄ | Edit ⌄ Functions ⌄ View ⌄ | tools | (draw: Shape ⌄ · points · Commit)
+///     | Track ⌄ String ⌄ | … status … | Snap: ⏻ Sargam ⌄ | Drag: Joined ⌄ | ↕ ━━ ↔ ━━
+struct EditorBar: View {
+    @Bindable var document: DocumentSession
+    @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.web
+    /// What Snap turns back on after it was switched off.
+    @AppStorage("studio.swara.idtap.snapChoice") private var lastSnap = SnapChoice.sargam.rawValue
+
+    /// IDTAP_BAR_APPEARANCE=web|mac overrides the setting for scripted snapshots.
+    private var theme: BarTheme {
+        BarTheme(ProcessInfo.processInfo.environment["IDTAP_BAR_APPEARANCE"].flatMap(BarAppearance.init) ?? appearance)
+    }
+
+    /// Narrow windows drop words before controls: 0 = everything; 1 = tools by icon (the
+    /// current one still named in the Mac look) and no status text; 2 = also no "Snap:" /
+    /// "Drag:" captions and shorter sliders; 3 = also no zoom sliders (pinch and the corner
+    /// boxes still zoom) and the selection without its "Trajectory:" caption.
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(0); row(1); row(2); row(3)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .frame(height: theme.height)
+        .background(theme.background)
+        .overlay(alignment: .bottom) { Rectangle().fill(theme.divider).frame(height: 1) }
+        .foregroundStyle(theme.text)
+        .font(theme.font())
+    }
+
+    private func row(_ level: Int) -> some View {
+        HStack(spacing: 8) {
+            selectionMenu(captioned: level < 3)
+            divider
+            HStack(spacing: 4) { editMenu; functionsMenu; viewMenu }
+            divider
+            tools(named: level == 0)
+            if document.editMode == .draw { drawControls }
+            trackAndString
+            Spacer(minLength: 6)
+            if level == 0 { status } else { unsavedDot }
+            divider
+            snap(captioned: level < 2)
+            dragMode(captioned: level < 2)
+            if level < 3 {
+                divider
+                zoomSliders(width: level < 2 ? 64 : 44)
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private var divider: some View {
+        Rectangle().fill(theme.divider).frame(width: 1, height: theme.controlHeight - 4)
+    }
+
+    // MARK: Selection ("Region: 2 selected" in Logic)
+
+    private var selectionTitle: (label: String, value: String) {
+        switch document.editMode {
+        case .meter: return ("Meter", document.meters.isEmpty ? "none" : "\(document.meters.count)")
+        case .phraseDivisions: return ("Phrase", document.currentPhraseIdx.map { "\($0 + 1)" } ?? "–")
+        default: break
+        }
+        let n = document.selection.count
+        if n == 0 { return ("Trajectory", "none selected") }
+        if n == 1, let t = document.selectedTrajectory {
+            return ("Trajectory", t.name + (document.selectedDot.map { " · point \($0 + 1)" } ?? ""))
+        }
+        return ("Trajectories", "\(n) selected")
+    }
+
+    private func selectionMenu(captioned: Bool) -> some View {
+        let title = selectionTitle
+        return BarMenu(theme: theme) {
+            Button("Select Next  (Tab)") { document.tabKey(backwards: false) }
+            Button("Select Previous  (⇧Tab)") { document.tabKey(backwards: true) }
+            Button("Select None") { document.selection = [] }.disabled(document.selection.isEmpty)
+            if !document.selection.isEmpty {
+                Divider()
+                functionItems
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if captioned { Text(title.label + ":").font(theme.font(12, weight: .semibold)) }
+                Text(title.value).foregroundStyle(document.selection.isEmpty ? theme.secondary : theme.text)
+            }
+        }
+        .help("What is selected. Its menu selects the next or previous trajectory, and holds the selection's actions (also on right-click).")
+    }
+
+    // MARK: Edit · Functions · View
+
+    private var editMenu: some View {
+        BarMenu(theme: theme) {
+            Button("Undo  ⌘Z") { document.undo() }.disabled(!document.canUndo)
+            Button("Redo  ⇧⌘Z") { document.redo() }.disabled(!document.canRedo)
+            Divider()
+            Button("Copy  ⌘C") { document.copySelection() }.disabled(document.selection.isEmpty)
+            Button("Paste at Playhead  ⌘V") { document.pasteAtPlayhead() }.disabled(document.clipboard == nil)
+            Button("Delete  ⌫") { document.deleteSelection() }.disabled(document.selection.isEmpty)
+        } label: { Text("Edit") }
+        .disabled(!document.isEditable)
+        .help("Undo, redo, copy, paste and delete")
+    }
+
+    private var functionsMenu: some View {
+        BarMenu(theme: theme) {
+            if document.selection.isEmpty {
+                Text("Select a trajectory first")
+            } else {
+                functionItems
+            }
+        } label: { Text("Functions") }
+        .disabled(!document.isEditable)
+        .help("What can be done to the selected trajectory: change its shape, divide or split it, move it an octave, insert silence or a fixed note beside it")
+    }
+
+    /// The selected trajectory's right-click menu, plus octave moves.
+    @ViewBuilder private var functionItems: some View {
+        if document.selection.count == 1, let id = document.selection.first,
+           let traj = document.piece?.display.trajectories.first(where: { $0.id == id }) {
+            let items = document.contextMenu(trajectory: traj, marker: nil, time: document.playheadTime, logFreq: 0)
+                .filter { $0.title != "Select" }
+            ContextItems(items: Array(items.drop(while: { $0.isSeparator })))
+            Divider()
+        }
+        Button("Octave Up") { document.shiftSelectedOctave(1) }
+        Button("Octave Down") { document.shiftSelectedOctave(-1) }
+    }
+
+    private var viewMenu: some View {
+        BarMenu(theme: theme) {
+            Toggle("Spectrogram", isOn: $document.showSpectrogram)
+            Toggle("Pitch Trace (Melograph)", isOn: $document.showMelograph)
+            Toggle("Sargam Lines", isOn: $document.showSargamLines)
+            Toggle("Sargam Labels", isOn: $document.showLabels)
+            Toggle("Vowels and Consonants", isOn: $document.showPhonemes)
+            Toggle("Meter", isOn: $document.showMeter)
+            Divider()
+            Toggle("Follow Playhead", isOn: $document.followPlayhead)
+            Divider()
+            Picker("Editor Bar Look", selection: $appearance) {
+                ForEach(BarAppearance.allCases) { Text($0.title).tag($0) }
+            }
+        } label: { Text("View") }
+        .help("What the timeline shows, and this bar's look")
+    }
+
+    // MARK: Tools (the mode tiles)
+
+    private func tools(named: Bool) -> some View {
+        HStack(spacing: theme.mac ? 2 : 0) {
+            ForEach(Array(ModeRow.modes.enumerated()), id: \.offset) { i, info in
+                let on = document.editMode == info.mode
+                BarButton(theme: theme, on: on, action: { document.editMode = info.mode }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: info.symbol).font(.system(size: 11, weight: .medium))
+                        // The web look names every tool; the Mac look names only the current one.
+                        if (named && !theme.mac) || on { Text(info.name).lineLimit(1) }
+                    }
+                }
+                .help("\(info.name): \(info.help)  (⌘\(i + 1))")
+            }
+        }
+    }
+
+    // MARK: Drawing
+
+    private var drawableShapes: [Int] {
+        guard let m = document.piece?.model, m.instrumentation.indices.contains(document.editingTrack) else {
+            return Trajectory.names.indices.filter { $0 != 12 }
+        }
+        return m.instrumentation[document.editingTrack].possibleTrajectoryIDs
+    }
+
+    private var drawControls: some View {
+        HStack(spacing: 6) {
+            Text("Shape:").foregroundStyle(theme.secondary)
+            BarMenu(theme: theme) {
+                Picker("Shape", selection: $document.drawShapeID) {
+                    ForEach(drawableShapes, id: \.self) { Text(Trajectory.names[$0]).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                Text(Trajectory.names.indices.contains(document.drawShapeID) ? Trajectory.names[document.drawShapeID] : "–")
+            }
+            .help("The curve new trajectories are drawn with")
+            Text("\(document.pendingPoints.count) points").foregroundStyle(theme.secondary).lineLimit(1)
+            BarButton(theme: theme, on: false, action: { document.commitPendingPoints() }) { Text("Commit ⏎") }
+                .disabled(document.pendingPoints.count < 2)
+                .help("Make a trajectory from the clicked points (⏎)")
+        }
+    }
+
+    // MARK: Track and string
+
+    @ViewBuilder private var trackAndString: some View {
+        if let tracks = document.piece?.tracks, tracks.count > 1 {
+            BarMenu(theme: theme) {
+                Picker("Track", selection: $document.editingTrack) {
+                    ForEach(tracks) { Text("\($0.id + 1) · \($0.name)").tag($0.id) }
+                }
+                .pickerStyle(.inline).labelsHidden()
+            } label: {
+                Text("Track: \(tracks.first { $0.id == document.editingTrack }.map { "\($0.id + 1) · \($0.name)" } ?? "–")")
+            }
+            .help("The instrument you draw and paste on")
+        }
+        if document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
+            BarMenu(theme: theme) {
+                Picker("String", selection: $document.editingString) {
+                    Text("Main").tag(0); Text("Second").tag(1)
+                }
+                .pickerStyle(.inline).labelsHidden()
+            } label: { Text("String: \(document.editingString == 0 ? "Main" : "Second")") }
+            .help("The string you draw and paste on")
+        }
+    }
+
+    // MARK: Status
+
+    private var status: some View {
+        HStack(spacing: 8) {
+            if let msg = document.lastEditMessage {
+                Text(msg).foregroundStyle(theme.secondary).lineLimit(1).truncationMode(.tail)
+                    .help(msg)
+            }
+            if let r = document.loopRegion {
+                Text(String(format: "Loop %.2f–%.2f s", r.0, r.1)).foregroundStyle(theme.secondary).lineLimit(1)
+            }
+            if document.isDirty {
+                HStack(spacing: 4) {
+                    Circle().fill(Color(red: 0.95, green: 0.6, blue: 0.2)).frame(width: 6, height: 6)
+                    Text("Unsaved").lineLimit(1)
+                }
+                .help("This piece has edits that are not saved yet (⌘S saves)")
+            }
+        }
+    }
+
+    @ViewBuilder private var unsavedDot: some View {
+        if document.isDirty {
+            Circle().fill(Color(red: 0.95, green: 0.6, blue: 0.2)).frame(width: 7, height: 7)
+                .help("This piece has edits that are not saved yet (⌘S saves)")
+        }
+    }
+
+    // MARK: Snap and Drag
+
+    enum SnapChoice: String, CaseIterable {
+        case sargam, meter, both
+        var title: String {
+            switch self {
+            case .sargam: return "Sargam"
+            case .meter: return "Meter Pulse"
+            case .both: return "Sargam + Meter"
+            }
+        }
+    }
+
+    private var currentSnap: SnapChoice? {
+        switch (document.sargamMagnet, document.meterMagnet) {
+        case (true, true): return .both
+        case (true, false): return .sargam
+        case (false, true): return .meter
+        default: return nil
+        }
+    }
+
+    private func apply(_ c: SnapChoice?) {
+        document.sargamMagnet = c == .sargam || c == .both
+        document.meterMagnet = c == .meter || c == .both
+        if let c { lastSnap = c.rawValue }
+    }
+
+    private func snap(captioned: Bool) -> some View {
+        HStack(spacing: 4) {
+            if captioned { Text("Snap:").foregroundStyle(theme.secondary) }
+            BarButton(theme: theme, on: currentSnap != nil, action: {
+                apply(currentSnap == nil ? (SnapChoice(rawValue: lastSnap) ?? .sargam) : nil)
+            }) {
+                Image(systemName: "power").font(.system(size: 11, weight: .semibold))
+            }
+            .help(currentSnap == nil ? "Snap is off: dots go exactly where you drop them. Click to turn it on." : "Snap is on. Click to turn it off.")
+            BarMenu(theme: theme) {
+                ForEach(SnapChoice.allCases, id: \.self) { c in
+                    Button { apply(c) } label: {
+                        if currentSnap == c { Label(c.title, systemImage: "checkmark") } else { Text(c.title) }
+                    }
+                }
+                Divider()
+                Button { apply(nil) } label: {
+                    if currentSnap == nil { Label("Off", systemImage: "checkmark") } else { Text("Off") }
+                }
+            } label: {
+                Text(currentSnap?.title ?? "Off").foregroundStyle(currentSnap == nil ? theme.secondary : theme.text)
+            }
+            .help("Sargam: a dropped or drawn point lands on the nearest note of the raga. Meter Pulse: ← → step a point from pulse to pulse.")
+        }
+    }
+
+    private func dragMode(captioned: Bool) -> some View {
+        HStack(spacing: 4) {
+            if captioned { Text("Drag:").foregroundStyle(theme.secondary) }
+            BarMenu(theme: theme) {
+                Button { document.moveJoinedNeighbours = true } label: {
+                    if document.moveJoinedNeighbours { Label("Joined", systemImage: "checkmark") } else { Text("Joined") }
+                }
+                Button { document.moveJoinedNeighbours = false } label: {
+                    if !document.moveJoinedNeighbours { Label("Detached", systemImage: "checkmark") } else { Text("Detached") }
+                }
+            } label: { Text(document.moveJoinedNeighbours ? "Joined" : "Detached") }
+            .help("Joined: where two trajectories meet, dragging the dot moves both, so the line stays connected. Detached: only the selected trajectory moves (as on swara.studio).")
+        }
+    }
+
+    // MARK: Zoom
+
+    private func zoomSliders(width: CGFloat) -> some View {
+        let tl = document.timeSpanLimits, pl = DocumentSession.pitchSpanLimits
+        // Right = zoom in: the slider runs over −log(span).
+        let time = Binding<Double>(get: { -log(max(document.viewport.timeSpan, 1e-6)) },
+                                   set: { document.setTimeSpan(exp(-$0)) })
+        let pitch = Binding<Double>(get: { -log(max(document.viewport.logFreqSpan, 1e-6)) },
+                                    set: { document.setPitchSpan(exp(-$0)) })
+        return HStack(spacing: 6) {
+            Image(systemName: "arrow.up.and.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.secondary)
+            Slider(value: pitch, in: -log(pl.upperBound)...(-log(pl.lowerBound))).frame(width: width)
+                .help("Pitch zoom: right shows fewer octaves (also ⌥ pinch, or the − + boxes at the left)")
+            Image(systemName: "arrow.left.and.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.secondary)
+            Slider(value: time, in: -log(tl.upperBound)...(-log(tl.lowerBound))).frame(width: width)
+                .help("Time zoom: right shows fewer seconds (also pinch, ⌘= ⌘−)")
+        }
+        .controlSize(.mini)
+        .tint(theme.mac ? BarTheme.logicBlue : Color(white: 0.85))
+    }
+}
+
+// MARK: - Pieces
+
+/// A drop-down in the bar: its label and a small chevron, on the bar's control shape.
+struct BarMenu<Content: View, Label: View>: View {
+    let theme: BarTheme
+    var minWidth: CGFloat? = nil
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let label: () -> Label
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Menu {
+            content()
+        } label: {
+            HStack(spacing: 5) {
+                label().lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: minWidth, minHeight: theme.controlHeight, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: theme.corner).fill(hovering && enabled ? theme.controlHover : theme.control))
+            .overlay(RoundedRectangle(cornerRadius: theme.corner).stroke(theme.border, lineWidth: 1))
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.45)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering = $0 }
+    }
+}
+
+/// A button or toggle in the bar; `on` fills it (Logic's blue, or the web's selected tile).
+struct BarButton<Label: View>: View {
+    let theme: BarTheme
+    let on: Bool
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .font(theme.font(12, weight: on ? .semibold : .regular))
+                .foregroundStyle(on ? Color.white : theme.text)
+                .padding(.horizontal, 8)
+                .frame(minWidth: theme.controlHeight, minHeight: theme.controlHeight)
+                .background(RoundedRectangle(cornerRadius: theme.corner)
+                    .fill(on ? theme.active : (hovering && enabled ? theme.controlHover : theme.control)))
+                .overlay(RoundedRectangle(cornerRadius: theme.corner).stroke(on ? theme.activeBorder : theme.border, lineWidth: 1))
+                .contentShape(Rectangle())
+                .opacity(enabled ? 1 : 0.45)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering = $0 }
+    }
+}
+
+/// The canvas's context-menu items as SwiftUI menu items (submenus, checks, separators).
+struct ContextItems: View {
+    let items: [ContextMenuItem]
+    var body: some View {
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            if item.isSeparator {
+                Divider()
+            } else if let children = item.children {
+                Menu(item.title) { ContextItems(items: children) }
+            } else {
+                Button { item.action() } label: {
+                    if item.isChecked { SwiftUI.Label(item.title, systemImage: "checkmark") } else { Text(item.title) }
+                }
+                .disabled(!item.isEnabled)
+            }
+        }
+    }
+}

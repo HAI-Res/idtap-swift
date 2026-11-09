@@ -85,7 +85,12 @@ prompt; your edits are still kept as a draft, but saving first is safer.)
   library; ⌘S saves back to the file; right-click ▸ **Upload to swara.studio…** makes a new
   private online copy. The folder is
   `~/Library/Application Support/studio.swara.idtap/Local Transcriptions/`.
-- **Editor**: mode tiles ⌘1–⌘6 (Select, Draw, Phrases, Meter, Chikari, Loop); Space plays;
+- **Editor bar** (above the timeline, modelled on Logic Pro's): what is selected, **Edit /
+  Functions / View** menus, the tools (⌘1–⌘6), the draw shape while drawing, **Snap** (Sargam,
+  Meter Pulse, both, or off), **Drag** (Joined: a dot where two trajectories meet moves both;
+  Detached: only the selected one), and pitch and time zoom sliders. Its look, swara.studio or
+  Mac (Logic-style), is in Settings and the bar's View menu.
+- **Editor**: tools ⌘1–⌘6 (Select, Draw, Phrases, Meter, Chikari, Loop); Space plays;
   ⌘Z undoes; ⌘S saves. Rest the pointer on anything for a tooltip saying what it does; the
   inspector's **Keys & Mouse** section lists every shortcut. Vibrato and slope values can be
   typed, or scrolled over (Shift: ×10).

@@ -1493,6 +1493,11 @@ struct RootView: View {
                 #if canImport(AppKit)
                 // IDTAP_ZOOM_OUT=n: zoom time out n steps first (crowded labels, long views).
                 for _ in 0..<(Int(env["IDTAP_ZOOM_OUT"] ?? "") ?? 0) { doc.zoom(by: 1 / 1.5) }
+                // IDTAP_WINDOW_SIZE=WxH: resize the window first (layouts at other widths).
+                if let size = env["IDTAP_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2,
+                   let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }) {
+                    nsw.setContentSize(NSSize(width: size[0], height: size[1]))
+                }
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
                 await MainActor.run {
                     guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }),

@@ -65,6 +65,9 @@ final class DocumentSession {
     var playheadReturn = false
     var meterMagnet = false
     var sargamMagnet = true   // EditorComponent opens with sargamMagnetMode on
+    /// Drag: Joined (a dot where two trajectories meet moves both) or Detached (only the
+    /// dragged trajectory, as the web does). The editor bar's Drag menu.
+    var moveJoinedNeighbours = true
     var uniformVowel = false
     var loadedDateModifiedText: String {
         guard let d = loadedDateModified else { return "" }
@@ -358,7 +361,7 @@ final class DocumentSession {
             opts.sargamMagnetLogFreqs = raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
         }
         opts.timeAttachThreshold = timeAttachThreshold
-        opts.moveJoinedNeighbours = true
+        opts.moveJoinedNeighbours = moveJoinedNeighbours
         return opts
     }
 
@@ -438,7 +441,7 @@ final class DocumentSession {
                 var opts = DragDotOptions()
                 opts.timeAttachThreshold = timeAttachThreshold
                 opts.meterMagnet = meterMagnet
-                opts.moveJoinedNeighbours = true
+                opts.moveJoinedNeighbours = moveJoinedNeighbours
                 let near = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { model.phraseGrid[loc.track].indices.contains($0) })
                 applyEdit("Nudge", track: loc.track, phrases: near) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet, options: opts) }
                 if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
@@ -1290,6 +1293,21 @@ final class DocumentSession {
         start = min(max(0, start), max(0, piece.duration - span))
         viewport.timeStart = start
         viewport.timeEnd = start + span
+    }
+
+    /// The editor bar's zoom sliders: show `span` seconds (anchored like `zoom(by:)`) or
+    /// `span` octaves (about the middle), within the same limits.
+    var timeSpanLimits: ClosedRange<Double> { 2...max(2.01, piece?.duration ?? 30) }
+    static let pitchSpanLimits: ClosedRange<Double> = 0.5...6
+    func setTimeSpan(_ span: Double) {
+        let s = min(max(span, timeSpanLimits.lowerBound), timeSpanLimits.upperBound)
+        guard abs(s - viewport.timeSpan) > 1e-6 else { return }
+        zoom(by: viewport.timeSpan / s)
+    }
+    func setPitchSpan(_ span: Double) {
+        let s = min(max(span, Self.pitchSpanLimits.lowerBound), Self.pitchSpanLimits.upperBound)
+        guard abs(s - viewport.logFreqSpan) > 1e-6 else { return }
+        zoomVertical(by: viewport.logFreqSpan / s)
     }
 
     func zoomVertical(by factor: Double) {
