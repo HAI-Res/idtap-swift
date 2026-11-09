@@ -1038,16 +1038,20 @@ struct RootView: View {
                     let handles = doc.dragHandles
                     guard let h = dotLast ? handles.last : handles.first else { log("drag: no handles"); allOK = false; continue }
                     let before = spans()
-                    let pointsBefore = doc.piece?.display.trajectories.first { $0.id == target.uniqueId }?.points
+                    // What the VIEW holds (and draws), not the document's copy.
+                    let pointsBefore = tv.displayPiece?.trajectories.first { $0.id == target.uniqueId }?.points
                     let p0 = CGPoint(x: tv.viewport.x(forTime: h.time, in: tv.bounds), y: tv.viewport.y(forLogFreq: h.logFreq, in: tv.bounds))
                     mouse(.leftMouseDown, p0); try? await Task.sleep(for: .milliseconds(60))
                     for i in 1...8 { mouse(.leftMouseDragged, CGPoint(x: p0.x + dx * CGFloat(i) / 8, y: p0.y + dy * CGFloat(i) / 8)); try? await Task.sleep(for: .milliseconds(30)) }
                     mouse(.leftMouseDragged, CGPoint(x: p0.x + dx, y: p0.y + dy)); try? await Task.sleep(for: .milliseconds(100))
                     // Live: the drawing follows before the button is released.
-                    let pointsLive = doc.piece?.display.trajectories.first { $0.id == target.uniqueId }?.points
+                    let pointsLive = tv.displayPiece?.trajectories.first { $0.id == target.uniqueId }?.points
                     let liveChanged = pointsLive != pointsBefore
                     mouse(.leftMouseUp, CGPoint(x: p0.x + dx, y: p0.y + dy))
                     try? await Task.sleep(for: .milliseconds(700))
+                    let viewCurrent = tv.displayPiece == doc.piece?.display
+                    log("drag: \(viewCurrent ? "ok  " : "FAIL") the view shows the committed edit")
+                    allOK = allOK && viewCurrent
                     // One ⌘Z takes the whole drag back; ⇧⌘Z puts it again.
                     let committed = doc.piece?.display.trajectories.first { $0.id == target.uniqueId }?.points
                     doc.undo()

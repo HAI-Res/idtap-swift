@@ -141,3 +141,21 @@ final class TrackpadDirectionTests: XCTestCase {
     }
 }
 #endif
+
+/// The view takes a new piece whenever anything drawn changes, including one moved point
+/// (a dot drag changes no counts or ids).
+final class DisplayFingerprintTests: XCTestCase {
+    func testOneMovedPointChangesTheFingerprint() {
+        let line = DisplayTrajectory(id: "a", track: 0, string: 0, points: [SIMDPoint(t: 0, lf: 8), SIMDPoint(t: 1, lf: 8.2)],
+                                     trajectoryID: 1, isSilent: false)
+        let a = DisplayPiece(duration: 2, trajectories: [line])
+        var moved = line
+        moved.points[1].lf = 8.25
+        let b = DisplayPiece(duration: 2, trajectories: [moved])
+        XCTAssertNotEqual(idtapFingerprint(a), idtapFingerprint(b))
+        XCTAssertEqual(idtapFingerprint(a), idtapFingerprint(DisplayPiece(duration: 2, trajectories: [line])))
+        var c = a
+        c.trajectories[0].points[0].t = 0.1
+        XCTAssertNotEqual(idtapFingerprint(c), idtapFingerprint(a), "mutation in place updates the hash")
+    }
+}

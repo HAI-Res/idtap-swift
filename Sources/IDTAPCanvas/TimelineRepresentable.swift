@@ -8,12 +8,11 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// A cheap stand-in for identity on the big value types: duration, counts and the endpoints.
-/// Two different pieces colliding here would have to agree on all of them.
+/// Whether the view must take a new piece: the hash of everything it draws.
 func idtapFingerprint(_ piece: DisplayPiece?) -> String? {
     guard let piece else { return nil }
-    return "\(piece.duration)|\(piece.trajectories.count)|\(piece.markers.count)|" +
-           "\(piece.sargamLines.count)|\(piece.trajectories.first?.id ?? "")|\(piece.trajectories.last?.id ?? "")"
+    // Content, not shape: a moved dot changes only points (see DisplayPiece.contentHash).
+    return "\(piece.contentHash)"
 }
 
 func idtapFingerprint(_ melograph: MelographData?) -> String? {
