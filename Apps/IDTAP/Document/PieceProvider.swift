@@ -78,9 +78,12 @@ struct DefaultPieceProvider: PieceProvider {
 
 extension LoadedPiece {
     /// Derive everything the app shows and plays from a Core piece.
+    /// `reusingScore`: keep this playback score instead of rebuilding it (a live drag preview,
+    /// which is drawn but never played; the score is about half the rebuild's cost).
     static func make(from piece: Piece, previous: DisplayDescription? = nil,
-                     changedTrack: Int? = nil, changedPhrases: Set<Int>? = nil) -> LoadedPiece {
-        let score = ScoreBuilder.build(piece)
+                     changedTrack: Int? = nil, changedPhrases: Set<Int>? = nil,
+                     reusingScore: Score? = nil) -> LoadedPiece {
+        let score = reusingScore ?? ScoreBuilder.build(piece)
         let description: DisplayDescription
         if let prev = previous, let t = changedTrack {
             // No phrase list means the caller does not know what moved: redo the whole track.

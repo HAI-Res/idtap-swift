@@ -345,7 +345,8 @@ final class DocumentSession {
         let r = try? m.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts)
         guard r != nil else { return }
         let phrases = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { m.phraseGrid[loc.track].indices.contains($0) })
-        piece = LoadedPiece.make(from: m, previous: piece?.description, changedTrack: loc.track, changedPhrases: phrases)
+        piece = LoadedPiece.make(from: m, previous: piece?.description, changedTrack: loc.track, changedPhrases: phrases,
+                                 reusingScore: piece?.score)
     }
 
     /// Drop a live preview that is not being committed (a press without a real drag).
@@ -1249,7 +1250,7 @@ final class DocumentSession {
 
     private func tick() {
         guard let engine else { return }
-        isPlaying = engine.isPlaying
+        if isPlaying != engine.isPlaying { isPlaying = engine.isPlaying }
         let t = engine.musicalTime
         // The web's source node ends at the end of the recording and the player pauses and
         // returns to the start (EditorAudioPlayer.vue `ended`); the engine itself never stops.
@@ -1261,9 +1262,11 @@ final class DocumentSession {
             return
         }
         // Block mode: only publish on the second boundary so nothing re-draws in between.
+        // Publish only real changes: every assignment re-renders whatever reads the playhead,
+        // and this timer runs while paused too.
         if playheadStyle == .block {
-            if floor(t) != floor(playheadTime) || !isPlaying { playheadTime = t }
-        } else {
+            if floor(t) != floor(playheadTime) || (!isPlaying && t != playheadTime) { playheadTime = t }
+        } else if t != playheadTime {
             playheadTime = t
         }
         if isPlaying, followPlayhead, t > viewport.timeEnd || t < viewport.timeStart {

@@ -1024,6 +1024,7 @@ struct RootView: View {
                 // IDTAP_DRAG_MAGNET=0 runs the same drags with Sargam Magnet off (the other path).
                 if env["IDTAP_DRAG_MAGNET"] == "0" { doc.sargamMagnet = false }
                 log("drag: sargam magnet \(doc.sargamMagnet ? "on" : "off")")
+                dragFrameTiming(doc)
                 for (label, phraseIdx, trajIdx, dotLast, dx, dy) in [("end dot of phrase 1, trajectory 3 → right", 0, 2, true, CGFloat(40), CGFloat(0)),
                                                                      ("start dot of phrase 2, trajectory 4 → left", 1, 3, false, CGFloat(-40), CGFloat(0)),
                                                                      ("start dot of a Fixed (phrase 1, trajectory 4) → down", 0, 3, false, CGFloat(-6), CGFloat(60)),
@@ -1599,4 +1600,25 @@ struct RootView: View {
             }
         }
     }
+}
+
+/// IDTAP_DRAG_TEST: the cost of one live-drag frame on the open piece: the incremental rebuild
+/// (what a drag preview does), its parts, and a full rebuild.
+@MainActor func dragFrameTiming(_ doc: DocumentSession) {
+    guard let lp = doc.piece, let model = lp.model, let desc0 = lp.description else { return }
+    func ms(_ n: Int, _ f: () -> Void) -> Double {
+        let t0 = Date()
+        for _ in 0..<n { f() }
+        return Date().timeIntervalSince(t0) * 1000 / Double(n)
+    }
+    let inc = ms(10) { _ = LoadedPiece.make(from: model, previous: desc0, changedTrack: 0, changedPhrases: [0, 1]) }
+    let preview = ms(10) { _ = LoadedPiece.make(from: model, previous: desc0, changedTrack: 0, changedPhrases: [0, 1], reusingScore: lp.score) }
+    let full = ms(3) { _ = LoadedPiece.make(from: model) }
+    let score = ms(10) { _ = ScoreBuilder.build(model) }
+    let desc = ms(10) { _ = DisplayDescription.update(desc0, for: model, track: 0, changedPhrases: [0, 1]) }
+    let adapt = ms(10) { _ = DisplayAdapter.displayPiece(from: desc0) }
+    let lines: Int = lp.display.trajectories.count
+    let points: Int = lp.display.trajectories.reduce(0) { $0 + $1.points.count }
+    let text = String(format: "drag: timing drag preview %.1f ms; commit %.1f ms (score %.1f, description %.1f, display %.1f); full %.1f ms", preview, inc, score, desc, adapt, full)
+    FileHandle.standardError.write(Data((text + "; \(lines) lines, \(points) points\n").utf8))
 }

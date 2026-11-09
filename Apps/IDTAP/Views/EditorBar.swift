@@ -113,15 +113,15 @@ struct EditorBar: View {
 
     private func selectionMenu(captioned: Bool) -> some View {
         let title = selectionTitle
-        return BarMenu(theme: theme) {
-            Button("Select Next  (Tab)") { document.tabKey(backwards: false) }
-            Button("Select Previous  (⇧Tab)") { document.tabKey(backwards: true) }
-            Button("Select None") { document.selection = [] }.disabled(document.selection.isEmpty)
-            if !document.selection.isEmpty {
-                Divider()
-                functionItems
-            }
-        } label: {
+        return BarPopUp(theme: theme, items: { [document] in
+            var items = [
+                ContextMenuItem("Select Next  (Tab)") { document.tabKey(backwards: false) },
+                ContextMenuItem("Select Previous  (⇧Tab)") { document.tabKey(backwards: true) },
+                ContextMenuItem("Select None", isEnabled: !document.selection.isEmpty) { document.selection = [] },
+            ]
+            if !document.selection.isEmpty { items += [.separator] + Self.functionItems(document) }
+            return items
+        }) {
             HStack(spacing: 4) {
                 if captioned { Text(title.label + ":").font(theme.font(12, weight: .semibold)) }
                 Text(title.value).foregroundStyle(document.selection.isEmpty ? theme.secondary : theme.text)
@@ -146,28 +146,29 @@ struct EditorBar: View {
     }
 
     private var functionsMenu: some View {
-        BarMenu(theme: theme) {
-            if document.selection.isEmpty {
-                Text("Select a trajectory first")
-            } else {
-                functionItems
-            }
-        } label: { Text("Functions") }
+        BarPopUp(theme: theme, items: { [document] in
+            document.selection.isEmpty
+                ? [ContextMenuItem("Select a trajectory first", isEnabled: false) {}]
+                : Self.functionItems(document)
+        }) { Text("Functions") }
         .disabled(!document.isEditable)
         .help("What can be done to the selected trajectory: change its shape, divide or split it, move it an octave, insert silence or a fixed note beside it")
     }
 
-    /// The selected trajectory's right-click menu, plus octave moves.
-    @ViewBuilder private var functionItems: some View {
+    /// The selected trajectory's right-click menu, plus octave moves. Built only when a menu
+    /// opens (it runs to ~100 items with the vowel and consonant lists).
+    @MainActor static func functionItems(_ document: DocumentSession) -> [ContextMenuItem] {
+        var items: [ContextMenuItem] = []
         if document.selection.count == 1, let id = document.selection.first,
            let traj = document.piece?.display.trajectories.first(where: { $0.id == id }) {
-            let items = document.contextMenu(trajectory: traj, marker: nil, time: document.playheadTime, logFreq: 0)
+            let menu = document.contextMenu(trajectory: traj, marker: nil, time: document.playheadTime, logFreq: 0)
                 .filter { $0.title != "Select" }
-            ContextItems(items: Array(items.drop(while: { $0.isSeparator })))
-            Divider()
+            items += menu.drop(while: { $0.isSeparator })
+            items.append(.separator)
         }
-        Button("Octave Up") { document.shiftSelectedOctave(1) }
-        Button("Octave Down") { document.shiftSelectedOctave(-1) }
+        items.append(ContextMenuItem("Octave Up") { document.shiftSelectedOctave(1) })
+        items.append(ContextMenuItem("Octave Down") { document.shiftSelectedOctave(-1) })
+        return items
     }
 
     private var viewMenu: some View {
@@ -441,21 +442,68 @@ struct BarButton<Label: View>: View {
     }
 }
 
-/// The canvas's context-menu items as SwiftUI menu items (submenus, checks, separators).
-struct ContextItems: View {
-    let items: [ContextMenuItem]
+/// A bar drop-down whose menu is built when it is clicked, as an AppKit menu: nothing is
+/// built while the bar redraws (it redraws on every drag frame).
+struct BarPopUp<Label: View>: View {
+    let theme: BarTheme
+    let items: () -> [ContextMenuItem]
+    @ViewBuilder let label: () -> Label
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
     var body: some View {
-        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-            if item.isSeparator {
-                Divider()
-            } else if let children = item.children {
-                Menu(item.title) { ContextItems(items: children) }
-            } else {
-                Button { item.action() } label: {
-                    if item.isChecked { SwiftUI.Label(item.title, systemImage: "checkmark") } else { Text(item.title) }
-                }
-                .disabled(!item.isEnabled)
+        Button(action: pop) {
+            HStack(spacing: 5) {
+                label().lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.secondary)
             }
+            .padding(.horizontal, 8)
+            .frame(minHeight: theme.controlHeight, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: theme.corner).fill(hovering && enabled ? theme.controlHover : theme.control))
+            .overlay(RoundedRectangle(cornerRadius: theme.corner).stroke(theme.border, lineWidth: 1))
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.45)
         }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering = $0 }
+    }
+
+    private func pop() {
+        guard let event = NSApp.currentEvent, let window = event.window ?? NSApp.keyWindow,
+              let content = window.contentView else { return }
+        let menu = MenuBridge.menu(items())
+        let p = content.convert(event.locationInWindow, from: nil)
+        menu.popUp(positioning: nil, at: NSPoint(x: p.x - 8, y: content.isFlipped ? p.y + 14 : p.y - 14), in: content)
+    }
+}
+
+/// ContextMenuItem → NSMenu (submenus, checks, separators, disabled items).
+enum MenuBridge {
+    final class Target: NSObject {
+        let action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        @objc func fire() { action() }
+    }
+
+    @MainActor static func menu(_ items: [ContextMenuItem]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in items {
+            if item.isSeparator { menu.addItem(.separator()); continue }
+            let mi = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
+            if let children = item.children {
+                mi.submenu = Self.menu(children)
+            } else {
+                let target = Target(item.action)
+                mi.target = target
+                mi.action = #selector(Target.fire)
+                mi.representedObject = target   // keeps the target alive with the item
+            }
+            mi.isEnabled = item.isEnabled
+            mi.state = item.isChecked ? .on : .off
+            menu.addItem(mi)
+        }
+        return menu
     }
 }
