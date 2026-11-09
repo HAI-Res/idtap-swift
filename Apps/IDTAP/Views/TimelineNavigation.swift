@@ -85,7 +85,7 @@ struct SettingsButton: View {
 
     var body: some View {
         Button { shown.toggle() } label: { Label("Settings", systemImage: "gearshape") }
-            .help("Settings (⌘,)")
+            .tip("Settings (⌘,)")
             .popover(isPresented: $shown, arrowEdge: .bottom) { SettingsView() }
     }
 }
@@ -131,7 +131,7 @@ struct TimelineScrollBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .tip(help)
     }
 
     private func clock(_ t: Double) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
@@ -184,7 +184,7 @@ struct PitchScrollBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .tip(help)
     }
 }
 

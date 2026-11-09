@@ -72,6 +72,14 @@ public final class TimeAxisView: TimelinePlatformView {
     /// axis can show "real time" while the viewport stays in excerpt time. Ticks, the playhead
     /// and every callback keep using musical time.
     public var timeOffset: Double = 0 { didSet { if timeOffset != oldValue { redraw() } } }
+    /// The Mac look's ruler, after Logic's: dark, each label just right of a full-height tick,
+    /// minor ticks between, the loop region as a cycle bar across the top (yellow while the
+    /// loop is on, grey while it is off) and the playhead's head. False keeps the web's axis.
+    public var macRuler = false { didSet { if macRuler != oldValue { redraw() } } }
+    /// Where the playhead is, for the Mac ruler's playhead head (nil: none drawn).
+    public var playheadTime: Double? { didSet { if playheadTime != oldValue { redraw() } } }
+    /// Whether the loop is on: the Mac ruler draws the cycle bar yellow, else grey.
+    public var regionActive = false { didSet { if regionActive != oldValue { redraw() } } }
     /// A click without a drag scrubs; a drag selects a region.
     public var onScrub: ((Double) -> Void)?
     /// The loop / speed region, drawn as a band across the axis.
@@ -289,6 +297,11 @@ public final class TimeAxisView: TimelinePlatformView {
             ctx.scaleBy(x: 1, y: -1)
         }
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        if macRuler {
+            drawMacRuler(in: ctx, rect: r, renderer: renderer)
+            ctx.restoreGState()
+            return
+        }
         ctx.setFillColor(style.background)
         ctx.fill(r)
         ctx.setStrokeColor(style.axisColor)
@@ -358,6 +371,158 @@ public final class TimeAxisView: TimelinePlatformView {
                               size: style.axisFontSize, color: style.labelColor, anchor: .leftBaseline)
         }
         ctx.restoreGState()
+    }
+
+    /// Minor ticks per labelled step, so they fall on round values (1 s → quarters, 15 s → 5 s).
+    static func minorDivisions(step: Double) -> Int {
+        switch step {
+        case 0.1: return 2
+        case 1, 2, 60, 120, 3600: return 4
+        case 15, 30, 900, 1800: return 3
+        default: return 5
+        }
+    }
+
+    static func lifted(_ c: CGColor) -> CGColor {
+        guard let rgb = c.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil),
+              let k = rgb.components, k.count >= 3 else { return CGColor(gray: 0.6, alpha: 1) }
+        return CGColor(red: (k[0] + 1) / 2, green: (k[1] + 1) / 2, blue: (k[2] + 1) / 2, alpha: 1)
+    }
+
+    private func drawMacRuler(in ctx: CGContext, rect r: CGRect, renderer: TimelineRenderer) {
+        func line(_ x: CGFloat, _ y0: CGFloat, _ y1: CGFloat, _ gray: CGFloat, width: CGFloat = 1) {
+            ctx.setStrokeColor(CGColor(gray: gray, alpha: 1))
+            ctx.setLineWidth(width)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x, y: y0))
+            ctx.addLine(to: CGPoint(x: x, y: y1))
+            ctx.strokePath()
+        }
+        ctx.setFillColor(CGColor(gray: 0.15, alpha: 1))
+        ctx.fill(r)
+        let hasPhrases = phraseStarts?.isEmpty == false
+        let ticks = hasPhrases ? CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height / 2) : r
+
+        // The cycle bar: the loop region across the top of the tick row.
+        let shown = (pendingRegion ?? region).map { min($0.0, $0.1)...max($0.0, $0.1) }
+        let cycleOn = regionActive && pendingRegion == nil
+        var yellowBar: CGRect?
+        if let range = shown, viewport.intersectsTimeRange(range.lowerBound, range.upperBound) {
+            let x0 = max(viewport.x(forTime: range.lowerBound, in: ticks), r.minX - 3)
+            let x1 = min(viewport.x(forTime: range.upperBound, in: ticks), r.maxX + 3)
+            let bar = CGRect(x: x0, y: ticks.minY + 1, width: max(x1 - x0, 1), height: ticks.height * 0.6)
+            if cycleOn { yellowBar = bar }
+            ctx.setFillColor(cycleOn ? CGColor(red: 0.93, green: 0.75, blue: 0.20, alpha: 1) : CGColor(gray: 0.36, alpha: 1))
+            ctx.addPath(CGPath(roundedRect: bar, cornerWidth: 2, cornerHeight: 2, transform: nil))
+            ctx.fillPath()
+            if onRegionChange != nil {
+                // Grips: the bar's ends are what you drag.
+                for x in [x0 + 2, x1 - 2] where x > r.minX && x < r.maxX {
+                    line(x.rounded() + 0.5, bar.minY + 2, bar.maxY - 2, cycleOn ? 0.35 : 0.6, width: 1.5)
+                }
+            }
+        }
+        if let ghost = edgeGhost, viewport.containsTime(ghost) {
+            let x = viewport.x(forTime: ghost, in: r).rounded() + 0.5
+            ctx.saveGState()
+            ctx.setLineDash(phase: 0, lengths: [3, 3])
+            line(x, r.minY, r.maxY, 0.85)
+            ctx.restoreGState()
+        }
+
+        // Ticks: tall and labelled on each step, short in between.
+        let target = max(1, Int(r.width / 64))
+        let step = idtapTimeTickStep(span: viewport.timeSpan, target: target)
+        let divisions = Self.minorDivisions(step: step)
+        let minor = step / Double(divisions)
+        if viewport.timeSpan > 0, CGFloat(minor / viewport.timeSpan) * r.width >= 4 {
+            var i = Int((viewport.timeStart / minor).rounded(.down))
+            while Double(i) * minor <= viewport.timeEnd {
+                if i % divisions != 0 {
+                    let x = viewport.x(forTime: Double(i) * minor, in: ticks).rounded() + 0.5
+                    let half = divisions % 2 == 0 && i % divisions == divisions / 2
+                    line(x, ticks.maxY - (half ? 7 : 4), ticks.maxY, 0.40)
+                }
+                i += 1
+            }
+        }
+        let fontSize: CGFloat = 10
+        for tick in idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset, target: target) {
+            let x = viewport.x(forTime: tick.time, in: ticks).rounded() + 0.5
+            line(x, ticks.minY, ticks.maxY, 0.42)
+            let w = renderer.textWidth(tick.label, size: fontSize)
+            guard x + 3 + w <= r.maxX else { continue }
+            let at = CGPoint(x: x + 3, y: ticks.minY + 1 + fontSize)
+            renderer.drawText(tick.label, in: ctx, at: at, size: fontSize, color: CGColor(gray: 0.82, alpha: 1), anchor: .leftBaseline)
+            // Over the yellow cycle bar the label is dark, cut at the bar's edge, so a label
+            // half on the bar reads on both sides.
+            if let bar = yellowBar, bar.intersects(CGRect(x: at.x, y: ticks.minY, width: w, height: ticks.height)) {
+                ctx.saveGState()
+                ctx.clip(to: bar)
+                renderer.drawText(tick.label, in: ctx, at: at, size: fontSize, color: CGColor(gray: 0.1, alpha: 1), anchor: .leftBaseline)
+                ctx.restoreGState()
+            }
+        }
+        ctx.setFillColor(CGColor(gray: 0.30, alpha: 1))
+        ctx.fill(CGRect(x: r.minX, y: ticks.maxY - 1, width: r.width, height: 1))
+
+        // The phrase row: each phrase named, divided in the track's colour.
+        if let starts = phraseStarts, !starts.isEmpty {
+            let row = CGRect(x: r.minX, y: ticks.maxY, width: r.width, height: r.maxY - ticks.maxY)
+            ctx.setFillColor(CGColor(gray: 0.19, alpha: 1))
+            ctx.fill(row)
+            for (i, start) in starts.enumerated() {
+                let end = i + 1 < starts.count ? starts[i + 1] : max(phrasesEnd, start)
+                guard end >= viewport.timeStart, start <= viewport.timeEnd else { continue }
+                let x0 = viewport.x(forTime: start, in: row), x1 = viewport.x(forTime: end, in: row)
+                if i > 0 {
+                    // The track's colour, lifted halfway to white so it reads on the dark row.
+                    ctx.setStrokeColor(Self.lifted(phraseDivisionColor))
+                    ctx.setLineWidth(2)
+                    ctx.beginPath()
+                    ctx.move(to: CGPoint(x: x0, y: row.minY))
+                    ctx.addLine(to: CGPoint(x: x0, y: row.maxY))
+                    ctx.strokePath()
+                }
+                let text = "Phrase \(i + 1)"
+                let size = min(11, row.height * 0.55)
+                // Centred in the visible part of the phrase; left off when it does not fit.
+                let v0 = max(x0, r.minX), v1 = min(x1, r.maxX)
+                guard renderer.textWidth(text, size: size) + 8 <= v1 - v0 else { continue }
+                renderer.drawText(text, in: ctx, at: CGPoint(x: (v0 + v1) / 2, y: row.midY + size * 0.35),
+                                  size: size, color: CGColor(gray: 0.78, alpha: 1), anchor: .centerBaseline)
+            }
+        }
+        for label in labels where viewport.containsTime(label.time) {
+            guard let text = label.text, !text.isEmpty else { continue }
+            renderer.drawText(text, in: ctx,
+                              at: CGPoint(x: viewport.x(forTime: label.time, in: r) + 3, y: r.maxY - 3),
+                              size: fontSize, color: CGColor(gray: 0.88, alpha: 1), anchor: .leftBaseline)
+        }
+
+        // The playhead: a line through the ruler and a head on the tick row's floor.
+        if let t = playheadTime, viewport.containsTime(t) {
+            let x = viewport.x(forTime: t, in: r).rounded() + 0.5
+            let color = style.playheadColor
+            ctx.setStrokeColor(color)
+            ctx.setLineWidth(1)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x, y: ticks.minY))
+            ctx.addLine(to: CGPoint(x: x, y: r.maxY))
+            ctx.strokePath()
+            let y = ticks.maxY, h: CGFloat = 9, w: CGFloat = 5
+            ctx.setFillColor(color)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x - w, y: y - h))
+            ctx.addLine(to: CGPoint(x: x + w, y: y - h))
+            ctx.addLine(to: CGPoint(x: x + w, y: y - 4))
+            ctx.addLine(to: CGPoint(x: x, y: y))
+            ctx.addLine(to: CGPoint(x: x - w, y: y - 4))
+            ctx.closePath()
+            ctx.fillPath()
+        }
+        ctx.setFillColor(CGColor(gray: 0.08, alpha: 1))
+        ctx.fill(CGRect(x: r.minX, y: r.maxY - 1, width: r.width, height: 1))
     }
 }
 

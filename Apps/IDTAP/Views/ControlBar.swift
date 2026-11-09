@@ -57,20 +57,20 @@ struct ControlBar: View {
             BarButton(theme: theme, on: inspectorShown, action: { inspectorShown.toggle() }) {
                 Image(systemName: "sidebar.right").font(.system(size: 13))
             }
-            .help(inspectorShown ? "Hide the inspector (⌥⌘0)" : "Show the inspector (⌥⌘0)")
+            .tip(inspectorShown ? "Hide the inspector (⌥⌘0)" : "Show the inspector (⌥⌘0)")
             Rectangle().fill(theme.divider).frame(width: 1, height: 18).padding(.horizontal, 3)
             ForEach(Self.panels, id: \.0) { mode, symbol, name in
                 BarButton(theme: theme, on: controlsShown && controlsMode == mode, action: { togglePanel(mode) }) {
                     Image(systemName: symbol).font(.system(size: 13))
                 }
-                .help("\(name) panel (click again to close)")
+                .tip("\(name) panel (click again to close)")
             }
             BarPopUp(theme: theme, items: {
                 Self.morePanels.map { mode, name in
                     ContextMenuItem(name, isChecked: controlsShown && controlsMode == mode) { [self] in togglePanel(mode) }
                 }
             }) { Image(systemName: "ellipsis").font(.system(size: 12)) }
-            .help("More panels: Analyze, Share, Download")
+            .tip("More panels: Analyze, Share, Download")
         }
     }
 
@@ -80,22 +80,22 @@ struct ControlBar: View {
         HStack(spacing: 3) {
             BarButton(theme: theme, on: false, action: { document.nudge(by: -15) }) {
                 Image(systemName: "backward.fill").font(.system(size: 13))
-            }.help("Back 15 s (⌘←)")
+            }.tip("Back 15 s (⌘←)")
             BarButton(theme: theme, on: false, action: { document.nudge(by: 15) }) {
                 Image(systemName: "forward.fill").font(.system(size: 13))
-            }.help("Forward 15 s (⌘→)")
+            }.tip("Forward 15 s (⌘→)")
             BarButton(theme: theme, on: false, action: {
                 // Logic's stop: stop; pressed again (or when stopped), back to the start.
                 if document.isPlaying { document.togglePlay() } else { document.seek(to: 0) }
             }) {
                 Image(systemName: "stop.fill").font(.system(size: 13))
-            }.help("Stop; press again to go back to the start")
+            }.tip("Stop; press again to go back to the start")
             BarButton(theme: theme, on: document.isPlaying, action: { document.togglePlay() }) {
                 Image(systemName: document.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 14))
-            }.help("Play / pause (Space)")
+            }.tip("Play / pause (Space)")
             BarButton(theme: theme, on: document.loopEnabled, action: { toggleLoop() }) {
                 Image(systemName: "repeat").font(.system(size: 13, weight: .semibold))
-            }.help(document.loopEnd > document.loopStart
+            }.tip(document.loopEnd > document.loopStart
                    ? String(format: "Loop %.2f–%.2f s (drag in Loop mode to change it)", document.loopStart, document.loopEnd)
                    : "Loop: drag across the timeline in Loop mode (⌘6) to choose what repeats")
         }
@@ -118,7 +118,7 @@ struct ControlBar: View {
             BarButton(theme: theme, on: document.metronomeEnabled, action: { document.metronomeEnabled.toggle() }) {
                 Image(systemName: "metronome").font(.system(size: 13))
             }
-            .help(document.meters.isEmpty ? "Metronome (clicks on the meter's pulses; this piece has no meter yet)" : "Metronome: click on the meter's pulses")
+            .tip(document.meters.isEmpty ? "Metronome (clicks on the meter's pulses; this piece has no meter yet)" : "Metronome: click on the meter's pulses")
             HStack(spacing: 4) {
                 Image(systemName: "speaker.fill").font(.system(size: 10)).foregroundStyle(theme.secondary)
                 Slider(value: Binding(get: { Double(document.masterGain) }, set: { document.masterGain = Float($0) }), in: 0...1)
@@ -126,7 +126,7 @@ struct ControlBar: View {
                     .controlSize(.mini)
                     .tint(BarTheme.logicBlue)
             }
-            .help("Master volume")
+            .tip("Master volume")
         }
     }
 
@@ -138,7 +138,7 @@ struct ControlBar: View {
             }
         }
         .disabled(!document.canSave || !document.isDirty)
-        .help(!document.canSave ? "This piece can't be saved (it isn't yours, or it is the demo)"
+        .tip(!document.canSave ? "This piece can't be saved (it isn't yours, or it is the demo)"
               : document.isDirty ? "Save (⌘S)" : "Saved")
     }
 }
@@ -165,17 +165,17 @@ struct LCDDisplay: View {
                 }
                 .onTapGesture { timeText = Self.timeString(document.playheadTime); editingTime = true }
                 .popover(isPresented: $editingTime, arrowEdge: .bottom) { timeEditor }
-                .help("Position. Click to type a time to jump to (m:ss.s)")
+                .tip("Position. Click to type a time to jump to (m:ss.s)")
                 separator
                 field(width: 66, caption: "CYCLE · BEAT") {
                     Text(cycleBeat ?? "–").font(.system(size: 15, weight: .medium, design: .monospaced))
                 }
-                .help("Where the playhead is in the meter (cycle · beat), when a meter is under it")
+                .tip("Where the playhead is in the meter (cycle · beat), when a meter is under it")
                 separator
                 field(width: 52, caption: "TEMPO") {
                     Text(tempo.map { String(format: "%.0f", $0) } ?? "–").font(.system(size: 15, weight: .medium, design: .monospaced))
                 }
-                .help("The meter's tempo (beats per minute) at the playhead")
+                .tip("The meter's tempo (beats per minute) at the playhead")
                 separator
                 field(width: 112, caption: saCaption) {
                     Text(document.piece?.model?.raga.name ?? document.summary.ragaName ?? "–")
@@ -183,7 +183,7 @@ struct LCDDisplay: View {
                 }
                 .onTapGesture { if document.isEditable { editingSa = true } }
                 .popover(isPresented: $editingSa, arrowEdge: .bottom) { saEditor }
-                .help(document.isEditable ? "Raga and Sa. Click to change Sa" : "Raga and Sa")
+                .tip(document.isEditable ? "Raga and Sa. Click to change Sa" : "Raga and Sa")
                 separator
                 Menu {
                     ForEach([0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5], id: \.self) { v in
@@ -198,7 +198,7 @@ struct LCDDisplay: View {
                     }
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .help("Playback speed (the pitch stays)")
+                .tip("Playback speed (the pitch stays)")
             }
             .frame(height: 40)
             progressLine
@@ -234,7 +234,7 @@ struct LCDDisplay: View {
             .onTapGesture { p in document.seek(to: p.x / max(geo.size.width, 1) * dur) }
         }
         .frame(height: 4)
-        .help("How far through the piece; click to jump")
+        .tip("How far through the piece; click to jump")
     }
 
     // MARK: Values

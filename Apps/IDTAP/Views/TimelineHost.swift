@@ -59,6 +59,10 @@ struct TimelineHost: View {
         return c
     }
 
+    /// The zoom boxes at the ends of the ruler: the web's lightgrey, or dark beside the Mac ruler.
+    private var cornerBox: Color { WebTheme.isMac ? Color(white: 0.19) : WebTheme.cornerBox }
+    private var cornerText: Color { WebTheme.isMac ? Color(white: 0.8) : .black }
+
     var body: some View {
         let axisWidth: CGFloat = 44
         // XAxis.vue stacks a phrase row under the ticks, doubling the axis.
@@ -74,15 +78,21 @@ struct TimelineHost: View {
                     Text("−").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                         .onTapGesture { document.zoomVertical(by: 1 / 1.25) }
                 }
-                .font(WebTheme.font(12)).foregroundStyle(.black)
-                .frame(width: axisWidth, height: axisHeight).background(WebTheme.cornerBox)
+                .font(WebTheme.font(12)).foregroundStyle(cornerText)
+                .frame(width: axisWidth, height: axisHeight).background(cornerBox)
+                .tip("Pitch zoom: + shows fewer octaves, − more")
                 TimeAxisRepresentable(viewport: document.viewport, style: style,
                                       labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
                                       timeOffset: document.showRealTime ? (document.piece?.excerpt?.start ?? 0) : 0,
-                                      region: document.loopRegion,
+                                      // The Mac ruler keeps a switched-off loop as a grey cycle bar.
+                                      region: WebTheme.isMac && document.loopEnd > document.loopStart
+                                          ? (document.loopStart, document.loopEnd) : document.loopRegion,
                                       phraseStarts: phraseStarts,
                                       phrasesEnd: document.piece?.duration ?? 0,
                                       phraseDivisionColor: style.trackColors[document.editingTrack % style.trackColors.count],
+                                      macRuler: WebTheme.isMac,
+                                      playheadTime: WebTheme.isMac ? document.playheadTime : nil,
+                                      regionActive: document.loopEnabled,
                                       onScrub: { t in document.seek(to: t) },
                                       onRegionChange: { r in document.regionChanged(r) })
                     .frame(height: axisHeight)
@@ -92,8 +102,9 @@ struct TimelineHost: View {
                     Text("+").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                         .onTapGesture { document.zoom(by: 1.5) }
                 }
-                .font(WebTheme.font(12)).foregroundStyle(.black)
-                .frame(width: WebTheme.scrollBar, height: axisHeight).background(WebTheme.cornerBox)
+                .font(WebTheme.font(12)).foregroundStyle(cornerText)
+                .frame(width: WebTheme.scrollBar, height: axisHeight).background(cornerBox)
+                .tip("Time zoom: + shows fewer seconds, − more")
             }
             HStack(spacing: 0) {
                 PitchAxisRepresentable(viewport: document.viewport, style: style,

@@ -142,7 +142,7 @@ struct DisplayPanel: View {
             Toggle("Spectrogram", isOn: $document.showSpectrogram)
             Toggle("Melograph", isOn: $document.showMelograph)
             Toggle("Wheel scrolling", isOn: $wheelScrolling)
-                .help("Wheel: through time, a quarter view per notch. Shift + wheel: pitch. The view jumps, never slides.")
+                .tip("Wheel: through time, a quarter view per notch. Shift + wheel: pitch. The view jumps, never slides.")
             Toggle("Sargam lines", isOn: $document.showSargamLines)
             Toggle("Labels", isOn: $document.showLabels)
             Toggle("Phonemes and bols", isOn: $document.showPhonemes)
@@ -186,7 +186,7 @@ struct VibratoPanel: View {
                 if !on { document.setVibratoSelected(v.changed { $0.extentEnd = $0.extentStart }) }
             }))
                 .toggleStyle(.checkbox)
-                .help("Let the extent change linearly over the trajectory")
+                .tip("Let the extent change linearly over the trajectory")
             if ramp {
                 row("Extent end (c)", value: v.extentEnd * 1200, range: 0...200, step: 1, format: "%.0f") { cents in
                     document.setVibratoSelected(v.changed { $0.extentEnd = cents / 1200 })
@@ -200,7 +200,7 @@ struct VibratoPanel: View {
                 document.setVibratoSelected(v.changed { $0.phase = up ? .pi : 0 })
             }))
                 .toggleStyle(.checkbox)
-                .help("Phase π (up) or 0 (down); a continuous phase from a machine transcription is kept until this is changed")
+                .tip("Phase π (up) or 0 (down); a continuous phase from a machine transcription is kept until this is changed")
         }
     }
 

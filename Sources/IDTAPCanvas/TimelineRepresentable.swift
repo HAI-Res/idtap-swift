@@ -269,13 +269,21 @@ public struct TimeAxisRepresentable {
     public var phraseDivisionColor: CGColor?
     public var onScrub: ((Double) -> Void)?
     public var onRegionChange: (((Double, Double)?) -> Void)?
+    /// The Mac look's dark, Logic-style ruler (see `TimeAxisView.macRuler`).
+    public var macRuler: Bool
+    public var playheadTime: Double?
+    public var regionActive: Bool
 
     public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(),
                 labels: [DisplayMarker] = [], timeOffset: Double = 0,
                 region: (Double, Double)? = nil,
                 phraseStarts: [Double]? = nil, phrasesEnd: Double = 0, phraseDivisionColor: CGColor? = nil,
+                macRuler: Bool = false, playheadTime: Double? = nil, regionActive: Bool = false,
                 onScrub: ((Double) -> Void)? = nil,
                 onRegionChange: (((Double, Double)?) -> Void)? = nil) {
+        self.macRuler = macRuler
+        self.playheadTime = playheadTime
+        self.regionActive = regionActive
         self.viewport = viewport
         self.style = style
         self.labels = labels
@@ -295,6 +303,9 @@ public struct TimeAxisRepresentable {
         v.phrasesEnd = phrasesEnd
         if let c = phraseDivisionColor { v.phraseDivisionColor = c }
         v.timeOffset = timeOffset
+        v.macRuler = macRuler
+        v.playheadTime = playheadTime
+        v.regionActive = regionActive
         v.onScrub = onScrub
         v.onRegionChange = onRegionChange
         if !idtapRegionsEqual(v.region, region) { v.region = region }

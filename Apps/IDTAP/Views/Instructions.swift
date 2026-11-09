@@ -8,7 +8,19 @@ import AppKit
 extension View {
     /// A hover tooltip explaining this control or group (SwiftUI views). A control inside it
     /// with its own tooltip shows that one instead.
-    func instruction(_ text: String) -> some View { help(text) }
+    func instruction(_ text: String) -> some View { tip(text) }
+
+    /// A hover tooltip on a button or control. SwiftUI's `.help` did not show over the editor's
+    /// bars (they sit beside the Metal timeline and redraw often), so this lays AppKit's own
+    /// tooltip over the control: a click-through view whose `toolTip` AppKit shows after the
+    /// usual pause. Clicks, hovers and menus still reach the control.
+    func tip(_ text: String) -> some View {
+        #if os(macOS)
+        overlay(ToolTipArea(text: text))
+        #else
+        help(text)
+        #endif
+    }
 
     /// A hover tooltip for an area AppKit draws (the timeline, the overview strip, the scroll
     /// tracks), where SwiftUI's `.help` does not reach: a click-through view laid over the

@@ -101,7 +101,7 @@ struct ModeRow: View {
                 ForEach(Array(Self.modes.enumerated()), id: \.offset) { i, info in
                     LabeledTile(title: info.name, symbol: info.symbol, selected: document.editMode == info.mode)
                         .onTapGesture { document.editMode = info.mode }
-                        .help("\(info.help)  (⌘\(i + 1))")
+                        .tip("\(info.help)  (⌘\(i + 1))")
                 }
             }
             if let tracks = document.piece?.tracks, tracks.count > 1 {
@@ -110,7 +110,7 @@ struct ModeRow: View {
                     ForEach(tracks) { t in
                         LabeledTile(title: "\(t.id + 1) · \(t.name)", symbol: nil, selected: document.editingTrack == t.id)
                             .onTapGesture { document.editingTrack = t.id }
-                            .help("Edit track \(t.id + 1): \(t.name)")
+                            .tip("Edit track \(t.id + 1): \(t.name)")
                     }
                 }
             }
@@ -120,7 +120,7 @@ struct ModeRow: View {
                     ForEach([(0, "Main"), (1, "Second")], id: \.0) { idx, name in
                         LabeledTile(title: name, symbol: nil, selected: document.editingString == idx)
                             .onTapGesture { document.editingString = idx }
-                            .help("Draw and paste on the \(name.lowercased()) string")
+                            .tip("Draw and paste on the \(name.lowercased()) string")
                     }
                 }
             }
@@ -146,7 +146,7 @@ struct ModeRow: View {
                     Circle().fill(Color(red: 0.95, green: 0.6, blue: 0.2)).frame(width: 6, height: 6)
                     Text("Unsaved").font(WebTheme.font(11)).foregroundStyle(WebTheme.text)
                 }
-                .help("This piece has edits that are not on swara.studio yet (⌘S saves)")
+                .tip("This piece has edits that are not on swara.studio yet (⌘S saves)")
             }
         }
         .padding(.horizontal, 4)
@@ -209,7 +209,7 @@ struct ControlsPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Close this panel (or click its icon again)")
+            .tip("Close this panel (or click its icon again)")
             .padding(4)
         }
         .overlay(alignment: .top) { Rectangle().fill(WebTheme.hairline).frame(height: 1) }
@@ -226,7 +226,7 @@ struct InspectorToggle: View {
     var body: some View {
         Toggle(isOn: $shown) { Label("Inspector", systemImage: "sidebar.right") }
             .toggleStyle(.button)
-            .help(shown ? "Hide the right-hand panel (⌥⌘0)" : "Show the right-hand panel (⌥⌘0)")
+            .tip(shown ? "Hide the right-hand panel (⌥⌘0)" : "Show the right-hand panel (⌥⌘0)")
     }
 }
 

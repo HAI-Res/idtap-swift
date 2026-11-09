@@ -16,23 +16,23 @@ struct ControlBoxView: View {
             VStack(alignment: .leading, spacing: 6) {
                 section("Playback")
                 row("Loop", isOn: $document.loopEnabled)
-                    .help("Repeat the loop region while playing. Set the region in Loop mode.")
+                    .tip("Repeat the loop region while playing. Set the region in Loop mode.")
                 row("Playhead Return", isOn: $document.playheadReturn)
-                    .help("When you pause, the playhead jumps back to where you pressed play.")
+                    .tip("When you pause, the playhead jumps back to where you pressed play.")
                 Button("Back to Start") { document.seek(to: 0) }
                     .buttonStyle(WebButtonStyle())
-                    .help("Move the playhead to the beginning of the piece")
+                    .tip("Move the playhead to the beginning of the piece")
 
                 section("Snapping")
                 row("Meter Magnet", isOn: $document.meterMagnet)
-                    .help("Arrow-key nudges of a selected point in time snap to the meter's pulses.")
+                    .tip("Arrow-key nudges of a selected point in time snap to the meter's pulses.")
                 row("Sargam Magnet", isOn: $document.sargamMagnet)
-                    .help("Dragged or nudged points snap to the raga's notes.")
+                    .tip("Dragged or nudged points snap to the raga's notes.")
 
                 if isVocal {
                     section("Vocal")
                     row("Uniform Vowel", isOn: $document.uniformVowel)
-                        .help("Not connected in this app yet: switching it has no effect.")
+                        .tip("Not connected in this app yet: switching it has no effect.")
                 }
 
                 if document.localFileURL != nil {
@@ -47,7 +47,7 @@ struct ControlBoxView: View {
                             if let url = RecordingPicker.choose() { Task { await document.addRecording(from: url) } }
                         }
                         .buttonStyle(WebButtonStyle())
-                        .help("Choose an audio file on this Mac to play with this transcription; it is copied in beside it (File ▸ Add Recording…)")
+                        .tip("Choose an audio file on this Mac to play with this transcription; it is copied in beside it (File ▸ Add Recording…)")
                         #endif
                     }
                     .padding(.trailing, 4)
@@ -58,10 +58,10 @@ struct ControlBoxView: View {
                     Button("Save") { Task { await document.save() } }
                         .buttonStyle(WebButtonStyle())
                         .disabled(!document.canSave)
-                        .help("Save your edits to swara.studio (⌘S)")
+                        .tip("Save your edits to swara.studio (⌘S)")
                     saveStatus
                 }
-                .help(document.localFileURL != nil
+                .tip(document.localFileURL != nil
                       ? "Save writes your edits back to the file on this Mac (⌘S)."
                       : "Save sends your edits to swara.studio (⌘S). Edits are also kept as a draft on this Mac.")
 
@@ -161,7 +161,7 @@ struct TrajSelectPanelView: View {
                         .onHover { inside in
                             if inside { hoveredShape = id } else if hoveredShape == id { hoveredShape = nil }
                         }
-                        .help("\(Trajectory.names[id]). Click: new trajectories are drawn with this curve; in Select mode it also changes the selected trajectory's shape.")
+                        .tip("\(Trajectory.names[id]). Click: new trajectories are drawn with this curve; in Select mode it also changes the selected trajectory's shape.")
                 }
             }
             // The name of the hovered tile, else the highlighted one.

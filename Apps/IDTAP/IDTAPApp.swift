@@ -537,9 +537,14 @@ struct RootView: View {
                         check("typing 3.25 sets the slope (\(doc.selectedTrajectory?.slope ?? -1), shows \(box.stringValue))", abs((doc.selectedTrajectory?.slope ?? 0) - 3.25) < 1e-6 && box.stringValue == "3.25")
                     }
                 } else { check("found a sloped shape", false) }
-                // Tooltips over the AppKit areas.
+                // Tooltips over the AppKit areas and over every bar button.
                 let tips = all(ToolTipView.self, in: content)
-                check("hover tooltips over the timeline, pitch bar and overview (\(tips.count))", tips.count >= 3 && tips.allSatisfy { ($0.toolTip ?? "").count > 20 && $0.bounds.width > 10 && $0.bounds.height > 10 })
+                check("hover tooltips over the timeline, pitch bar and overview (\(tips.count))", tips.count >= 3 && tips.allSatisfy { ($0.toolTip ?? "").count >= 4 && $0.bounds.width > 3 && $0.bounds.height > 3 })
+                for t in tips where !(((t.toolTip ?? "").count >= 4 && t.bounds.width > 3 && t.bounds.height > 3)) { log("num:   bad tip \(t.toolTip ?? "nil") \(t.bounds)") }
+                let tipTexts = tips.compactMap(\.toolTip)
+                let wanted = ["Play / pause", "Snap is", "Time zoom", "Pitch zoom", "Joined:", "Select:", "Position."]
+                check("bar buttons carry tooltips (\(wanted.filter { w in !tipTexts.contains { $0.contains(w) } }) missing)",
+                      wanted.allSatisfy { w in tipTexts.contains { $0.contains(w) } })
                 let clickThrough = tips.allSatisfy { t in
                     let p = t.convert(CGPoint(x: t.bounds.midX, y: t.bounds.midY), to: nil)
                     let hit = content.hitTest(content.convert(p, from: nil))
@@ -1565,6 +1570,11 @@ struct RootView: View {
                 #if canImport(AppKit)
                 // IDTAP_ZOOM_OUT=n: zoom time out n steps first (crowded labels, long views).
                 for _ in 0..<(Int(env["IDTAP_ZOOM_OUT"] ?? "") ?? 0) { doc.zoom(by: 1 / 1.5) }
+                // IDTAP_LOOP=a,b[,off]: a loop region first (on unless "off"); IDTAP_SEEK=t: the playhead.
+                if let l = env["IDTAP_LOOP"]?.split(separator: ","), l.count >= 2, let a = Double(l[0]), let b = Double(l[1]) {
+                    doc.loopStart = a; doc.loopEnd = b; doc.loopEnabled = l.count < 3 || l[2] != "off"
+                }
+                if let t = env["IDTAP_SEEK"].flatMap(Double.init) { doc.seek(to: t) }
                 // IDTAP_WINDOW_SIZE=WxH: resize the window first (layouts at other widths).
                 if let size = env["IDTAP_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2,
                    let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }) {

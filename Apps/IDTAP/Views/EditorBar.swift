@@ -58,8 +58,8 @@ struct EditorBar: View {
     private var theme: BarTheme { _ = appearance; return BarTheme(BarAppearance.current) }
 
     /// Narrow windows drop words before controls: 0 = everything; 1 = tools by icon (the
-    /// current one still named in the Mac look) and no status text; 2 = also no "Snap:" /
-    /// "Drag:" captions and shorter sliders; 3 = also no zoom sliders (pinch and the corner
+    /// current one still named in the Mac look) and no status text; 2 = also no "Drag:"
+    /// caption and shorter sliders ("Snap" always keeps its name); 3 = also no zoom sliders (pinch and the corner
     /// boxes still zoom) and the selection without its "Trajectory:" caption.
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -86,7 +86,7 @@ struct EditorBar: View {
             Spacer(minLength: 6)
             if level == 0 { status } else { unsavedDot }
             divider
-            snap(captioned: level < 2)
+            snap(captioned: true)
             dragMode(captioned: level < 2)
             if level < 3 {
                 divider
@@ -132,7 +132,7 @@ struct EditorBar: View {
                 Text(title.value).foregroundStyle(document.selection.isEmpty ? theme.secondary : theme.text)
             }
         }
-        .help("What is selected. Its menu selects the next or previous trajectory, and holds the selection's actions (also on right-click).")
+        .tip("What is selected. Its menu selects the next or previous trajectory, and holds the selection's actions (also on right-click).")
     }
 
     // MARK: Edit · Functions · View
@@ -147,7 +147,7 @@ struct EditorBar: View {
             Button("Delete  ⌫") { document.deleteSelection() }.disabled(document.selection.isEmpty)
         } label: { Text("Edit") }
         .disabled(!document.isEditable)
-        .help("Undo, redo, copy, paste and delete")
+        .tip("Undo, redo, copy, paste and delete")
     }
 
     private var functionsMenu: some View {
@@ -157,7 +157,7 @@ struct EditorBar: View {
                 : Self.functionItems(document)
         }) { Text("Functions") }
         .disabled(!document.isEditable)
-        .help("What can be done to the selected trajectory: change its shape, divide or split it, move it an octave, insert silence or a fixed note beside it")
+        .tip("What can be done to the selected trajectory: change its shape, divide or split it, move it an octave, insert silence or a fixed note beside it")
     }
 
     /// The selected trajectory's right-click menu, plus octave moves. Built only when a menu
@@ -191,7 +191,7 @@ struct EditorBar: View {
                 ForEach(BarAppearance.allCases) { Text($0.title).tag($0) }
             }
         } label: { Text("View") }
-        .help("What the timeline shows, and this bar's look")
+        .tip("What the timeline shows, and this bar's look")
     }
 
     // MARK: Tools (the mode tiles)
@@ -207,7 +207,7 @@ struct EditorBar: View {
                         if (named && !theme.mac) || on { Text(info.name).lineLimit(1) }
                     }
                 }
-                .help("\(info.name): \(info.help)  (⌘\(i + 1))")
+                .tip("\(info.name): \(info.help)  (⌘\(i + 1))")
             }
         }
     }
@@ -233,11 +233,11 @@ struct EditorBar: View {
             } label: {
                 Text(Trajectory.names.indices.contains(document.drawShapeID) ? Trajectory.names[document.drawShapeID] : "–")
             }
-            .help("The curve new trajectories are drawn with")
+            .tip("The curve new trajectories are drawn with")
             Text("\(document.pendingPoints.count) points").foregroundStyle(theme.secondary).lineLimit(1)
             BarButton(theme: theme, on: false, action: { document.commitPendingPoints() }) { Text("Commit ⏎") }
                 .disabled(document.pendingPoints.count < 2)
-                .help("Make a trajectory from the clicked points (⏎)")
+                .tip("Make a trajectory from the clicked points (⏎)")
         }
     }
 
@@ -253,7 +253,7 @@ struct EditorBar: View {
             } label: {
                 Text("Track: \(tracks.first { $0.id == document.editingTrack }.map { "\($0.id + 1) · \($0.name)" } ?? "–")")
             }
-            .help("The instrument you draw and paste on")
+            .tip("The instrument you draw and paste on")
         }
         if document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
             BarMenu(theme: theme) {
@@ -262,7 +262,7 @@ struct EditorBar: View {
                 }
                 .pickerStyle(.inline).labelsHidden()
             } label: { Text("String: \(document.editingString == 0 ? "Main" : "Second")") }
-            .help("The string you draw and paste on")
+            .tip("The string you draw and paste on")
         }
     }
 
@@ -272,7 +272,7 @@ struct EditorBar: View {
         HStack(spacing: 8) {
             if let msg = document.lastEditMessage {
                 Text(msg).foregroundStyle(theme.secondary).lineLimit(1).truncationMode(.tail)
-                    .help(msg)
+                    .tip(msg)
             }
             if let r = document.loopRegion {
                 Text(String(format: "Loop %.2f–%.2f s", r.0, r.1)).foregroundStyle(theme.secondary).lineLimit(1)
@@ -282,7 +282,7 @@ struct EditorBar: View {
                     Circle().fill(Color(red: 0.95, green: 0.6, blue: 0.2)).frame(width: 6, height: 6)
                     Text("Unsaved").lineLimit(1)
                 }
-                .help("This piece has edits that are not saved yet (⌘S saves)")
+                .tip("This piece has edits that are not saved yet (⌘S saves)")
             }
         }
     }
@@ -290,7 +290,7 @@ struct EditorBar: View {
     @ViewBuilder private var unsavedDot: some View {
         if document.isDirty {
             Circle().fill(Color(red: 0.95, green: 0.6, blue: 0.2)).frame(width: 7, height: 7)
-                .help("This piece has edits that are not saved yet (⌘S saves)")
+                .tip("This piece has edits that are not saved yet (⌘S saves)")
         }
     }
 
@@ -330,7 +330,7 @@ struct EditorBar: View {
             }) {
                 Image(systemName: "power").font(.system(size: 11, weight: .semibold))
             }
-            .help(currentSnap == nil ? "Snap is off: dots go exactly where you drop them. Click to turn it on." : "Snap is on. Click to turn it off.")
+            .tip(currentSnap == nil ? "Snap is off: dots go exactly where you drop them. Click to turn it on." : "Snap is on. Click to turn it off.")
             BarMenu(theme: theme) {
                 ForEach(SnapChoice.allCases, id: \.self) { c in
                     Button { apply(c) } label: {
@@ -344,7 +344,7 @@ struct EditorBar: View {
             } label: {
                 Text(currentSnap?.title ?? "Off").foregroundStyle(currentSnap == nil ? theme.secondary : theme.text)
             }
-            .help("Sargam: a dropped or drawn point lands on the nearest note of the raga. Meter Pulse: ← → step a point from pulse to pulse.")
+            .tip("Sargam: a dropped or drawn point lands on the nearest note of the raga. Meter Pulse: ← → step a point from pulse to pulse.")
         }
     }
 
@@ -359,7 +359,7 @@ struct EditorBar: View {
                     if !document.moveJoinedNeighbours { Label("Detached", systemImage: "checkmark") } else { Text("Detached") }
                 }
             } label: { Text(document.moveJoinedNeighbours ? "Joined" : "Detached") }
-            .help("Joined: where two trajectories meet, dragging the dot moves both, so the line stays connected. Detached: only the selected trajectory moves (as on swara.studio).")
+            .tip("Joined: where two trajectories meet, dragging the dot moves both, so the line stays connected. Detached: only the selected trajectory moves (as on swara.studio).")
         }
     }
 
@@ -372,16 +372,74 @@ struct EditorBar: View {
                                    set: { document.setTimeSpan(exp(-$0)) })
         let pitch = Binding<Double>(get: { -log(max(document.viewport.logFreqSpan, 1e-6)) },
                                     set: { document.setPitchSpan(exp(-$0)) })
-        return HStack(spacing: 6) {
-            Image(systemName: "arrow.up.and.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.secondary)
-            Slider(value: pitch, in: -log(pl.upperBound)...(-log(pl.lowerBound))).frame(width: width)
-                .help("Pitch zoom: right shows fewer octaves (also ⌥ pinch, or the − + boxes at the left)")
-            Image(systemName: "arrow.left.and.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.secondary)
-            Slider(value: time, in: -log(tl.upperBound)...(-log(tl.lowerBound))).frame(width: width)
-                .help("Time zoom: right shows fewer seconds (also pinch, ⌘= ⌘−)")
+        return HStack(spacing: 10) {
+            ZoomSlider(theme: theme, symbol: "arrow.up.and.down", value: pitch,
+                       range: -log(pl.upperBound)...(-log(pl.lowerBound)), width: width)
+                .tip("Pitch zoom: drag right to see fewer octaves, bigger. Click the icon to zoom out step by step. (Also ⌥ pinch, or the − + boxes at the left of the ruler.)")
+            ZoomSlider(theme: theme, symbol: "arrow.left.and.right", value: time,
+                       range: -log(tl.upperBound)...(-log(tl.lowerBound)), width: width)
+                .tip("Time zoom: drag right to see fewer seconds, wider. Click the icon to zoom out step by step. (Also pinch, ⌘= and ⌘−.)")
         }
-        .controlSize(.mini)
-        .tint(theme.mac ? BarTheme.logicBlue : Color(white: 0.85))
+    }
+}
+
+/// Logic's zoom slider: an icon, then a thin track with a small round knob. Drag or click
+/// anywhere on the track; clicking the icon steps one notch out.
+struct ZoomSlider: View {
+    let theme: BarTheme
+    let symbol: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let width: CGFloat
+    @State private var hovering = false
+    @State private var dragging = false
+
+    private static let knob: CGFloat = 11
+    private var fraction: Double {
+        guard range.upperBound > range.lowerBound else { return 0 }
+        return min(max((value - range.lowerBound) / (range.upperBound - range.lowerBound), 0), 1)
+    }
+    private func set(fraction f: Double) {
+        value = range.lowerBound + min(max(f, 0), 1) * (range.upperBound - range.lowerBound)
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(hovering ? theme.text : theme.secondary)
+                .frame(width: 12, height: theme.controlHeight)
+                .contentShape(Rectangle())
+                .onTapGesture { set(fraction: fraction - 0.1) }
+            GeometryReader { geo in
+                let usable = max(geo.size.width - Self.knob, 1)
+                let x = CGFloat(fraction) * usable
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(white: theme.mac ? 0.09 : 0.1))
+                        .overlay(Capsule().stroke(Color(white: 0.30), lineWidth: 0.5))
+                        .frame(height: 4)
+                    Capsule().fill(Color(white: theme.mac ? 0.55 : 0.7))
+                        .frame(width: x + Self.knob / 2, height: 4)
+                    Circle()
+                        .fill(Color(white: dragging ? 1 : (hovering ? 0.93 : 0.84)))
+                        .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.45), radius: 1, y: 0.5)
+                        .frame(width: Self.knob, height: Self.knob)
+                        .offset(x: x)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        dragging = true
+                        set(fraction: Double((g.location.x - Self.knob / 2) / usable))
+                    }
+                    .onEnded { _ in dragging = false })
+            }
+            .frame(width: width, height: theme.controlHeight)
+        }
+        .onHover { hovering = $0 }
+        .fixedSize()
     }
 }
 

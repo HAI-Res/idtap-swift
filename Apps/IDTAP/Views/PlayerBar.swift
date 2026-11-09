@@ -52,7 +52,7 @@ struct PlayerBar: View {
                         }
                         .buttonStyle(.plain)
                         .frame(width: 70, height: WebTheme.playerHeight - 8)
-                        .help(help)
+                        .tip(help)
                     }
                     Button {
                         controlsShown.toggle()
@@ -66,7 +66,7 @@ struct PlayerBar: View {
                     }
                     .buttonStyle(.plain)
                     .frame(width: 60, height: WebTheme.playerHeight - 8)
-                    .help("Show / hide the controls panel")
+                    .tip("Show / hide the controls panel")
                 }
                 .instruction("Each icon opens its panel above (display, labels, meter, download, share, tuning, mix); click it again to close. Hide / Show folds the panel away.")
             }
@@ -114,18 +114,18 @@ struct PlayerBar: View {
             Button { document.nudge(by: -15) } label: {
                 VStack(spacing: 3) { WebIcon(name: "back_15", size: 30); Text("−15 s").font(WebTheme.font(10)).foregroundStyle(WebTheme.secondaryText) }
             }
-                .buttonStyle(.plain).help("Back 15 s (⌘←)")
+                .buttonStyle(.plain).tip("Back 15 s (⌘←)")
             Button { document.togglePlay() } label: {
                 ZStack {
                     Circle().stroke(Color.white, lineWidth: 2).frame(width: 56, height: 56)
                     WebIcon(name: document.isPlaying ? "pause" : "play", size: 28)
                 }
             }
-            .buttonStyle(.plain).help("Play / pause (space)")
+            .buttonStyle(.plain).tip("Play / pause (space)")
             Button { document.nudge(by: 15) } label: {
                 VStack(spacing: 3) { WebIcon(name: "forward_15", size: 30); Text("+15 s").font(WebTheme.font(10)).foregroundStyle(WebTheme.secondaryText) }
             }
-                .buttonStyle(.plain).help("Forward 15 s (⌘→)")
+                .buttonStyle(.plain).tip("Forward 15 s (⌘→)")
         }
         .disabled(!document.isReady)
     }
