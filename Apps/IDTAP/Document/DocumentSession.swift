@@ -335,7 +335,11 @@ final class DocumentSession {
         lastDragPreview = now
         if dragBase == nil { dragBase = piece?.model }
         guard var m = dragBase, let loc = m.location(ofTrajectory: handle.trajectoryID) else { return }
-        let r = try? m.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: dragDotOptions())
+        // While dragging, the curve follows the pointer exactly; the Sargam Magnet snaps it to
+        // a note only on release.
+        var opts = dragDotOptions()
+        opts.sargamMagnetLogFreqs = nil
+        let r = try? m.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts)
         guard r != nil else { return }
         let phrases = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { m.phraseGrid[loc.track].indices.contains($0) })
         piece = LoadedPiece.make(from: m, previous: piece?.description, changedTrack: loc.track, changedPhrases: phrases)
@@ -354,6 +358,7 @@ final class DocumentSession {
             opts.sargamMagnetLogFreqs = raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
         }
         opts.timeAttachThreshold = timeAttachThreshold
+        opts.moveJoinedNeighbours = true
         return opts
     }
 
@@ -362,6 +367,15 @@ final class DocumentSession {
     func divideSelected(into parts: Int) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
         applyEdit("Divide into \(parts)", track: loc.track, phrases: [loc.phraseIdx]) { try $0.divideIntoSimpleMultiple(at: loc, parts: parts) }
+    }
+
+    /// Split the selected Simple Multiple into separate simple bends, one per segment; the
+    /// first becomes the selection.
+    func splitSelectedIntoBends() {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        var ids: [String] = []
+        applyEdit("Split into Bends", track: loc.track, phrases: [loc.phraseIdx]) { ids = try $0.splitIntoSeparateBends(at: loc) }
+        if let first = ids.first { selection = [first] }
     }
 
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
@@ -381,7 +395,8 @@ final class DocumentSession {
         guard let model = dragBase ?? piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { cancelDragPreview(); return }
         var applied: (time: Double, logFreq: Double)? = nil
         let opts = dragDotOptions()
-        applyEdit("Move point", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts) }
+        let near = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { model.phraseGrid[loc.track].indices.contains($0) })
+        applyEdit("Move point", track: loc.track, phrases: near) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts) }
         selectedDot = handle.index
         if let a = applied { auditionPitch(track: loc.track, logFreq: a.logFreq) }
     }
@@ -420,10 +435,12 @@ final class DocumentSession {
             if shifted, dir == .left || dir == .right { selectDot(dir); return }
             if let dot = selectedDot {
                 var applied: (time: Double, logFreq: Double)? = nil
-                        var opts = DragDotOptions()
+                var opts = DragDotOptions()
                 opts.timeAttachThreshold = timeAttachThreshold
                 opts.meterMagnet = meterMagnet
-                applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet, options: opts) }
+                opts.moveJoinedNeighbours = true
+                let near = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { model.phraseGrid[loc.track].indices.contains($0) })
+                applyEdit("Nudge", track: loc.track, phrases: near) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet, options: opts) }
                 if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
                 return
             }
@@ -855,9 +872,13 @@ final class DocumentSession {
             }))
             // Divide the curve into a chain of equal bends (Bend: Simple Multiple), keeping its
             // shape, so each division gets a dot to drag.
-            items.append(.submenu("Divide into Simple Multiple", [2, 3, 4, 5, 6, 8].map { n in
+            items.append(.submenu("Divide into Simple Multiple", [2, 3, 4, 5, 6, 7, 8].map { n in
                 ContextMenuItem("\(n) Parts") { [weak self] in sel(); self?.divideSelected(into: n) }
             }))
+            // A chain of bends becomes that many separate bends, each with its own dots.
+            if t.id == 6, t.pitches.count >= 3 {
+                items.append(ContextMenuItem("Split into \(t.pitches.count - 1) Separate Bends") { [weak self] in sel(); self?.splitSelectedIntoBends() })
+            }
             let isVocal = model.instrumentation.indices.contains(loc.track) &&
                 (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)
             if isVocal {
