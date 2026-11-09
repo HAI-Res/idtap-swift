@@ -60,6 +60,15 @@ struct EditorCommands: Commands {
                 }
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
+            Button("Transcribe Recording…") {
+                // The New Transcription sheet with the model box ticked (docs/model-integration.md).
+                if let window {
+                    Task { await window.showLibrary(); window.newTranscriptionWithModel = true; window.showNewTranscription = true }
+                } else {
+                    openWindow(value: WindowContent.library(token: UUID()))
+                }
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option, .shift])
             Button("Add Recording…") {
                 guard let doc = document, let url = RecordingPicker.choose() else { return }
                 Task { await doc.addRecording(from: url) }
@@ -326,6 +335,64 @@ struct RootView: View {
               abs((d2?.piece?.model?.durTot ?? 0) - 24) < 0.1 && d2?.recordingFileName != nil)
         check("raga and Sa as asked (\(d2?.piece?.model?.raga.name ?? "-"), \(d2?.piece?.model?.raga.fundamental ?? -1))",
               d2?.piece?.model?.raga.name == "Bhairavi" && abs((d2?.piece?.model?.raga.fundamental ?? 0) - 233) < 1e-6)
+        exit(ok ? 0 : 1)
+    }
+
+    /// IDTAP_TRANSCRIBE_TEST: File ▸ Transcribe Recording… brings up the sheet with the model
+    /// box ticked; the model helper runs on the recording with the pinned settings, reports
+    /// progress, and its transcription opens as a file on this Mac with the recording attached
+    /// and sung trajectories in it. A second run is cancelled partway and leaves nothing behind.
+    /// Exit 0 if every step held.
+    @MainActor static func transcribeTest(app: AppModel, window: WindowModel, audio: URL) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("transcribe: \(cond ? "ok  " : "FAIL") \(step)") }
+        check("the model is set up (\(ModelSetup.problem() ?? "yes"))", ModelSetup.problem() == nil)
+        check("the helper ships in the app (\(ModelSetup.helper?.path ?? "-"))", ModelSetup.helper != nil)
+        // The menu item's sheet (its file panel is skipped under this test), then closed again.
+        await window.showLibrary()
+        window.newTranscriptionWithModel = true
+        window.showNewTranscription = true
+        try? await Task.sleep(for: .milliseconds(800))
+        check("Transcribe Recording… shows its sheet", window.nsWindow?.attachedSheet != nil && !window.newTranscriptionWithModel)
+        window.showNewTranscription = false
+        try? await Task.sleep(for: .milliseconds(500))
+        // A full run, as the sheet does it.
+        let before = app.local.items.count
+        let t = ModelTranscriber()
+        let start = Date()
+        t.start(audio: audio, title: "Scripted transcription", raga: "Bilawal", female: false, tonic: nil)
+        var sawProgress = false
+        while t.isRunning { sawProgress = sawProgress || t.done > 0; try? await Task.sleep(for: .milliseconds(200)) }
+        guard case .finished(let out) = t.state else { check("it finishes (\(t.state))", false); exit(1) }
+        check("it finishes in \(Int(Date().timeIntervalSince(start))) s, Sa \(t.tonicHz ?? -1) (estimated \(t.tonicEstimated)), \(t.total) phrases",
+              t.total > 0 && t.tonicEstimated)
+        check("progress came in phrase by phrase (\(t.done)/\(t.total))", sawProgress && t.done == t.total)
+        let prov = t.provenance
+        let settings = prov["settings"] as? [String: Any] ?? [:]
+        check("pinned model and settings (\(prov["model"] ?? "-"), rerank \(settings["rerank"] ?? "-"), \(settings["cutter"] ?? "-"))",
+              prov["model"] as? String == "rg_world_tx" && settings["rerank"] as? Int == 0 && settings["cutter"] as? String == "voicing")
+        guard let item = app.local.importFiles([out]).imported.first else { check("it imports", false); exit(1) }
+        try? FileManager.default.removeItem(at: out.deletingLastPathComponent())
+        try? app.local.attachRecording(audio, to: item.url)
+        check("one more file on this Mac (\(app.local.items.count - before))", app.local.items.count == before + 1)
+        await window.open(item.summary)
+        for _ in 0..<80 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        let doc = window.document
+        let sung = doc?.piece?.display.trajectories.filter { !$0.isSilent }.count ?? 0
+        check("it opens editable with \(sung) sung trajectories, playing its recording (\(doc?.recordingFileName ?? "-"))",
+              doc?.isEditable == true && sung > 10 && doc?.recordingFileName != nil)
+        check("Sa is the estimate (\(doc?.piece?.model?.raga.fundamental ?? -1))",
+              abs((doc?.piece?.model?.raga.fundamental ?? 0) - (t.tonicHz ?? -1)) < 0.05)
+        // Cancel partway.
+        let c = ModelTranscriber()
+        c.start(audio: audio, title: "Scripted cancel", raga: "Bilawal", female: false, tonic: 146)
+        for _ in 0..<600 where c.done < 2 && c.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        c.cancel()
+        for _ in 0..<50 where c.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        check("Cancel stops it (\(c.state))", c.state == .cancelled)
+        app.local.reload()
+        check("and adds nothing", app.local.items.count == before + 1)
         exit(ok ? 0 : 1)
     }
 
@@ -723,6 +790,10 @@ struct RootView: View {
             // IDTAP_NEW_TEST=<audio file> (+ IDTAP_LOCAL_LIBRARY_DIR=<scratch folder>): see newTranscriptionTest.
             if let audio = env["IDTAP_NEW_TEST"] {
                 await Self.newTranscriptionTest(app: app, window: window, audio: URL(fileURLWithPath: audio))
+            }
+            // IDTAP_TRANSCRIBE_TEST=<vocal audio> (+ IDTAP_LOCAL_LIBRARY_DIR, IDTAP_MODEL_HOME): see transcribeTest.
+            if let audio = env["IDTAP_TRANSCRIBE_TEST"] {
+                await Self.transcribeTest(app: app, window: window, audio: URL(fileURLWithPath: audio))
             }
             // IDTAP_DOT_SWEEP=<transcription JSON> (+ IDTAP_LOCAL_LIBRARY_DIR): for every shape, drag
             // every dot of one trajectory up, down, left and right through the document's own

@@ -18,3 +18,4 @@ Fixtures/media/
 # Sources/IDTAPAudio/HANDOFF.md). Not committed: they are large, and the web synths use
 # Math.random(), so a committed set would freeze one noise realisation rather than the behaviour.
 /Fixtures/synth/web/
+__pycache__/

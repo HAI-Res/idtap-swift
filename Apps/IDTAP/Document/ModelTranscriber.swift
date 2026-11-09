@@ -1,0 +1,210 @@
+#if os(macOS)
+import Foundation
+import Observation
+
+/// The decoding the app transcribes with, sent to the helper as explicit flags on every run.
+/// Pinned on purpose (docs/model-integration.md): the helper refuses settings that differ from
+/// `<model home>/PINNED.json`, so a change here is a deliberate change in both places.
+struct TranscriptionSettings: Equatable, Sendable {
+    var rerank: Int
+    var cutter: String
+    var overlapSeconds: Double
+    var octaveMargin: Double
+    var device: String
+
+    /// rg_world_tx, greedy, voicing cutter (50 dB gate, in the pinned code), 0.5 s overlap,
+    /// octave check margin 1.25 (min 0.1 s, skip cosine: fixed in the pinned decode_phrase), CPU.
+    static let pinned = TranscriptionSettings(rerank: 0, cutter: "voicing", overlapSeconds: 0.5, octaveMargin: 1.25, device: "cpu")
+
+    var arguments: [String] {
+        ["--rerank", String(rerank), "--cutter", cutter, "--overlap", String(overlapSeconds),
+         "--octave-margin", String(octaveMargin), "--device", device]
+    }
+}
+
+/// Where the model lives on this Mac and what is missing: `~/idtap-model` (or
+/// `IDTAP_MODEL_HOME`) holds the venv, the pinned code and the weights; the helper scripts
+/// ship inside the app (Resources/model, from Tools/model).
+enum ModelSetup {
+    static var home: URL {
+        if let h = ProcessInfo.processInfo.environment["IDTAP_MODEL_HOME"] { return URL(fileURLWithPath: (h as NSString).expandingTildeInPath) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("idtap-model", isDirectory: true)
+    }
+    static var python: URL { home.appendingPathComponent(".venv/bin/python") }
+    static var helper: URL? {
+        if let h = ProcessInfo.processInfo.environment["IDTAP_MODEL_HELPER"] { return URL(fileURLWithPath: h) }
+        return Bundle.main.url(forResource: "idtap_transcribe", withExtension: "py", subdirectory: "model")
+    }
+    /// The one-time setup command, with the setup script that ships in the app.
+    static var setupCommand: String {
+        let script = Bundle.main.url(forResource: "setup", withExtension: "sh", subdirectory: "model")?.path
+            ?? "~/idtap-swift/Tools/model/setup.sh"
+        return "bash '\(script)'"
+    }
+    /// Why transcription cannot run here yet, or nil when everything it needs is in place.
+    static func problem() -> String? {
+        let fm = FileManager.default
+        guard helper.map({ fm.fileExists(atPath: $0.path) }) == true else { return "This copy of IDTAP has no model helper (Resources/model)." }
+        guard fm.isExecutableFile(atPath: python.path),
+              fm.fileExists(atPath: home.appendingPathComponent("PINNED.json").path) else {
+            return "The transcription model isn't set up on this Mac. Run this once in Terminal (it needs ssh access to the cluster):\n\(setupCommand)"
+        }
+        return nil
+    }
+}
+
+/// Runs the model helper on one recording: phase and progress from its JSON events, Cancel,
+/// and the Piece JSON it wrote.
+@Observable
+@MainActor
+final class ModelTranscriber {
+    enum State: Equatable {
+        case idle
+        case running
+        case finished(URL)
+        case failed(String)
+        case cancelled
+    }
+
+    private(set) var state: State = .idle
+    private(set) var phase = ""
+    private(set) var done = 0
+    private(set) var total = 0
+    private(set) var tonicHz: Double?
+    private(set) var tonicEstimated = false
+    /// What the helper reported about the model and settings of the finished run.
+    private(set) var provenance: [String: Any] = [:]
+
+    @ObservationIgnored private var process: Process?
+    @ObservationIgnored private var stdoutBuffer = Data()
+    @ObservationIgnored private var stderrTail = Data()
+    @ObservationIgnored private var errorMessage: String?
+    @ObservationIgnored private var sawDone = false
+    @ObservationIgnored private var cancelRequested = false
+
+    var isRunning: Bool { state == .running }
+
+    /// Start transcribing `audio`. `tonic` nil asks the helper to estimate Sa.
+    func start(audio: URL, title: String, raga: String, female: Bool, tonic: Double?,
+               settings: TranscriptionSettings = .pinned) {
+        guard !isRunning else { return }
+        if let problem = ModelSetup.problem() { state = .failed(problem); return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("idtap-transcribe-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stem = title.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
+        let out = dir.appendingPathComponent((stem.isEmpty ? "Transcription" : stem) + ".json")
+
+        var args = [ModelSetup.helper!.path, "--audio", audio.path, "--out", out.path, "--voice", female ? "F" : "M",
+                    "--title", title, "--raga", raga, "--home", ModelSetup.home.path] + settings.arguments
+        if let tonic { args += ["--tonic", String(tonic)] }
+
+        let p = Process()
+        p.executableURL = ModelSetup.python
+        p.arguments = args
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"   // never write into the app bundle
+        p.environment = env
+        let outPipe = Pipe(), errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        p.standardInput = FileHandle.nullDevice
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let data = h.availableData
+            Task { @MainActor in self?.receive(stdout: data) }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let data = h.availableData
+            Task { @MainActor in self?.receive(stderr: data) }
+        }
+        p.terminationHandler = { [weak self] proc in
+            let status = proc.terminationStatus, reason = proc.terminationReason
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            let rest = outPipe.fileHandleForReading.readDataToEndOfFile()
+            Task { @MainActor in
+                self?.receive(stdout: rest)
+                self?.finish(status: status, signalled: reason == .uncaughtSignal, out: out)
+            }
+        }
+        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]
+        stdoutBuffer = Data(); stderrTail = Data(); errorMessage = nil; sawDone = false; cancelRequested = false
+        do {
+            try p.run()
+            process = p
+            state = .running
+        } catch {
+            state = .failed("Could not start Python (\(ModelSetup.python.path)): \(error.localizedDescription)")
+        }
+    }
+
+    func cancel() {
+        guard isRunning, let process else { return }
+        cancelRequested = true
+        process.terminate()
+    }
+
+    private func receive(stdout data: Data) {
+        guard !data.isEmpty else { return }
+        stdoutBuffer.append(data)
+        while let nl = stdoutBuffer.firstIndex(of: 0x0A) {
+            let line = stdoutBuffer[stdoutBuffer.startIndex..<nl]
+            stdoutBuffer.removeSubrange(stdoutBuffer.startIndex...nl)
+            if let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] { handle(obj) }
+        }
+    }
+
+    private func receive(stderr data: Data) {
+        guard !data.isEmpty else { return }
+        stderrTail.append(data)
+        if stderrTail.count > 8192 { stderrTail.removeFirst(stderrTail.count - 8192) }
+    }
+
+    private func handle(_ e: [String: Any]) {
+        switch e["event"] as? String {
+        case "phase":
+            switch e["phase"] as? String {
+            case "load": phase = "Reading the recording…"
+            case "tonic": phase = "Finding Sa…"
+            case "cut": phase = "Cutting phrases…"
+            case "decode": phase = total > 0 ? "Phrase 1 of \(total)…" : "Transcribing…"
+            default: break
+            }
+        case "tonic":
+            tonicHz = e["hz"] as? Double
+            tonicEstimated = e["estimated"] as? Bool ?? false
+        case "phrases":
+            total = e["total"] as? Int ?? 0
+        case "progress":
+            done = e["done"] as? Int ?? done
+            total = e["total"] as? Int ?? total
+            phase = done < total ? "Phrase \(done + 1) of \(total)…" : "Writing the transcription…"
+        case "done":
+            sawDone = true
+            provenance = e["provenance"] as? [String: Any] ?? [:]
+        case "error":
+            errorMessage = e["message"] as? String
+        default:
+            break
+        }
+    }
+
+    private func finish(status: Int32, signalled: Bool, out: URL) {
+        process = nil
+        // A cancelled or failed run leaves nothing behind (the helper writes OUT.tmp, then renames).
+        let succeeded = !cancelRequested && status == 0 && FileManager.default.fileExists(atPath: out.path)
+        if !succeeded { try? FileManager.default.removeItem(at: out.deletingLastPathComponent()) }
+        if cancelRequested {
+            state = .cancelled
+        } else if status == 0, FileManager.default.fileExists(atPath: out.path) {
+            // (exit 0 with the file in place is success even if the last event line raced the exit)
+            state = .finished(out)
+        } else if let errorMessage {
+            state = .failed(errorMessage)
+        } else {
+            let tail = String(decoding: stderrTail, as: UTF8.self).split(separator: "\n").suffix(6).joined(separator: "\n")
+            state = .failed("The model stopped (\(signalled ? "signal" : "exit") \(status)).\n\(tail)")
+        }
+    }
+}
+#endif

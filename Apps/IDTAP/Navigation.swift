@@ -82,6 +82,8 @@ final class WindowModel: Identifiable {
     var lastError: String?
     /// The New Transcription sheet is up (File ▸ New Transcription…, or the library's button).
     var showNewTranscription = false
+    /// The sheet comes up for File ▸ Transcribe Recording…: model box ticked, file panel open.
+    var newTranscriptionWithModel = false
     #if os(macOS)
     /// The AppKit window, set when the view lands in it.
     @ObservationIgnored weak var nsWindow: NSWindow?

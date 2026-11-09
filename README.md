@@ -80,6 +80,11 @@ prompt; your edits are still kept as a draft, but saving first is safer.)
   recording from your Mac, and opens it, empty, ready to draw. It is saved on this Mac; add or
   replace its recording later with the inspector's **Recording** section (File ▸ Add
   Recording…).
+- **Transcribe a recording with the model** (File ▸ Transcribe Recording…, ⌥⇧⌘N, or the
+  New Transcription sheet's box, for Vocal (M)/(F)): the trajectory model (`rg_world_tx`)
+  transcribes your recording on this Mac, about half a minute per minute of singing, and opens
+  the result with the recording attached. One-time setup, with ssh access to the CSAIL cluster:
+  `bash Tools/model/setup.sh`. See `docs/model-integration.md`.
 - **On this Mac** (the library's second tab): transcription files kept on your Mac, edited
   offline. Import JSON files with File ▸ Import Transcription… (⇧⌘I) or by dropping them on the
   library; ⌘S saves back to the file; right-click ▸ **Upload to swara.studio…** makes a new
