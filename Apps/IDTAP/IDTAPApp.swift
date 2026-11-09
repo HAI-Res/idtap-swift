@@ -355,6 +355,11 @@ struct RootView: View {
         window.showNewTranscription = true
         try? await Task.sleep(for: .milliseconds(800))
         check("Transcribe Recording… shows its sheet", window.nsWindow?.attachedSheet != nil && !window.newTranscriptionWithModel)
+        if let out = ProcessInfo.processInfo.environment["IDTAP_SHEET_SNAPSHOT"], let v = window.nsWindow?.attachedSheet?.contentView,
+           let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+        }
         window.showNewTranscription = false
         try? await Task.sleep(for: .milliseconds(500))
         // A full run, as the sheet does it.

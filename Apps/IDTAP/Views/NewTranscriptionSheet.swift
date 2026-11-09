@@ -86,7 +86,8 @@ struct NewTranscriptionSheet: View {
                     Text("Transcribe the recording with the model")
                     Text(transcribeHint).foregroundStyle(.secondary)
                 }
-                .disabled(recording == nil || !isVocal || transcriber.isRunning)
+                .accessibilityIdentifier("transcribe-with-model")
+                .disabled(transcriber.isRunning)
                 .help("Runs the trajectory model (rg_world_tx, greedy decoding) on this Mac and starts the transcription from its result.")
                 #endif
             }
@@ -130,14 +131,25 @@ struct NewTranscriptionSheet: View {
             // File ▸ Transcribe Recording…: the model box ticked, a vocal instrument, and the file panel up.
             if window.newTranscriptionWithModel {
                 window.newTranscriptionWithModel = false
-                transcribe = true
-                if !isVocal { instrument = .vocalM }
-                // (not under IDTAP_TRANSCRIBE_TEST: a modal panel would wait for a person)
-                if ProcessInfo.processInfo.environment["IDTAP_TRANSCRIBE_TEST"] == nil {
-                    DispatchQueue.main.async { chooseRecording() }
+                transcribe = true          // (onChange below brings up the file panel)
+            }
+        }
+        // The switch always works. On: a vocal instrument, and a recording (the file panel, when
+        // there is none yet; cancelling it turns the switch back off).
+        .onChange(of: transcribe) { _, on in
+            guard on else { return }
+            if !isVocal { instrument = .vocalM }
+            // (not under IDTAP_TRANSCRIBE_TEST: a modal panel would wait for a person)
+            if recording == nil && ProcessInfo.processInfo.environment["IDTAP_TRANSCRIBE_TEST"] == nil {
+                DispatchQueue.main.async {
+                    chooseRecording()
+                    if recording == nil { transcribe = false }
                 }
             }
         }
+        // Off again when what it needs goes: the recording removed, or a non-vocal instrument.
+        .onChange(of: recording) { _, rec in if rec == nil { transcribe = false } }
+        .onChange(of: instrument) { _, _ in if !isVocal { transcribe = false } }
         .onChange(of: transcriber.state) { _, state in transcriberChanged(state) }
         .onDisappear { transcriber.cancel() }
         #endif
@@ -153,7 +165,7 @@ struct NewTranscriptionSheet: View {
 
     #if os(macOS)
     private var transcribeHint: String {
-        if recording == nil { return "Choose a recording first." }
+        if recording == nil { return "Turn it on to choose a vocal recording." }
         if !isVocal { return "For Vocal (M) or Vocal (F) recordings." }
         if let s = recordingSeconds { return "About \(max(1, Int((s * 0.6 / 60).rounded(.up)))) min on this Mac. Solo voice works best." }
         return "About half a minute per minute of singing. Solo voice works best."
