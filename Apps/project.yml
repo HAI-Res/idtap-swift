@@ -32,6 +32,10 @@ targets:
       - path: IDTAP/Resources
         type: folder
         buildPhase: resources
+      # the transcription model helper (docs/model-integration.md), as Resources/model
+      - path: ../Tools/model
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: idtap-swift
         product: IDTAPScore

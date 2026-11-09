@@ -1,0 +1,119 @@
+# Model integration: transcribing a recording inside the app (Mac)
+
+Status: first slice, 2026-11-09. Owner: the "idtap · 2nd claude" session. Raymond decided that
+the first in-app transcription runs on the Mac (`~/agents/STATE.md` §5).
+
+## What the user sees
+
+The New Transcription sheet (⌥⌘N) has a **Transcribe the recording with the model** box. It
+can be ticked once a recording is chosen and the instrument is Vocal (M) or Vocal (F).
+File ▸ Transcribe Recording… opens the sheet with the box already ticked. **Sa** can be typed
+or left to **Estimate from the recording**.
+
+**Create** runs the model on the recording and shows a phase and progress bar ("Finding Sa",
+"Cutting phrases", "Phrase 7 of 25") with **Cancel**. The result is a transcription on this Mac
+with the recording attached, and it opens like any other. The run works offline, and nothing is
+uploaded.
+
+## How it runs
+
+```
+IDTAP.app ──Process──▶ <home>/.venv/bin/python <app>/Resources/model/idtap_transcribe.py …
+                         │  imports the pinned copy of the model code in <home>/tree
+                         │  (transcribe_stem.phrases / decode_phrase, sing_to_idtap.estimate_sa / build_piece)
+                         └▶ stdout: one JSON event per line; writes the Piece JSON to --out
+```
+
+- **CPU by default.** On an M3 Max, a 60 s solo vocal (25 phrases) takes about 35 s warm on
+  either CPU or MPS. Cold, it takes 63 s on CPU and 57 s on MPS. About 60% of the time is the
+  two pyin passes (Sa estimate and voicing cutter), so the GPU barely helps.
+  - Peak memory is 1.5–2 GB; MPS also reserves 4.4 GB of GPU memory.
+  - CPU and MPS output are byte-identical.
+  - `--device mps` exists for testing.
+- **Model home**: `~/idtap-model`, or the `IDTAP_MODEL_HOME` environment variable. It holds:
+  - `.venv/`: Python 3.13 with exact versions (`Tools/model/requirements.txt`; about 900 MB).
+  - `tree/`: the pinned copy of the cluster code (`training/trajectory_transformer`,
+    `dataset/synthetic`, `sing_to_idtap.py`).
+  - `weights/rg_world_tx_weights.pt` (417 MB).
+  - `PINNED.json`: where `tree/` and the weights came from, with sha1s and decoding settings.
+- **First-run setup** is one command, run once on a Mac with `ssh slurm` access:
+  `bash Tools/model/setup.sh`. It makes the venv, then copies the code and weights from the
+  cluster with `model_pin.py update`. The app doesn't download anything itself; when the home
+  is missing it says which command to run.
+- **The code is a pinned copy, not a fork.** The helper only calls the repo's functions. It
+  doesn't reimplement cutting, decoding or Piece building.
+  - Updating is deliberate: `model_pin.py update` copies the cluster code into a staging
+    folder, shows the diff (files added, removed and changed, with a unified diff of each
+    changed .py, and whether the weights changed), and replaces `tree/` and rewrites
+    `PINNED.json` only after you confirm it.
+  - `model_pin.py verify` checks the tree against the pin.
+
+## Decoding settings (pinned in the app)
+
+`TranscriptionSettings.pinned` in the app, sent to the helper as explicit flags on every run:
+
+| Setting | Value | Where it is enforced |
+|---|---|---|
+| model | `rg_world_tx` | weights sha1 in `PINNED.json` |
+| decoding | greedy, `--rerank 0` | flag |
+| phrase cutter | voicing, 50 dB gate | flag; helper asserts `transcribe_stem.V_GATE_DB == 50` |
+| overlap past each phrase | 0.5 s | flag |
+| octave check | margin 1.25, min 0.1 s, skip cosine | margin as a flag; min and skip are fixed inside `decode_phrase` and covered by its sha1 |
+| device | cpu | flag |
+
+The helper also checks that the flags it was given match `PINNED.json`'s `settings`. If a
+cluster default changes, an app run is unaffected until someone re-pins and reviews the diff.
+
+## Helper contract (`Tools/model/idtap_transcribe.py`)
+
+```
+idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga NAME
+                    [--tonic HZ] --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25
+                    [--device cpu] [--home DIR] [--allow-stale-pin]
+```
+
+- **stdout**: JSON lines, one event per line, each with an `event` key.
+  - `{"event":"start","audio_s":60.0,"model":"rg_world_tx","pin":"<tree sha1 prefix>"}`
+  - `{"event":"phase","phase":"load"|"tonic"|"cut"|"decode"}`
+  - `{"event":"tonic","hz":145.6,"estimated":true}`
+  - `{"event":"phrases","total":25}`
+  - `{"event":"progress","done":7,"total":25}`
+  - `{"event":"warning","message":"…"}`
+  - `{"event":"done","out":"…","phrases":25,"trajectories":317,"tonic_hz":145.6,"seconds":34.1}`
+  - `{"event":"error","code":"…","message":"…"}`, then a nonzero exit.
+- stderr is free-form log text; the app keeps its tail for error reports.
+- **Exit codes**:
+  - 0: ok.
+  - 2: bad arguments.
+  - 3: environment (home, tree or weights missing, or an import failed).
+  - 4: stale pin.
+  - 5: audio unreadable or no singing found.
+  - 6: decoding failed.
+- **Output**: Piece JSON from `sing_to_idtap.build_piece`, with `audioID` null and private
+  permissions. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
+  never leaves a half-written file.
+- **Cancel**: the app sends SIGTERM, and Python's default handler exits at once.
+
+## Errors the user can see
+
+| Case | What the app says |
+|---|---|
+| no `<home>/.venv/bin/python` | "The transcription model isn't set up on this Mac. In Terminal: `bash ~/idtap-swift/Tools/model/setup.sh`" |
+| tree or weights missing (code 3) | the helper's message, plus the setup command |
+| stale pin (code 4) | which files differ from the pin; "run `model_pin.py verify` / `update`" |
+| no singing found, or Sa can't be estimated (code 5) | "Couldn't find enough singing to estimate Sa. Type Sa and try again." |
+| anything else | the helper's message and the last lines of its log |
+
+## Later
+
+- **Higher quality**: reranking (`--rerank 4` at T 0.6, about 5× the decode time) becomes an
+  option in the sheet once its sealed check (job 3009444) is in. It needs a pin settings entry
+  and one flag; the event protocol doesn't change.
+- **Speed**: run pyin once and share it between the Sa estimate and the voicing cutter (about
+  10 s per minute of audio). This is a change to shared `transcribe_stem.py` code and isn't
+  assigned yet.
+- **Region re-transcription**: re-run a selected span and merge it into the open piece as one
+  undoable edit.
+- **Packaging**: bundle the venv, or move to Core ML so there's no Python to install. That
+  needs the CQT front end, decoder, grammar mask, pyin cutter and octave check in Swift,
+  checked against the Python output on the dev clips.
