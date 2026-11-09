@@ -1123,6 +1123,7 @@ final class DocumentSession {
                 do {
                     try await engine.loadRecording(url: rec)
                     recordingFileName = rec.lastPathComponent
+                    localRecordingToAnalyse = rec
                     if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
                 } catch {
                     mediaUnavailable = "The recording “\(rec.lastPathComponent)” could not be opened; synths only."
@@ -1132,6 +1133,7 @@ final class DocumentSession {
             isReady = true
             status = mediaUnavailable ?? "Ready"
             startTimer()
+            if let rec = localRecordingToAnalyse { Task { await loadLocalMedia(for: rec) } }
         } catch {
             loadError = "Could not open “\(summary.title)”: \(error.localizedDescription)"
         }
@@ -1139,6 +1141,31 @@ final class DocumentSession {
 
     /// The file name of the recording a transcription on this Mac plays, if it has one.
     var recordingFileName: String?
+    @ObservationIgnored private var localRecordingToAnalyse: URL?
+    /// The spectrogram and melograph of a recording on this Mac are being made.
+    private(set) var isAnalysingRecording = false
+
+    /// Spectrogram and melograph for a recording on this Mac: from the cache, or made in the
+    /// background (swara.studio makes them only for its own recordings; see LocalMedia).
+    func loadLocalMedia(for rec: URL) async {
+        if let c = LocalMedia.cached(for: rec) {
+            spectrogram = c.spectrogram
+            melograph = c.melograph
+            return
+        }
+        isAnalysingRecording = true
+        lastEditMessage = "Making the spectrogram and pitch trace of the recording…"
+        defer { isAnalysingRecording = false }
+        do {
+            let r = try await LocalMedia.analyse(rec)
+            guard recordingFileName == rec.lastPathComponent else { return }      // replaced meanwhile
+            spectrogram = r.spectrogram
+            melograph = r.melograph
+            lastEditMessage = "Spectrogram and pitch trace made on this Mac"
+        } catch {
+            lastEditMessage = "No spectrogram for the recording: \(error.localizedDescription)"
+        }
+    }
 
     /// Add (or replace) the recording of a transcription on this Mac: the audio file is copied
     /// in beside it, plays at once, and the transcription grows to the recording's length if it
@@ -1153,6 +1180,9 @@ final class DocumentSession {
             guard let engine else { return }
             try await engine.loadRecording(url: copy)
             recordingFileName = copy.lastPathComponent
+            spectrogram = nil
+            melograph = nil
+            Task { await loadLocalMedia(for: copy) }
             if let d = engine.recordingDuration {
                 if (piece?.model?.durTot ?? 0) < d - 1e-3 {
                     applyEdit("Fit to recording") { $0.extend(toDuration: d) }

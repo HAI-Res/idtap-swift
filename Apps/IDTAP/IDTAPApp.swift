@@ -338,6 +338,94 @@ struct RootView: View {
         exit(ok ? 0 : 1)
     }
 
+    /// A PNG of the front window, with each timeline's Metal picture pasted in (cacheDisplay
+    /// paints a CAMetalLayer black). False if there is no window.
+    @MainActor @discardableResult static func writeWindowSnapshot(to out: String) -> Bool {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
+              let view = nsw.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            log("snapshot: no window"); return false
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        if let g = NSGraphicsContext(bitmapImageRep: rep) {
+            func timelines(_ v: NSView) -> [IDTAPCanvas.TimelineView] {
+                (v as? IDTAPCanvas.TimelineView).map { [$0] } ?? v.subviews.flatMap(timelines)
+            }
+            let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+            for tv in timelines(view) {
+                guard let img = tv.snapshotImage(scale: scale) else { continue }
+                let r = tv.convert(tv.bounds, to: view)
+                // The rep's context is in points with a bottom-left origin.
+                let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
+                g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
+            }
+            g.flushGraphics()
+        }
+        guard let data = rep.representation(using: .png, properties: [:]) else { log("snapshot: no png"); return false }
+        try? data.write(to: URL(fileURLWithPath: out))
+        log("snapshot: wrote \(out) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+        return true
+    }
+
+    /// IDTAP_LOCAL_MEDIA_TEST=<transcription JSON>, IDTAP_LOCAL_MEDIA_AUDIO=<its recording>
+    /// (+ IDTAP_LOCAL_LIBRARY_DIR): a transcription on this Mac with a recording gets a
+    /// spectrogram (the server's 361 rows, ~15 ms columns) and a melograph made here, in the
+    /// background; reopened, both come from the cache at once. IDTAP_LOCAL_MEDIA_SNAPSHOT=<png>
+    /// pictures it with the spectrogram on. Exit 0 if every step held.
+    @MainActor static func localMediaTest(app: AppModel, window: WindowModel, piece: URL, audio: URL) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("media: \(cond ? "ok  " : "FAIL") \(step)") }
+        guard let item = app.local.importFiles([piece]).imported.first else { check("imported", false); exit(1) }
+        try? app.local.attachRecording(audio, to: item.url)
+        if let rec = LocalLibrary.recordingURL(for: item.url), let key = LocalMedia.key(for: rec) {   // start uncached
+            for ext in ["spec", "melo"] { try? FileManager.default.removeItem(at: LocalMedia.cacheFolder.appendingPathComponent(key + "." + ext)) }
+        }
+        let t0 = Date()
+        await window.open(item.summary)
+        for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let doc = window.document, doc.isReady else { check("it opens", false); exit(1) }
+        for _ in 0..<600 where doc.spectrogram == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        let made: Double = Date().timeIntervalSince(t0)
+        let dur: Double = doc.recordingDuration ?? 0
+        guard let sp = doc.spectrogram, let me = doc.melograph else { check("a spectrogram and melograph are made", false); exit(1) }
+        let shapeOK: Bool = sp.rows == 361 && abs(Double(sp.cols) * 0.015102 - dur) < 0.01 * dur && abs(sp.duration - dur) < 0.05 && me.chunks.count > 5
+        check("made in \(String(format: "%.1f", made)) s: spectrogram \(sp.rows)×\(sp.cols) for \(String(format: "%.1f", dur)) s, melograph \(me.chunks.count) lines", shapeOK)
+        let sa: Double = log2(doc.piece?.model?.raga.fundamental ?? 1)
+        let pts: [SIMDPoint] = me.chunks.flatMap { $0 }
+        let inRange: Int = pts.filter { $0.lf > sa - 1.2 && $0.lf < sa + 2.2 }.count
+        check("the pitch trace sits around the piece's Sa (\(inRange) of \(pts.count) points within Sa−1.2…+2.2 oct)",
+              Double(inRange) > 0.9 * Double(pts.count))
+        check("it says so (\(doc.lastEditMessage ?? "-"))", doc.lastEditMessage?.contains("made on this Mac") == true)
+        if let out = ProcessInfo.processInfo.environment["IDTAP_LOCAL_MEDIA_SNAPSHOT"] {
+            doc.showSpectrogram = true
+            try? await Task.sleep(for: .seconds(1.5))
+            writeWindowSnapshot(to: out)
+            // IDTAP_LOCAL_MEDIA_SERVER=<media-cache folder of the same recording>: the server's
+            // spectrogram in the same view, for comparison (<out>-server.png).
+            if let dir = ProcessInfo.processInfo.environment["IDTAP_LOCAL_MEDIA_SERVER"].map({ URL(fileURLWithPath: $0) }),
+               let shape = (try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("spec_shape.json")))) as? [String: Any],
+               let rc = shape["shape"] as? [Int], let bytes = try? Data(contentsOf: dir.appendingPathComponent("spec_data.u8")) {
+                let ours = doc.spectrogram
+                doc.spectrogram = SpectrogramData(rows: rc[0], cols: rc[1], bytes: bytes, logFreqMin: log2(75), logFreqMax: log2(2400), duration: sp.duration)
+                try? await Task.sleep(for: .seconds(1.5))
+                writeWindowSnapshot(to: out.replacingOccurrences(of: ".png", with: "-server.png"))
+                doc.spectrogram = ours
+            }
+            doc.showSpectrogram = false
+        }
+        // Reopen: from the cache.
+        await window.showLibrary()
+        let t1 = Date()
+        await window.open(item.summary)
+        for _ in 0..<100 where window.document?.isReady != true || window.document?.spectrogram == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        let again: Double = Date().timeIntervalSince(t1)
+        let same: Bool = window.document?.spectrogram?.cols == sp.cols && window.document?.melograph == me
+        check("reopened, it comes from the cache (\(String(format: "%.2f", again)) s, same size)", same && again < 3)
+        exit(ok ? 0 : 1)
+    }
+
     /// IDTAP_TRANSCRIBE_TEST: File ▸ Transcribe Recording… brings up the sheet with the model
     /// box ticked; the model helper runs on the recording with the pinned settings, reports
     /// progress, and its transcription opens as a file on this Mac with the recording attached
@@ -795,6 +883,9 @@ struct RootView: View {
             // IDTAP_NEW_TEST=<audio file> (+ IDTAP_LOCAL_LIBRARY_DIR=<scratch folder>): see newTranscriptionTest.
             if let audio = env["IDTAP_NEW_TEST"] {
                 await Self.newTranscriptionTest(app: app, window: window, audio: URL(fileURLWithPath: audio))
+            }
+            if let piece = env["IDTAP_LOCAL_MEDIA_TEST"], let audio = env["IDTAP_LOCAL_MEDIA_AUDIO"] {
+                await Self.localMediaTest(app: app, window: window, piece: URL(fileURLWithPath: piece), audio: URL(fileURLWithPath: audio))
             }
             // IDTAP_TRANSCRIBE_TEST=<vocal audio> (+ IDTAP_LOCAL_LIBRARY_DIR, IDTAP_MODEL_HOME): see transcribeTest.
             if let audio = env["IDTAP_TRANSCRIBE_TEST"] {
@@ -1577,30 +1668,7 @@ struct RootView: View {
                 }
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
                 await MainActor.run {
-                    guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
-                          let view = nsw.contentView,
-                          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-                        log("snapshot: no window"); exit(2)
-                    }
-                    view.cacheDisplay(in: view.bounds, to: rep)
-                    // cacheDisplay paints a CAMetalLayer black; paste each timeline's own picture.
-                    if let g = NSGraphicsContext(bitmapImageRep: rep) {
-                        func timelines(_ v: NSView) -> [IDTAPCanvas.TimelineView] {
-                            (v as? IDTAPCanvas.TimelineView).map { [$0] } ?? v.subviews.flatMap(timelines)
-                        }
-                        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
-                        for tv in timelines(view) {
-                            guard let img = tv.snapshotImage(scale: scale) else { continue }
-                            let r = tv.convert(tv.bounds, to: view)
-                            // The rep's context is in points with a bottom-left origin.
-                            let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
-                            g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
-                        }
-                        g.flushGraphics()
-                    }
-                    guard let data = rep.representation(using: .png, properties: [:]) else { log("snapshot: no png"); exit(2) }
-                    try? data.write(to: URL(fileURLWithPath: out))
-                    log("snapshot: wrote \(out) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+                    guard Self.writeWindowSnapshot(to: out) else { exit(2) }
                 }
                 exit(0)
                 #endif

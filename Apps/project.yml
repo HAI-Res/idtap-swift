@@ -47,6 +47,8 @@ targets:
         product: IDTAPCanvas
       - package: idtap-swift
         product: IDTAPAPI
+      - package: idtap-swift
+        product: IDTAPAnalysis
     info:
       path: IDTAP/Info-macOS.plist
       properties:
@@ -92,6 +94,8 @@ targets:
         product: IDTAPCanvas
       - package: idtap-swift
         product: IDTAPAPI
+      - package: idtap-swift
+        product: IDTAPAnalysis
     info:
       path: IDTAP/Info-iOS.plist
       properties:
