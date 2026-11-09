@@ -46,6 +46,37 @@ final class JoinedDotsAndSplitTests: XCTestCase {
         assertSettled(piece)
     }
 
+    /// Bend → fixed note at the end of the line: dragging the fixed note's FAR (end) dot moves
+    /// the whole note, so the bend's end follows (and likewise the start dot pulls the bend after).
+    func testEitherDotOfAFixedNoteKeepsBothSidesJoined() throws {
+        var piece = joinedPiece()
+        let g = piece.trajectory(at: loc(1))!.logFreqs[0]
+        let times = piece.dragDotTimes(at: loc(1))
+        try piece.moveDragDot(at: loc(1), dot: 1, time: times[1], logFreq: g + 0.1, options: joined)
+        XCTAssertEqual(piece.trajectory(at: loc(1))!.logFreqs[0], g + 0.1, accuracy: 1e-9)
+        XCTAssertEqual(piece.trajectory(at: loc(0))!.logFreqs[1], g + 0.1, accuracy: 1e-9, "the bend before follows")
+        XCTAssertEqual(piece.trajectory(at: loc(2))!.logFreqs[0], g + 0.1, accuracy: 1e-9, "the bend after follows")
+        try piece.moveDragDot(at: loc(1), dot: 0, time: times[0], logFreq: g - 0.1, options: joined)
+        XCTAssertEqual(piece.trajectory(at: loc(0))!.logFreqs[1], g - 0.1, accuracy: 1e-9)
+        XCTAssertEqual(piece.trajectory(at: loc(2))!.logFreqs[0], g - 0.1, accuracy: 1e-9)
+        assertSettled(piece)
+    }
+
+    /// The same at the very end of a line, with a vibrato as the last note.
+    func testVibratoEndingTheLineKeepsTheBendJoined() throws {
+        var piece = joinedPiece()
+        piece.phraseGrid[0][0].trajectoryGrid[0].removeLast()
+        piece.phraseGrid[0][0].trajectoryGrid[0][1].id = 13
+        piece.phraseGrid[0][0].trajectoryGrid[0].append(Trajectory(id: 12, pitches: [], durTot: 1, fundID12: piece.raga.fundamental, instrumentation: .vocalM))
+        piece.settleAfterEdit()
+        let g = piece.trajectory(at: loc(1))!.logFreqs[0]
+        let times = piece.dragDotTimes(at: loc(1))
+        try piece.moveDragDot(at: loc(1), dot: times.count - 1, time: times.last! + 0.2, logFreq: g + 0.1, options: joined)
+        XCTAssertEqual(piece.trajectory(at: loc(1))!.logFreqs[0], g + 0.1, accuracy: 1e-9)
+        XCTAssertEqual(piece.trajectory(at: loc(0))!.logFreqs[1], g + 0.1, accuracy: 1e-9, "the bend before follows")
+        assertSettled(piece)
+    }
+
     func testWithoutTheOptionTheWebBehaviourIsKept() throws {
         var piece = joinedPiece()
         let g = piece.trajectory(at: loc(0))!.logFreqs[1]
