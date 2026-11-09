@@ -465,6 +465,9 @@ struct RootView: View {
         let settings = prov["settings"] as? [String: Any] ?? [:]
         check("pinned model and settings (\(prov["model"] ?? "-"), rerank \(settings["rerank"] ?? "-"), \(settings["cutter"] ?? "-"))",
               prov["model"] as? String == "rg_world_tx" && settings["rerank"] as? Int == 0 && settings["cutter"] as? String == "voicing")
+        let phrases = (try? ModelTranscriber.dividePhrases(file: out, at: t.phraseStarts)) ?? 0
+        check("divided into a phrase per sung phrase (\(phrases) phrases at \(t.phraseStarts.count) pauses)",
+              t.phraseStarts.count > 0 && phrases == t.phraseStarts.count + 1)
         guard let item = app.local.importFiles([out]).imported.first else { check("it imports", false); exit(1) }
         try? FileManager.default.removeItem(at: out.deletingLastPathComponent())
         try? app.local.attachRecording(audio, to: item.url)
@@ -475,6 +478,18 @@ struct RootView: View {
         let sung = doc?.piece?.display.trajectories.filter { !$0.isSilent }.count ?? 0
         check("it opens editable with \(sung) sung trajectories, playing its recording (\(doc?.recordingFileName ?? "-"))",
               doc?.isEditable == true && sung > 10 && doc?.recordingFileName != nil)
+        if let shot = ProcessInfo.processInfo.environment["IDTAP_TRANSCRIBE_SNAPSHOT"] {
+            check("the spectrogram is on at open", doc?.showSpectrogram == true)
+            for _ in 0..<100 where doc?.spectrogram == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            try? await Task.sleep(for: .seconds(1))
+            writeWindowSnapshot(to: shot)
+        }
+        // The pauses stay silent: every phrase starts with singing, after a silence.
+        if let m = doc?.piece?.model {
+            let ph = m.phraseGrid[0]
+            let silentBefore = ph.dropFirst().indices.filter { i in ph[i - 1].trajectories.last?.id == 12 }.count
+            check("each pause is a silence at the end of its phrase (\(silentBefore) of \(ph.count - 1))", silentBefore == ph.count - 1)
+        }
         check("Sa is the estimate (\(doc?.piece?.model?.raga.fundamental ?? -1))",
               abs((doc?.piece?.model?.raga.fundamental ?? 0) - (t.tonicHz ?? -1)) < 0.05)
         // Cancel partway.

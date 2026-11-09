@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import Observation
+import IDTAPCore
 
 /// The decoding the app transcribes with, sent to the helper as explicit flags on every run.
 /// Pinned on purpose (docs/model-integration.md): the helper refuses settings that differ from
@@ -74,6 +75,21 @@ final class ModelTranscriber {
     private(set) var tonicEstimated = false
     /// What the helper reported about the model and settings of the finished run.
     private(set) var provenance: [String: Any] = [:]
+    /// Where the sung phrases after a pause start (s): the app divides the transcription there.
+    private(set) var phraseStarts: [Double] = []
+
+    /// Divide the helper's transcription (one phrase) at each phrase start, with the editor's own
+    /// phrase-division operation (inside a silence it divides at exactly that time).
+    static func dividePhrases(file: URL, at starts: [Double]) throws -> Int {
+        var piece = Piece.fromJSON(try JSONValue.parse(Data(contentsOf: file)))
+        for t in starts.sorted() {
+            let i = piece.phraseIdxFromTime(t, track: 0)
+            guard i >= 0 else { continue }
+            try piece.insertPhraseDivision(track: 0, phraseIdx: i, at: t)
+        }
+        try piece.toJSON().serializedData().write(to: file, options: .atomic)
+        return piece.phraseGrid.first?.count ?? 0
+    }
 
     @ObservationIgnored private var process: Process?
     @ObservationIgnored private var stdoutBuffer = Data()
@@ -127,7 +143,7 @@ final class ModelTranscriber {
                 self?.finish(status: status, signalled: reason == .uncaughtSignal, out: out)
             }
         }
-        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]
+        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]; phraseStarts = []
         stdoutBuffer = Data(); stderrTail = Data(); errorMessage = nil; sawDone = false; cancelRequested = false
         do {
             try p.run()
@@ -182,6 +198,7 @@ final class ModelTranscriber {
         case "done":
             sawDone = true
             provenance = e["provenance"] as? [String: Any] ?? [:]
+            phraseStarts = (e["phrase_starts"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
         case "error":
             errorMessage = e["message"] as? String
         default:

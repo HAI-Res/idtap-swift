@@ -33,7 +33,7 @@ final class DocumentSession {
     var playheadTime: Double = 0
     var colormap = "viridis" { didSet { savePrefs() } }
     var intensity: Double = 1 { didSet { savePrefs() } }
-    var showSpectrogram = false { didSet { savePrefs() } }   // the web opens without it
+    var showSpectrogram = true { didSet { savePrefs() } }    // on at every open (Raymond, 2026-11-09; the web opens without it)
     var showMelograph = true { didSet { savePrefs() } }
     var showSargamLines = true { didSet { savePrefs() } }
     var showLabels = true { didSet { savePrefs() } }
@@ -163,7 +163,7 @@ final class DocumentSession {
               let p = try? JSONDecoder().decode(DisplayPrefs.self, from: data) else { return }
         playheadStyle = p.playhead == "dotted" ? .dotted : (p.playhead == "none" ? .none : .block)
         colormap = p.colormap; intensity = p.intensity
-        showSpectrogram = p.spectrogram; showMelograph = p.melograph; showSargamLines = p.sargamLines
+        showMelograph = p.melograph; showSargamLines = p.sargamLines   // (the spectrogram is on at every open)
         showLabels = p.labels; showPhonemes = p.phonemes; showMeter = p.meter; followPlayhead = p.follow
     }
 
