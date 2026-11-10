@@ -71,7 +71,7 @@ struct ControlBoxView: View {
                 section("Shape")
                 TrajSelectPanelView(document: document)
 
-                Divider().background(Color(white: 0.4)).padding(.top, 6)
+                Divider().background(WebTheme.hairline).padding(.top, 6)
                 DisclosureGroup(isExpanded: $keysOpen) {
                     InstructionsView().padding(.top, 4)
                 } label: {
@@ -82,7 +82,7 @@ struct ControlBoxView: View {
         }
         .background(WebTheme.panel)
         .foregroundStyle(WebTheme.text)
-        .tint(Color(white: 0.85))
+        .tint(WebTheme.controlTint)
     }
 
     /// One short line: what state the piece is in with respect to saving.
@@ -264,10 +264,10 @@ struct ShapeTile: View {
                                 y: size.height - inset - CGFloat(y) * (size.height - 2 * inset))
                 if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
             }
-            ctx.stroke(path, with: .color(.white), lineWidth: 1.5)
+            ctx.stroke(path, with: .color(WebTheme.text), lineWidth: 1.5)
         }
         .background(selected ? WebTheme.accent.opacity(0.45) : WebTheme.panel)
-        .overlay(Rectangle().stroke(Color(white: 0.83), lineWidth: 1))
+        .overlay(Rectangle().stroke(WebTheme.isMac ? WebTheme.hairline : Color(white: 0.83), lineWidth: 1))
         .overlay(Rectangle().strokeBorder(selected ? WebTheme.accent : .clear, lineWidth: 2.5))
     }
 

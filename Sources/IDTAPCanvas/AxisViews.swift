@@ -76,6 +76,8 @@ public final class TimeAxisView: TimelinePlatformView {
     /// minor ticks between, the loop region as a cycle bar across the top (yellow while the
     /// loop is on, grey while it is off) and the playhead's head. False keeps the web's axis.
     public var macRuler = false { didSet { if macRuler != oldValue { redraw() } } }
+    /// The Mac ruler in light mode: light greys with dark labels.
+    public var rulerLight = false { didSet { if rulerLight != oldValue { redraw() } } }
     /// Where the playhead is, for the Mac ruler's playhead head (nil: none drawn).
     public var playheadTime: Double? { didSet { if playheadTime != oldValue { redraw() } } }
     /// Whether the loop is on: the Mac ruler draws the cycle bar yellow, else grey.
@@ -438,15 +440,23 @@ public final class TimeAxisView: TimelinePlatformView {
     }
 
     private func drawMacRuler(in ctx: CGContext, rect r: CGRect, renderer: TimelineRenderer) {
+        // Greys are written for the dark ruler; light mode maps each to its counterpart.
+        let light = rulerLight
+        func gy(_ dark: CGFloat) -> CGColor {
+            guard light else { return CGColor(gray: dark, alpha: 1) }
+            // Backgrounds (dark ≤ 0.2) become light, lines and text (lighter) become dark.
+            let mapped: CGFloat = dark <= 0.2 ? 0.95 - (dark - 0.08) * 0.8 : max(0.08, 1.02 - dark)
+            return CGColor(gray: mapped, alpha: 1)
+        }
         func line(_ x: CGFloat, _ y0: CGFloat, _ y1: CGFloat, _ gray: CGFloat, width: CGFloat = 1) {
-            ctx.setStrokeColor(CGColor(gray: gray, alpha: 1))
+            ctx.setStrokeColor(gy(gray))
             ctx.setLineWidth(width)
             ctx.beginPath()
             ctx.move(to: CGPoint(x: x, y: y0))
             ctx.addLine(to: CGPoint(x: x, y: y1))
             ctx.strokePath()
         }
-        ctx.setFillColor(CGColor(gray: 0.15, alpha: 1))
+        ctx.setFillColor(gy(0.15))
         ctx.fill(r)
         let hasPhrases = phraseStarts?.isEmpty == false
         let ticks = hasPhrases ? CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height / 2) : r
@@ -460,7 +470,7 @@ public final class TimeAxisView: TimelinePlatformView {
             let x1 = min(viewport.x(forTime: range.upperBound, in: ticks), r.maxX + 3)
             let bar = CGRect(x: x0, y: ticks.minY + 1, width: max(x1 - x0, 1), height: ticks.height * 0.6)
             if cycleOn { yellowBar = bar }
-            ctx.setFillColor(cycleOn ? CGColor(red: 0.93, green: 0.75, blue: 0.20, alpha: 1) : CGColor(gray: 0.36, alpha: 1))
+            ctx.setFillColor(cycleOn ? CGColor(red: 0.93, green: 0.75, blue: 0.20, alpha: 1) : gy(0.36))
             ctx.addPath(CGPath(roundedRect: bar, cornerWidth: 2, cornerHeight: 2, transform: nil))
             ctx.fillPath()
             if onRegionChange != nil {
@@ -501,7 +511,7 @@ public final class TimeAxisView: TimelinePlatformView {
             let w = renderer.textWidth(tick.label, size: fontSize)
             guard x + 3 + w <= r.maxX else { continue }
             let at = CGPoint(x: x + 3, y: ticks.minY + 1 + fontSize)
-            renderer.drawText(tick.label, in: ctx, at: at, size: fontSize, color: CGColor(gray: 0.82, alpha: 1), anchor: .leftBaseline)
+            renderer.drawText(tick.label, in: ctx, at: at, size: fontSize, color: gy(0.82), anchor: .leftBaseline)
             // Over the yellow cycle bar the label is dark, cut at the bar's edge, so a label
             // half on the bar reads on both sides.
             if let bar = yellowBar, bar.intersects(CGRect(x: at.x, y: ticks.minY, width: w, height: ticks.height)) {
@@ -511,13 +521,13 @@ public final class TimeAxisView: TimelinePlatformView {
                 ctx.restoreGState()
             }
         }
-        ctx.setFillColor(CGColor(gray: 0.30, alpha: 1))
+        ctx.setFillColor(gy(0.30))
         ctx.fill(CGRect(x: r.minX, y: ticks.maxY - 1, width: r.width, height: 1))
 
         // The phrase row: each phrase named, divided in the track's colour.
         if let starts = phraseStarts, !starts.isEmpty {
             let row = CGRect(x: r.minX, y: ticks.maxY, width: r.width, height: r.maxY - ticks.maxY)
-            ctx.setFillColor(CGColor(gray: 0.19, alpha: 1))
+            ctx.setFillColor(gy(0.19))
             ctx.fill(row)
             for (i, start) in starts.enumerated() {
                 let end = i + 1 < starts.count ? starts[i + 1] : max(phrasesEnd, start)
@@ -525,7 +535,7 @@ public final class TimeAxisView: TimelinePlatformView {
                 let x0 = viewport.x(forTime: start, in: row), x1 = viewport.x(forTime: end, in: row)
                 if i > 0 {
                     // The track's colour, lifted halfway to white so it reads on the dark row.
-                    ctx.setStrokeColor(Self.lifted(phraseDivisionColor))
+                    ctx.setStrokeColor(light ? phraseDivisionColor : Self.lifted(phraseDivisionColor))
                     ctx.setLineWidth(2)
                     ctx.beginPath()
                     ctx.move(to: CGPoint(x: x0, y: row.minY))
@@ -538,14 +548,14 @@ public final class TimeAxisView: TimelinePlatformView {
                 let v0 = max(x0, r.minX), v1 = min(x1, r.maxX)
                 guard renderer.textWidth(text, size: size) + 8 <= v1 - v0 else { continue }
                 renderer.drawText(text, in: ctx, at: CGPoint(x: (v0 + v1) / 2, y: row.midY + size * 0.35),
-                                  size: size, color: CGColor(gray: 0.78, alpha: 1), anchor: .centerBaseline)
+                                  size: size, color: gy(0.78), anchor: .centerBaseline)
             }
         }
         for label in labels where viewport.containsTime(label.time) {
             guard let text = label.text, !text.isEmpty else { continue }
             renderer.drawText(text, in: ctx,
                               at: CGPoint(x: viewport.x(forTime: label.time, in: r) + 3, y: r.maxY - 3),
-                              size: fontSize, color: CGColor(gray: 0.88, alpha: 1), anchor: .leftBaseline)
+                              size: fontSize, color: gy(0.88), anchor: .leftBaseline)
         }
 
         // The playhead: a line through the ruler and a head on the tick row's floor.
@@ -569,7 +579,7 @@ public final class TimeAxisView: TimelinePlatformView {
             ctx.closePath()
             ctx.fillPath()
         }
-        ctx.setFillColor(CGColor(gray: 0.08, alpha: 1))
+        ctx.setFillColor(light ? CGColor(gray: 0.62, alpha: 1) : CGColor(gray: 0.08, alpha: 1))
         ctx.fill(CGRect(x: r.minX, y: r.maxY - 1, width: r.width, height: 1))
     }
 }

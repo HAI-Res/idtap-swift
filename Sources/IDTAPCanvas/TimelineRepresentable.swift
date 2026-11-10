@@ -279,6 +279,7 @@ public struct TimeAxisRepresentable {
     public var onRegionChange: (((Double, Double)?) -> Void)?
     /// The Mac look's dark, Logic-style ruler (see `TimeAxisView.macRuler`).
     public var macRuler: Bool
+    public var rulerLight: Bool
     public var playheadTime: Double?
     public var regionActive: Bool
     public var onContextMenu: ((Double, Double) -> [ContextMenuItem])?
@@ -288,7 +289,7 @@ public struct TimeAxisRepresentable {
                 labels: [DisplayMarker] = [], timeOffset: Double = 0,
                 region: (Double, Double)? = nil,
                 phraseStarts: [Double]? = nil, phrasesEnd: Double = 0, phraseDivisionColor: CGColor? = nil,
-                macRuler: Bool = false, playheadTime: Double? = nil, regionActive: Bool = false,
+                macRuler: Bool = false, rulerLight: Bool = false, playheadTime: Double? = nil, regionActive: Bool = false,
                 onScrub: ((Double) -> Void)? = nil,
                 onRegionChange: (((Double, Double)?) -> Void)? = nil,
                 onContextMenu: ((Double, Double) -> [ContextMenuItem])? = nil,
@@ -296,6 +297,7 @@ public struct TimeAxisRepresentable {
         self.onContextMenu = onContextMenu
         self.onPhraseRowClick = onPhraseRowClick
         self.macRuler = macRuler
+        self.rulerLight = rulerLight
         self.playheadTime = playheadTime
         self.regionActive = regionActive
         self.viewport = viewport
@@ -318,6 +320,7 @@ public struct TimeAxisRepresentable {
         if let c = phraseDivisionColor { v.phraseDivisionColor = c }
         v.timeOffset = timeOffset
         v.macRuler = macRuler
+        v.rulerLight = rulerLight
         v.playheadTime = playheadTime
         v.regionActive = regionActive
         v.onScrub = onScrub

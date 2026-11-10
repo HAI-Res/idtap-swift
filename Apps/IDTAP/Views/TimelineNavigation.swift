@@ -43,6 +43,7 @@ struct SettingsView: View {
     @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
     @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = false
     @AppStorage(BarAppearance.storageKey) private var barAppearance = BarAppearance.defaultValue
+    @AppStorage(ChromeMode.storageKey) private var chromeMode = ChromeMode.defaultValue
 
     var body: some View {
         Form {
@@ -53,6 +54,18 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             } footer: {
                 Text("Mac: a look modelled on Logic Pro, with the transport and position display at the top. swara.studio: the web editor's look, with the player at the bottom. Also in the editor bar's View menu.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Picker("Mode", selection: $chromeMode) {
+                    ForEach(ChromeMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(barAppearance != .mac)
+            } footer: {
+                Text(barAppearance == .mac
+                     ? "Light or dark bars, ruler and panels around the plot. The plot itself stays light. Match System follows the Mac's Appearance setting."
+                     : "Light and dark modes are for the Mac look; the swara.studio look keeps the web's dark chrome.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -120,13 +133,13 @@ struct TimelineScrollBar: View {
             arrow("chevron.right", help: "Scroll right half a view (])") { document.scrollView(byFraction: 0.5) }
         }
         .frame(height: height)
-        .background(Color(white: 0.86))
+        .background(WebTheme.scrollTrack)
     }
 
     private func arrow(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color(white: 0.25))
+                .foregroundStyle(WebTheme.scrollArrow)
                 .frame(width: arrowWidth, height: height)
                 .contentShape(Rectangle())
         }
@@ -163,7 +176,7 @@ struct PitchScrollBar: View {
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Self.debugTrackFrame = $0 }
             step("chevron.down", help: "Down in pitch, half a view") { setTop(position + span / 2, limits, span) }
         }
-        .background(Color(white: 0.86))
+        .background(WebTheme.scrollTrack)
     }
 
     /// Put the view's top `position` below the top of the range (clamped), keeping its height.
@@ -179,7 +192,7 @@ struct PitchScrollBar: View {
     private func step(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color(white: 0.25))
+                .foregroundStyle(WebTheme.scrollArrow)
                 .frame(maxWidth: .infinity).frame(height: 20)
                 .contentShape(Rectangle())
         }
@@ -261,9 +274,9 @@ final class ScrollTrackView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(white: 0.86, alpha: 1).setFill()
+        NSColor(WebTheme.scrollTrack).setFill()
         bounds.fill()
-        NSColor(white: drag == nil ? 0.55 : 0.42, alpha: 1).setFill()
+        NSColor(white: drag == nil ? WebTheme.scrollThumb : WebTheme.scrollThumbHeld, alpha: 1).setFill()
         NSBezierPath(roundedRect: thumbRect, xRadius: 4, yRadius: 4).fill()
     }
 

@@ -14,10 +14,18 @@ struct EditorScreen: View {
     @AppStorage(Inspector.storageKey) private var inspectorShown = true
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
 
+    @AppStorage(ChromeMode.storageKey) private var chromeMode = ChromeMode.defaultValue
+    /// The window's own scheme (the Mac's Appearance), read outside the override below so
+    /// Match System follows it.
+    @Environment(\.colorScheme) private var systemScheme
+
     var body: some View {
-        // Keyed on the look: WebTheme's colours are read when views are built, so a change of
-        // look rebuilds the editor's chrome (the timeline keeps its state in the document).
-        content.id(BarAppearance.current)
+        // Keyed on the look and mode: WebTheme's colours are read when views are built, so a
+        // change rebuilds the editor's chrome (the timeline keeps its state in the document).
+        _ = (appearance, chromeMode, systemScheme)
+        return content
+            .environment(\.colorScheme, WebTheme.isMac ? WebTheme.colorScheme : .dark)
+            .id("\(BarAppearance.current.rawValue)-\(WebTheme.isLight)")
     }
 
     private var isMac: Bool { _ = appearance; return BarAppearance.current == .mac }

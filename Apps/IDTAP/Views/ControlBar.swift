@@ -39,7 +39,7 @@ struct ControlBar: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 58)
-        .background(Color(white: 0.13))
+        .background(WebTheme.controlBar)
         .overlay(alignment: .bottom) { Rectangle().fill(theme.divider).frame(height: 1) }
         .foregroundStyle(theme.text)
         .font(theme.font())
@@ -152,9 +152,9 @@ struct LCDDisplay: View {
     @State private var timeText = ""
     @State private var editingSa = false
 
-    private static let lcd = Color(white: 0.07)
-    private static let digit = Color(white: 0.93)
-    private static let caption = Color(white: 0.55)
+    private static var lcd: Color { WebTheme.g(0.07, 0.97) }
+    private static var digit: Color { WebTheme.g(0.93, 0.08) }
+    private static var caption: Color { WebTheme.g(0.55, 0.45) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -205,12 +205,12 @@ struct LCDDisplay: View {
         }
         .foregroundStyle(Self.digit)
         .background(RoundedRectangle(cornerRadius: 7).fill(Self.lcd))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(white: 0.25), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(WebTheme.g(0.25, 0.70), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 7))
         .fixedSize()
     }
 
-    private var separator: some View { Rectangle().fill(Color(white: 0.2)).frame(width: 1, height: 28) }
+    private var separator: some View { Rectangle().fill(WebTheme.g(0.2, 0.84)).frame(width: 1, height: 28) }
 
     private func field<C: View>(width: CGFloat, caption: String, @ViewBuilder _ content: () -> C) -> some View {
         VStack(spacing: 1) {
@@ -227,7 +227,7 @@ struct LCDDisplay: View {
             let dur = max(document.piece?.duration ?? 1, 0.001)
             let frac = min(max(document.playheadTime / dur, 0), 1)
             ZStack(alignment: .leading) {
-                Color(white: 0.16)
+                WebTheme.g(0.16, 0.86)
                 Rectangle().fill(BarTheme.logicBlue).frame(width: max(2, geo.size.width * frac))
             }
             .contentShape(Rectangle())

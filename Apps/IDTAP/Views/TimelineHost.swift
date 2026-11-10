@@ -62,8 +62,8 @@ struct TimelineHost: View {
     }
 
     /// The zoom boxes at the ends of the ruler: the web's lightgrey, or dark beside the Mac ruler.
-    private var cornerBox: Color { WebTheme.isMac ? Color(white: 0.19) : WebTheme.cornerBox }
-    private var cornerText: Color { WebTheme.isMac ? Color(white: 0.8) : .black }
+    private var cornerBox: Color { WebTheme.corner }
+    private var cornerText: Color { WebTheme.cornerText }
 
     var body: some View {
         let axisWidth: CGFloat = 44
@@ -93,6 +93,7 @@ struct TimelineHost: View {
                                       phrasesEnd: document.piece?.duration ?? 0,
                                       phraseDivisionColor: style.trackColors[document.editingTrack % style.trackColors.count],
                                       macRuler: WebTheme.isMac,
+                                      rulerLight: WebTheme.isLight,
                                       playheadTime: WebTheme.isMac ? document.playheadTime : nil,
                                       regionActive: document.loopEnabled,
                                       onScrub: { t in document.seek(to: t) },
@@ -112,7 +113,7 @@ struct TimelineHost: View {
                 .tip("Time zoom: + shows fewer seconds, − more")
             }
             HStack(spacing: 0) {
-                PitchAxisRepresentable(viewport: document.viewport, style: style,
+                PitchAxisRepresentable(viewport: document.viewport, style: WebTheme.pitchAxisStyle(),
                                        sargamLines: document.piece?.display.sargamLines ?? [])
                     .frame(width: axisWidth)
                 TimelineRepresentable(

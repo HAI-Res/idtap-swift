@@ -27,15 +27,21 @@ struct BarTheme {
     /// Logic's "on" blue.
     static let logicBlue = Color(red: 0.04, green: 0.52, blue: 1.0)
 
-    var background: Color { mac ? Color(white: 0.16) : WebTheme.panel }
-    var control: Color { mac ? Color(white: 0.26) : WebTheme.panel }
-    var controlHover: Color { mac ? Color(white: 0.32) : Color(red: 0x30 / 255, green: 0x3a / 255, blue: 0x32 / 255) }
+    private var light: Bool { mac && WebTheme.isLight }
+    private func g(_ dark: Double, _ lightValue: Double) -> Color { Color(white: light ? lightValue : dark) }
+
+    var background: Color { mac ? g(0.16, 0.90) : WebTheme.panel }
+    var control: Color { mac ? g(0.26, 0.99) : WebTheme.panel }
+    var controlHover: Color { mac ? g(0.32, 0.93) : Color(red: 0x30 / 255, green: 0x3a / 255, blue: 0x32 / 255) }
     var active: Color { mac ? Self.logicBlue : WebTheme.tileSelected }
-    var border: Color { mac ? Color.clear : Color(white: 0.55) }
+    var border: Color { mac ? (light ? Color(white: 0.76) : Color.clear) : Color(white: 0.55) }
     var activeBorder: Color { mac ? Color.clear : Color(white: 0.9) }
-    var text: Color { mac ? Color(white: 0.92) : .white }
-    var secondary: Color { mac ? Color(white: 0.62) : WebTheme.secondaryText }
-    var divider: Color { mac ? Color(white: 0.30) : Color(white: 0.35) }
+    var text: Color { mac ? g(0.92, 0.12) : .white }
+    var secondary: Color { mac ? g(0.62, 0.42) : WebTheme.secondaryText }
+    var divider: Color { mac ? g(0.30, 0.72) : Color(white: 0.35) }
+    /// The zoom sliders' track and fill.
+    var sliderTrack: Color { mac ? g(0.09, 0.80) : Color(white: 0.1) }
+    var sliderFill: Color { mac ? g(0.55, 0.45) : Color(white: 0.7) }
     var corner: CGFloat { mac ? 5 : 0 }
     var height: CGFloat { mac ? 36 : WebTheme.modeTileSize + 4 }
     var controlHeight: CGFloat { mac ? 22 : WebTheme.modeTileSize - 4 }
@@ -81,6 +87,7 @@ struct EditorBar: View {
             HStack(spacing: 4) { editMenu; functionsMenu; viewMenu }
             divider
             tools(named: level == 0)
+            ShapeControl(document: document, theme: theme, named: level < 2, shapes: drawableShapes)
             if document.editMode == .draw { drawControls }
             trackAndString
             Spacer(minLength: 6)
@@ -223,17 +230,6 @@ struct EditorBar: View {
 
     private var drawControls: some View {
         HStack(spacing: 6) {
-            Text("Shape:").foregroundStyle(theme.secondary)
-            BarMenu(theme: theme) {
-                Picker("Shape", selection: $document.drawShapeID) {
-                    ForEach(drawableShapes, id: \.self) { Text(Trajectory.names[$0]).tag($0) }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } label: {
-                Text(Trajectory.names.indices.contains(document.drawShapeID) ? Trajectory.names[document.drawShapeID] : "–")
-            }
-            .tip("The curve new trajectories are drawn with")
             Text("\(document.pendingPoints.count) points").foregroundStyle(theme.secondary).lineLimit(1)
             BarButton(theme: theme, on: false, action: { document.commitPendingPoints() }) { Text("Commit ⏎") }
                 .disabled(document.pendingPoints.count < 2)
@@ -415,13 +411,13 @@ struct ZoomSlider: View {
                 let usable = max(geo.size.width - Self.knob, 1)
                 let x = CGFloat(fraction) * usable
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color(white: theme.mac ? 0.09 : 0.1))
-                        .overlay(Capsule().stroke(Color(white: 0.30), lineWidth: 0.5))
+                    Capsule().fill(theme.sliderTrack)
+                        .overlay(Capsule().stroke(theme.divider, lineWidth: 0.5))
                         .frame(height: 4)
-                    Capsule().fill(Color(white: theme.mac ? 0.55 : 0.7))
+                    Capsule().fill(theme.sliderFill)
                         .frame(width: x + Self.knob / 2, height: 4)
                     Circle()
-                        .fill(Color(white: dragging ? 1 : (hovering ? 0.93 : 0.84)))
+                        .fill(Color(white: dragging ? 1 : (hovering ? 0.96 : (WebTheme.isLight ? 0.99 : 0.84))))
                         .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.45), radius: 1, y: 0.5)
                         .frame(width: Self.knob, height: Self.knob)
@@ -440,6 +436,84 @@ struct ZoomSlider: View {
         }
         .onHover { hovering = $0 }
         .fixedSize()
+    }
+}
+
+/// The trajectory shape in the bar: the selected trajectory's shape (else the one new
+/// trajectories are drawn with) as a small curve and its name. Click for the shapes; picking
+/// one changes the selected trajectory and is used for the next one drawn.
+struct ShapeControl: View {
+    @Bindable var document: DocumentSession
+    let theme: BarTheme
+    let named: Bool
+    let shapes: [Int]
+    @State private var open = false
+    @State private var hovered: Int?
+
+    private var current: Int { document.selectedTrajectory?.id ?? document.drawShapeID }
+    private func name(_ id: Int) -> String { Trajectory.names.indices.contains(id) ? Trajectory.names[id] : "–" }
+
+    var body: some View {
+        BarButton(theme: theme, on: open, action: { open.toggle() }) {
+            HStack(spacing: 5) {
+                ShapeGlyph(id: current, color: open ? .white : theme.text).frame(width: 22, height: 13)
+                if named { Text(name(current)).lineLimit(1) }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(open ? Color.white : theme.secondary)
+            }
+        }
+        .disabled(!document.isEditable)
+        .tip(document.selectedTrajectory == nil
+             ? "Shape: \(name(current)). Choose the curve new trajectories are drawn with; with one trajectory selected it changes its shape."
+             : "Shape of the selected trajectory: \(name(current)). Click to change it.")
+        .popover(isPresented: $open, arrowEdge: .bottom) { palette }
+    }
+
+    private var palette: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(document.selectedTrajectory == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(50), spacing: 4), count: 4), spacing: 4) {
+                ForEach(shapes, id: \.self) { id in
+                    let on = id == current
+                    ShapeGlyph(id: id, color: on ? .white : .primary)
+                        .padding(8)
+                        .frame(width: 50, height: 40)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(on ? BarTheme.logicBlue : (hovered == id ? Color.primary.opacity(0.12) : Color.primary.opacity(0.05))))
+                        .contentShape(Rectangle())
+                        .onHover { inside in if inside { hovered = id } else if hovered == id { hovered = nil } }
+                        .onTapGesture { choose(id) }
+                        .tip(name(id))
+                }
+            }
+            Text(name(hovered ?? current)).font(.system(size: 12, weight: hovered == nil ? .semibold : .regular))
+        }
+        .padding(12)
+    }
+
+    private func choose(_ id: Int) {
+        document.drawShapeID = id
+        if document.selectedTrajectory.map({ $0.id != id }) == true { document.retypeSelected(to: id) }
+        open = false
+    }
+}
+
+/// A shape's curve, as on the inspector's tiles, drawn in `color`.
+struct ShapeGlyph: View {
+    let id: Int
+    var color: Color = .primary
+    var body: some View {
+        Canvas { ctx, size in
+            var path = Path()
+            let n = 32
+            for i in 0...n {
+                let x = Double(i) / Double(n)
+                let y = ShapeTile.sample(id: id, x: x)
+                let p = CGPoint(x: CGFloat(x) * size.width, y: size.height - CGFloat(y) * size.height)
+                if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            }
+            ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        }
     }
 }
 
