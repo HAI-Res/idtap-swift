@@ -1144,17 +1144,26 @@ final class DocumentSession {
     var recordingFileName: String?
     @ObservationIgnored private var localRecordingToAnalyse: URL?
 
-    // MARK: Voice of the recording (Klatt voice preset)
+    // MARK: Voice (Klatt voice preset): the singer's, or the recording's
 
-    /// The voice preset made from this transcription's recording on this Mac, if there is one.
+    /// The singer of this transcription (its `soloist`). Transcriptions on this Mac with the same
+    /// singer share one voice, made from all their recordings together.
+    var singer: String { piece?.model?.soloist?.trimmingCharacters(in: .whitespaces) ?? "" }
+
+    /// Where the voice playing now came from.
+    enum VoiceSource: Equatable { case none, recording, singer(String) }
+    private(set) var voiceSource: VoiceSource = .none
+    /// The voice preset for this transcription: its singer's pooled voice, else one made from its
+    /// recording alone, else nil (IDTAP's default voice).
     private(set) var recordingVoice: VocalVoice?
-    /// Play the vocal tracks in the recording's voice (when there is one) or IDTAP's default voice.
+    /// Play the vocal tracks in that voice, or in IDTAP's default voice (for comparing).
     var useRecordingVoice = true { didSet { applyVoice() } }
+    @ObservationIgnored private var voiceRecording: URL?
     #if os(macOS)
     let voiceMaker = VoicePresetMaker()
     #endif
 
-    /// The vocal tracks get the recording's voice or the default one.
+    /// The vocal tracks get the voice or the default one.
     func applyVoice() {
         guard let engine, let tracks = piece?.score.tracks else { return }
         let v = (useRecordingVoice ? recordingVoice : nil) ?? .neutral
@@ -1164,29 +1173,60 @@ final class DocumentSession {
     }
 
     private func loadRecordingVoice(for rec: URL) {
-        let url = LocalLibrary.voicePresetURL(for: rec)
-        recordingVoice = (try? Data(contentsOf: url)).flatMap { try? VocalVoice.fromPreset($0) }
+        voiceRecording = rec
+        reloadVoice()
+    }
+
+    /// The singer's voice if one was made, else the recording's.
+    func reloadVoice() {
+        let read: (URL) -> VocalVoice? = { url in (try? Data(contentsOf: url)).flatMap { try? VocalVoice.fromPreset($0) } }
+        if !singer.isEmpty, let v = read(LocalLibrary.singerVoiceURL(singer)) {
+            recordingVoice = v; voiceSource = .singer(singer)
+        } else if let rec = voiceRecording, let v = read(LocalLibrary.voicePresetURL(for: rec)) {
+            recordingVoice = v; voiceSource = .recording
+        } else {
+            recordingVoice = nil; voiceSource = .none
+        }
         applyVoice()
     }
 
+    /// Label this transcription with its singer (an undoable edit; ⌘S saves it) and switch to that
+    /// singer's voice, if there is one.
+    func setSinger(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespaces)
+        guard clean != singer else { return }
+        applyEdit("Singer") { $0.soloist = clean.isEmpty ? nil : clean }
+        reloadVoice()
+    }
+
     #if os(macOS)
-    /// Make the voice preset of this transcription's recording (two-pass Klatt predictor, pass 1,
-    /// after hum removal), keep it beside the recording and play the vocal tracks in it.
+    /// The recordings Make Voice would use: every saved transcription on this Mac labelled with
+    /// this singer, plus this one's (whose label may not be saved yet).
+    var voiceRecordings: [URL] {
+        var recs = singer.isEmpty ? [] : LocalLibrary.recordings(ofSinger: singer)
+        if let rec = voiceRecording, !recs.contains(where: { $0.standardizedFileURL == rec.standardizedFileURL }) { recs.append(rec) }
+        return recs
+    }
+
+    /// Make the voice (two-pass Klatt predictor, pass 1, after hum removal): with a singer, from
+    /// all their recordings pooled, kept as the singer's voice; without, from this recording alone.
     func makeRecordingVoice() async {
-        guard let file = localFileURL, let rec = LocalLibrary.recordingURL(for: file) else {
-            lastEditMessage = "A voice is made from the recording of a transcription on this Mac."
+        guard voiceRecording != nil else {
+            lastEditMessage = "A voice is made from the recordings of transcriptions on this Mac."
             return
         }
-        let out = LocalLibrary.voicePresetURL(for: rec)
-        voiceMaker.start(recording: rec, name: summary.title, out: out)
+        let recs = voiceRecordings
+        let out = singer.isEmpty ? LocalLibrary.voicePresetURL(for: voiceRecording!) : LocalLibrary.singerVoiceURL(singer)
+        voiceMaker.start(recordings: recs, name: singer.isEmpty ? summary.title : singer, out: out)
         while voiceMaker.isRunning { try? await Task.sleep(for: .milliseconds(150)) }
         switch voiceMaker.state {
         case .finished(let v):
-            recordingVoice = v
             useRecordingVoice = true
-            applyVoice()
-            lastEditMessage = String(format: "Voice of the recording: open phase %.2f, tilt %.1f dB, tract ×%.2f, bandwidth ×%.2f",
-                                     v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale)
+            reloadVoice()
+            let whose = singer.isEmpty ? "this recording" : "\(singer) (\(recs.count) recording\(recs.count == 1 ? "" : "s"))"
+            lastEditMessage = String(format: "Voice of %@: open phase %.2f, tilt %.1f dB, tract ×%.2f, bandwidth ×%.2f, from %d stretches of singing",
+                                     whose, v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale, voiceMaker.chunks)
+                + (voiceMaker.tooLittleSinging ? ". Under ~2 minutes of singing: tilt and bandwidth are rough; label more recordings with this singer." : "")
         case .failed(let msg):
             lastEditMessage = msg
         default:

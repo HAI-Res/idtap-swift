@@ -266,6 +266,10 @@ final class VoicePresetMaker {
     enum State: Equatable { case idle, running, finished(VocalVoice), failed(String) }
     private(set) var state: State = .idle
     private(set) var phase = ""
+    /// 4 s stretches of singing the voice was made from, and whether that is too few for tilt and
+    /// bandwidth to mean much (under ~2 minutes of singing; idtap_voice_preset.LOW_CHUNKS).
+    private(set) var chunks = 0
+    private(set) var tooLittleSinging = false
     var isRunning: Bool { state == .running }
 
     @ObservationIgnored private var process: Process?
@@ -273,14 +277,14 @@ final class VoicePresetMaker {
     @ObservationIgnored private var stderrTail = Data()
     @ObservationIgnored private var errorMessage: String?
 
-    /// Make the preset of `recording`, written to `out` (atsl's preset JSON).
-    func start(recording: URL, name: String, out: URL) {
+    /// Make the preset of `recordings` (pooled: one singer), written to `out` (atsl's preset JSON).
+    func start(recordings: [URL], name: String, out: URL) {
         guard !isRunning else { return }
         if let problem = ModelSetup.voiceProblem() { state = .failed(problem); return }
         let p = Process()
         p.executableURL = ModelSetup.voicePython
-        p.arguments = [ModelSetup.voiceHelper!.path, "--audio", recording.path, "--out", out.path, "--name", name,
-                       "--hum-filter", TranscriptionSettings.pinned.humFilter, "--home", ModelSetup.home.path]
+        p.arguments = [ModelSetup.voiceHelper!.path, "--audio"] + recordings.map(\.path)
+            + ["--out", out.path, "--name", name, "--hum-filter", TranscriptionSettings.pinned.humFilter, "--home", ModelSetup.home.path]
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"; env["PYTHONDONTWRITEBYTECODE"] = "1"
         p.environment = env
@@ -315,7 +319,7 @@ final class VoicePresetMaker {
                 }
             }
         }
-        phase = "Starting…"; buffer = Data(); stderrTail = Data(); errorMessage = nil
+        phase = "Starting…"; buffer = Data(); stderrTail = Data(); errorMessage = nil; chunks = 0; tooLittleSinging = false
         do { try p.run(); process = p; state = .running }
         catch { state = .failed("Could not start Python (\(ModelSetup.voicePython.path)): \(error.localizedDescription)") }
     }
@@ -338,6 +342,9 @@ final class VoicePresetMaker {
                 default: break
                 }
             case "error": errorMessage = e["message"] as? String
+            case "done":
+                chunks = e["chunks"] as? Int ?? 0
+                tooLittleSinging = e["low"] as? Bool ?? false
             default: break
             }
         }

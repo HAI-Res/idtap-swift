@@ -486,6 +486,47 @@ struct RootView: View {
         await window.open(item.summary)
         for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
         check("reopened, the voice comes back from beside the recording", window.document?.recordingVoice == v)
+        // IDTAP_VOICE_POOL=<audio>,<audio>…: more recordings of the same singer. The transcription
+        // gets a Singer; Make Voice pools every recording labelled with it into the singer's voice,
+        // which another transcription of that singer then plays in.
+        if let more = ProcessInfo.processInfo.environment["IDTAP_VOICE_POOL"]?.split(separator: ",").map({ URL(fileURLWithPath: String($0)) }),
+           let d2 = window.document {
+            let name = "Test Singer"
+            d2.setSinger(name)
+            await d2.save()
+            check("the Singer label is saved (\(d2.singer)); no singer voice yet, so still the recording's", d2.singer == name && d2.voiceSource == .recording)
+            var others: [LocalLibrary.Item] = []
+            for (k, audio) in more.enumerated() {
+                guard var it = try? app.local.createTranscription(title: "Pool take \(k + 2)", ragaName: "Bilawal", fundamental: 146,
+                                                                   instrument: .vocalM, duration: 10, recording: audio) else { continue }
+                if let data = try? Data(contentsOf: it.url), var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    obj["soloist"] = name
+                    try? JSONSerialization.data(withJSONObject: obj).write(to: it.url, options: .atomic)
+                }
+                app.local.reload()
+                it = app.local.items.first { $0.url == it.url } ?? it
+                others.append(it)
+            }
+            let recs = d2.voiceRecordings
+            check("Make Voice will pool \(recs.count) recordings of \(name)", recs.count == 1 + more.count)
+            await d2.makeRecordingVoice()
+            let pooled = d2.recordingVoice
+            check("pooled into the singer's voice from \(d2.voiceMaker.chunks) stretches (\(d2.lastEditMessage ?? "-"))",
+                  d2.voiceSource == .singer(name) && pooled != nil && pooled != v && d2.voiceMaker.chunks > 0)
+            let made = (try? Data(contentsOf: LocalLibrary.singerVoiceURL(name))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let used = (made?["made_by"] as? [String: Any])?["recordings"] as? [String]
+            check("kept as \(LocalLibrary.singerVoiceURL(name).lastPathComponent), made from \(used?.count ?? 0) recordings", used?.count == recs.count)
+            if let other = others.first {
+                await window.showLibrary()
+                await window.open(other.summary)
+                for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                check("another transcription of \(name) plays in the singer's voice", window.document?.recordingVoice == pooled && window.document?.voiceSource == .singer(name))
+                if let shot = ProcessInfo.processInfo.environment["IDTAP_VOICE_SNAPSHOT"] {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    writeWindowSnapshot(to: shot)
+                }
+            }
+        }
         exit(ok ? 0 : 1)
     }
 

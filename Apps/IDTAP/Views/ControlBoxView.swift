@@ -105,14 +105,22 @@ struct ControlBoxView: View {
     }
 
     #if os(macOS)
-    /// The voice of the recording: IDTAP's Klatt voice moved toward the singer by a voice preset
-    /// (two-pass Klatt predictor, HAI-Res/autotranscribe-synth-loss), made on this Mac.
+    /// The voice: IDTAP's Klatt voice moved toward the singer by a voice preset (two-pass Klatt
+    /// predictor, HAI-Res/autotranscribe-synth-loss), made on this Mac — from all recordings of
+    /// the transcription's Singer pooled, or from this recording alone when it has no singer.
     @ViewBuilder private var voiceRows: some View {
-        row("Voice of the Recording", isOn: $document.useRecordingVoice)
+        SingerField(document: document)
+        let whose: String = {
+            switch document.voiceSource {
+            case .singer(let name): return "Voice of \(name)"
+            default: return "Voice of the Recording"
+            }
+        }()
+        row(whose, isOn: $document.useRecordingVoice)
             .disabled(document.recordingVoice == nil)
             .help(document.recordingVoice == nil
-                  ? "Make a voice from the recording first (the button below)."
-                  : "On: the vocal synth sings in a voice made from this recording. Off: IDTAP's default voice. Switch while playing to compare.")
+                  ? "Make a voice first (the button below)."
+                  : "On: the vocal synth sings in the voice made from the recordings. Off: IDTAP's default voice. Switch while playing to compare.")
         HStack(spacing: 8) {
             if document.voiceMaker.isRunning {
                 ProgressView().controlSize(.small)
@@ -122,10 +130,13 @@ struct ControlBoxView: View {
                     .font(WebTheme.font(10)).foregroundStyle(WebTheme.secondaryText).lineLimit(1)
             }
             Spacer()
+            let n = document.voiceRecordings.count
             Button(document.recordingVoice == nil ? "Make Voice" : "Remake") { Task { await document.makeRecordingVoice() } }
                 .buttonStyle(WebButtonStyle())
                 .disabled(document.voiceMaker.isRunning)
-                .help("Listens to the recording (after removing hum) and moves the vocal synth's voice toward the singer: open phase, tilt, vocal-tract length, formant bandwidths. Uses Jon Myers' two-pass Klatt predictor. A few seconds.")
+                .help(document.singer.isEmpty
+                      ? "Makes a voice from this recording alone (after removing hum). Give the transcription a Singer to pool all their recordings on this Mac: a short take alone gives a rough voice. Uses Jon Myers' two-pass Klatt predictor."
+                      : "Makes \(document.singer)'s voice from all \(n) recording\(n == 1 ? "" : "s") on this Mac labelled \(document.singer) (after removing hum), used by all their transcriptions. About 2 minutes of singing or more gives a steady voice. Uses Jon Myers' two-pass Klatt predictor.")
         }
         .padding(.trailing, 4)
     }
@@ -289,3 +300,36 @@ struct InstructionsView: View {
         }
     }
 }
+
+#if os(macOS)
+/// The transcription's Singer (its soloist): typed, or chosen from the singers already named on
+/// this Mac. Return or leaving the field applies it.
+private struct SingerField: View {
+    @Bindable var document: DocumentSession
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Singer").font(WebTheme.font(11)).foregroundStyle(WebTheme.text)
+            TextField("Name", text: $text)
+                .textFieldStyle(.roundedBorder).font(WebTheme.font(11))
+                .focused($focused)
+                .onSubmit { document.setSinger(text) }
+                .onChange(of: focused) { _, f in if !f { document.setSinger(text) } }
+            let known = LocalLibrary.singers()
+            if !known.isEmpty {
+                Menu {
+                    ForEach(known, id: \.self) { name in Button(name) { text = name; document.setSinger(name) } }
+                } label: { Image(systemName: "chevron.down") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("A singer already named on a transcription on this Mac")
+            }
+        }
+        .padding(.trailing, 4)
+        .help("Who sings in this recording. Transcriptions with the same singer share one voice, made from all their recordings together.")
+        .onAppear { text = document.singer }
+        .onChange(of: document.singer) { _, s in if !focused { text = s } }
+    }
+}
+#endif

@@ -180,7 +180,21 @@ on a recording, with four numbers:
 - **Where it's kept.** The preset JSON is stored beside the recording, as
   `Recordings/<recording>.voice.json`. It includes `made_by`: the atsl commit, the checkpoint
   sha1 and the hum removed.
-- **Using it.** **Voice of the Recording** switches the vocal tracks between the preset and
+- **Singers (pooled voices).** A transcription's **Singer**, its `soloist`, set in the Recording
+  section, groups the transcriptions on this Mac.
+  - With a singer, Make Voice pools the recordings of every transcription labelled with that
+    singer, plus this one, into one voice. Each recording gets its own hum filter, then
+    `singer_preset.py` runs with several `--audio`.
+  - The voice is kept as `Voices/<singer>.voice.json`, and every transcription of that singer
+    plays in it.
+  - Why: the "traj · synth voice" session measured Raymond's three 40 s takes from the same room.
+    Each take alone gives 9–13 chunks, and per-take tilt ranges 2.2–7.0 dB, more than the spread
+    between archive singers. Pooled, it's 34 chunks: open 0.72, tilt 5.3 dB, tract ×1.10,
+    bandwidth ×0.90.
+  - Under 30 chunks (about 2 minutes of singing), the app says tilt and bandwidth are rough.
+  - Pooling is right for one singer in one room and mic chain. Pooling different chains averages
+    them (atsl `TWO_PASS.md` §5).
+- **Using it.** **Voice of <singer>** or **Voice of the Recording** switches the vocal tracks between the preset and
   IDTAP's default voice, and you can switch while it plays to compare.
   - All four fields are used (atsl `trust="recording"`), which is right for playing against the
     recording the preset came from.
