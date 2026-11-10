@@ -171,6 +171,12 @@ final class LocalLibrary {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Where the voice preset of a recording on this Mac is kept: beside it, as
+    /// "<recording file name>.voice.json" (atsl's preset JSON, from VoicePresetMaker).
+    nonisolated static func voicePresetURL(for recording: URL) -> URL {
+        recording.deletingLastPathComponent().appendingPathComponent(recording.lastPathComponent + ".voice.json")
+    }
+
     /// Copy an audio file in as a local transcription's recording (replacing any earlier one)
     /// and return the copy.
     @discardableResult

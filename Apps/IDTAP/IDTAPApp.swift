@@ -1,5 +1,7 @@
 import IDTAPAPI
 import SwiftUI
+import AVFoundation
+import IDTAPAudio
 import IDTAPCore
 import IDTAPCanvas
 
@@ -423,6 +425,67 @@ struct RootView: View {
         let again: Double = Date().timeIntervalSince(t1)
         let same: Bool = window.document?.spectrogram?.cols == sp.cols && window.document?.melograph == me
         check("reopened, it comes from the cache (\(String(format: "%.2f", again)) s, same size)", same && again < 3)
+        exit(ok ? 0 : 1)
+    }
+
+    /// IDTAP_VOICE_TEST=<transcription JSON>, IDTAP_VOICE_AUDIO=<its recording> (+ IDTAP_LOCAL_LIBRARY_DIR):
+    /// a transcription on this Mac with a recording has no voice of its own; Make Voice runs the
+    /// voice helper (hum removal, then atsl pass 1) and plays the vocal track in it; the switch
+    /// goes back to the default voice and returns; reopened, the voice comes back from beside the
+    /// recording. Exit 0 if every step held.
+    @MainActor static func voiceTest(app: AppModel, window: WindowModel, piece: URL, audio: URL) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("voice: \(cond ? "ok  " : "FAIL") \(step)") }
+        check("the voice model is set up (\(ModelSetup.voiceProblem() ?? "yes"))", ModelSetup.voiceProblem() == nil)
+        guard let item = app.local.importFiles([piece]).imported.first else { check("imported", false); exit(1) }
+        try? app.local.attachRecording(audio, to: item.url)
+        await window.open(item.summary)
+        for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let doc = window.document, doc.isReady, let rec = LocalLibrary.recordingURL(for: item.url) else { check("it opens with its recording", false); exit(1) }
+        check("no voice of its own yet", doc.recordingVoice == nil)
+        let t0 = Date()
+        await doc.makeRecordingVoice()
+        guard let v = doc.recordingVoice else { check("Make Voice makes one (\(doc.lastEditMessage ?? "-"))", false); exit(1) }
+        let sane = (0.2...0.95).contains(v.openPhase) && (0...40).contains(v.tiltDb) && (0.6...1.6).contains(v.tractScale) && (0.3...3).contains(v.bandwidthScale)
+        check(String(format: "Make Voice in %.0f s: open %.2f, tilt %.1f dB, tract ×%.2f, bw ×%.2f", Date().timeIntervalSince(t0), v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale), sane)
+        let presetURL = LocalLibrary.voicePresetURL(for: rec)
+        let preset = (try? Data(contentsOf: presetURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let madeBy = preset?["made_by"] as? [String: Any]
+        check("kept beside the recording, with what made it (\(presetURL.lastPathComponent); atsl \((madeBy?["atsl_commit"] as? String)?.prefix(7) ?? "-"), hum \(madeBy?["hum_removed_hz"] ?? "-"))",
+              preset != nil && madeBy?["checkpoint_sha1"] as? String == "16231602d532dda5b7ba796b5537126f0e55d11a")
+        check("the vocal track sings in it", doc.useRecordingVoice)
+        // IDTAP_VOICE_RENDER=<folder>: the transcription's vocal synth in the default voice and in
+        // the recording's voice, offline, as default.wav / recording-voice.wav, for listening.
+        if let dir = ProcessInfo.processInfo.environment["IDTAP_VOICE_RENDER"], let score = doc.piece?.score {
+            var rms: [Double] = []
+            let voices: [(String, VocalVoice)] = [("default", VocalVoice.neutral), ("recording-voice", v)]
+            for (name, voice) in voices {
+                guard let e = try? AudioEngine(sampleRate: 44_100) else { continue }
+                for (i, t) in score.tracks.enumerated() where t.instrument == .vocalMale || t.instrument == .vocalFemale { e.setVoice(track: i, voice) }
+                e.load(score: score)
+                let dur = doc.piece?.duration ?? 10
+                let mono = e.renderOffline(duration: dur)   // (the left channel; the voice is centred)
+                var energy = 0.0
+                for x in mono { energy += Double(x) * Double(x) }
+                rms.append((energy / Double(max(mono.count, 1))).squareRoot())
+                let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".wav")
+                if let fmt = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
+                   let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(mono.count)) {
+                    buf.frameLength = AVAudioFrameCount(mono.count)
+                    mono.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: mono.count) }
+                    try? AVAudioFile(forWriting: url, settings: fmt.settings).write(from: buf)
+                }
+            }
+            check("rendered both voices to \(dir) (RMS \(rms.map { String(format: "%.4f", $0) }))", rms.count == 2 && rms.allSatisfy { $0 > 0 })
+        }
+        doc.useRecordingVoice = false
+        check("the switch goes back to the default voice", !doc.useRecordingVoice && doc.recordingVoice == v)
+        doc.useRecordingVoice = true
+        await window.showLibrary()
+        await window.open(item.summary)
+        for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        check("reopened, the voice comes back from beside the recording", window.document?.recordingVoice == v)
         exit(ok ? 0 : 1)
     }
 
@@ -912,6 +975,9 @@ struct RootView: View {
             }
             if let piece = env["IDTAP_LOCAL_MEDIA_TEST"], let audio = env["IDTAP_LOCAL_MEDIA_AUDIO"] {
                 await Self.localMediaTest(app: app, window: window, piece: URL(fileURLWithPath: piece), audio: URL(fileURLWithPath: audio))
+            }
+            if let piece = env["IDTAP_VOICE_TEST"], let audio = env["IDTAP_VOICE_AUDIO"] {
+                await Self.voiceTest(app: app, window: window, piece: URL(fileURLWithPath: piece), audio: URL(fileURLWithPath: audio))
             }
             // IDTAP_TRANSCRIBE_TEST=<vocal audio> (+ IDTAP_LOCAL_LIBRARY_DIR, IDTAP_MODEL_HOME): see transcribeTest.
             if let audio = env["IDTAP_TRANSCRIBE_TEST"] {

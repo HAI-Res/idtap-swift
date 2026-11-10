@@ -51,6 +51,9 @@ struct ControlBoxView: View {
                         #endif
                     }
                     .padding(.trailing, 4)
+                    #if os(macOS)
+                    if isVocal, document.recordingFileName != nil { voiceRows }
+                    #endif
                 }
 
                 section("Save")
@@ -100,6 +103,33 @@ struct ControlBoxView: View {
             Text("Not saved yet").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
         }
     }
+
+    #if os(macOS)
+    /// The voice of the recording: IDTAP's Klatt voice moved toward the singer by a voice preset
+    /// (two-pass Klatt predictor, HAI-Res/autotranscribe-synth-loss), made on this Mac.
+    @ViewBuilder private var voiceRows: some View {
+        row("Voice of the Recording", isOn: $document.useRecordingVoice)
+            .disabled(document.recordingVoice == nil)
+            .help(document.recordingVoice == nil
+                  ? "Make a voice from the recording first (the button below)."
+                  : "On: the vocal synth sings in a voice made from this recording. Off: IDTAP's default voice. Switch while playing to compare.")
+        HStack(spacing: 8) {
+            if document.voiceMaker.isRunning {
+                ProgressView().controlSize(.small)
+                Text(document.voiceMaker.phase).font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText).lineLimit(1)
+            } else if let v = document.recordingVoice {
+                Text(String(format: "open %.2f · tilt %.1f dB · tract ×%.2f · bw ×%.2f", v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale))
+                    .font(WebTheme.font(10)).foregroundStyle(WebTheme.secondaryText).lineLimit(1)
+            }
+            Spacer()
+            Button(document.recordingVoice == nil ? "Make Voice" : "Remake") { Task { await document.makeRecordingVoice() } }
+                .buttonStyle(WebButtonStyle())
+                .disabled(document.voiceMaker.isRunning)
+                .help("Listens to the recording (after removing hum) and moves the vocal synth's voice toward the singer: open phase, tilt, vocal-tract length, formant bandwidths. Uses Jon Myers' two-pass Klatt predictor. A few seconds.")
+        }
+        .padding(.trailing, 4)
+    }
+    #endif
 
     private func section(_ title: String) -> some View {
         Text(title.uppercased())

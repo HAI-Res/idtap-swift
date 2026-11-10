@@ -235,3 +235,112 @@ final class ModelTranscriber {
     }
 }
 #endif
+
+#if os(macOS)
+import IDTAPAudio
+
+extension ModelSetup {
+    /// The voice model (two-pass Klatt predictor, atsl_pin.py): its own environment, as atsl's
+    /// locked versions differ from the transcription model's.
+    static var voicePython: URL { home.appendingPathComponent("atsl/.venv/bin/python") }
+    static var voiceHelper: URL? {
+        if let h = ProcessInfo.processInfo.environment["IDTAP_VOICE_HELPER"] { return URL(fileURLWithPath: h) }
+        return Bundle.main.url(forResource: "idtap_voice_preset", withExtension: "py", subdirectory: "model")
+    }
+    static func voiceProblem() -> String? {
+        let fm = FileManager.default
+        guard voiceHelper.map({ fm.fileExists(atPath: $0.path) }) == true else { return "This copy of IDTAP has no voice helper (Resources/model)." }
+        guard fm.isExecutableFile(atPath: voicePython.path),
+              fm.fileExists(atPath: home.appendingPathComponent("atsl/ATSL_PINNED.json").path) else {
+            return "The voice model isn't set up on this Mac. In Terminal (needs ssh access to the cluster):\npython3 ~/idtap-swift/Tools/model/atsl_pin.py update"
+        }
+        return nil
+    }
+}
+
+/// Makes a voice preset from a recording with the voice helper (idtap_voice_preset.py): the
+/// two-pass Klatt predictor's pass 1, after hum removal. Same event protocol as the transcriber.
+@Observable
+@MainActor
+final class VoicePresetMaker {
+    enum State: Equatable { case idle, running, finished(VocalVoice), failed(String) }
+    private(set) var state: State = .idle
+    private(set) var phase = ""
+    var isRunning: Bool { state == .running }
+
+    @ObservationIgnored private var process: Process?
+    @ObservationIgnored private var buffer = Data()
+    @ObservationIgnored private var stderrTail = Data()
+    @ObservationIgnored private var errorMessage: String?
+
+    /// Make the preset of `recording`, written to `out` (atsl's preset JSON).
+    func start(recording: URL, name: String, out: URL) {
+        guard !isRunning else { return }
+        if let problem = ModelSetup.voiceProblem() { state = .failed(problem); return }
+        let p = Process()
+        p.executableURL = ModelSetup.voicePython
+        p.arguments = [ModelSetup.voiceHelper!.path, "--audio", recording.path, "--out", out.path, "--name", name,
+                       "--hum-filter", TranscriptionSettings.pinned.humFilter, "--home", ModelSetup.home.path]
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONUNBUFFERED"] = "1"; env["PYTHONDONTWRITEBYTECODE"] = "1"
+        p.environment = env
+        let outPipe = Pipe(), errPipe = Pipe()
+        p.standardOutput = outPipe; p.standardError = errPipe; p.standardInput = FileHandle.nullDevice
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            Task { @MainActor in self?.receive(d) }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            Task { @MainActor in
+                guard let self, !d.isEmpty else { return }
+                self.stderrTail.append(d)
+                if self.stderrTail.count > 4096 { self.stderrTail.removeFirst(self.stderrTail.count - 4096) }
+            }
+        }
+        p.terminationHandler = { [weak self] proc in
+            let status = proc.terminationStatus
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            let rest = outPipe.fileHandleForReading.readDataToEndOfFile()
+            Task { @MainActor in
+                guard let self else { return }
+                self.receive(rest)
+                self.process = nil
+                if status == 0, let data = try? Data(contentsOf: out), let v = try? VocalVoice.fromPreset(data) {
+                    self.state = .finished(v)
+                } else {
+                    let tail = String(decoding: self.stderrTail, as: UTF8.self).split(separator: "\n").suffix(3).joined(separator: "\n")
+                    self.state = .failed(self.errorMessage ?? "Making the voice stopped (exit \(status)).\n\(tail)")
+                }
+            }
+        }
+        phase = "Starting…"; buffer = Data(); stderrTail = Data(); errorMessage = nil
+        do { try p.run(); process = p; state = .running }
+        catch { state = .failed("Could not start Python (\(ModelSetup.voicePython.path)): \(error.localizedDescription)") }
+    }
+
+    func cancel() { process?.terminate() }
+
+    private func receive(_ data: Data) {
+        guard !data.isEmpty else { return }
+        buffer.append(data)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer[buffer.startIndex..<nl]
+            buffer.removeSubrange(buffer.startIndex...nl)
+            guard let e = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { continue }
+            switch e["event"] as? String {
+            case "phase":
+                switch e["phase"] as? String {
+                case "load": phase = "Reading the recording…"
+                case "hum": phase = "Checking for hum…"
+                case "preset": phase = "Listening to the voice…"
+                default: break
+                }
+            case "error": errorMessage = e["message"] as? String
+            default: break
+            }
+        }
+    }
+}
+#endif

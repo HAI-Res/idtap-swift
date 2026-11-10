@@ -150,3 +150,46 @@ pauses and no stray notes.
 - **Packaging**: bundle the venv, or move to Core ML so there's no Python to install. That
   needs the CQT front end, decoder, grammar mask, pyin cutter and octave check in Swift,
   checked against the Python output on the dev clips.
+
+## The voice of the recording (Klatt voice presets)
+
+The vocal synth is IDTAP's Klatt voice (`Sources/IDTAPDSP/src/voices/klatt.cpp`, a port of
+klatt-syn). One generic voice sings every piece. A **voice preset** from Jon Myers' two-pass Klatt
+predictor (HAI-Res/autotranscribe-synth-loss, `docs/VOICE_PRESET.md`) moves it toward the singer
+on a recording, with four numbers:
+
+- **open phase:** 0.7 by default;
+- **tilt:** dB at 3 kHz, 0 by default;
+- **tract scale:** multiplies F1–F6;
+- **bandwidth scale:** multiplies B1–B3.
+
+- **Engine.** `KlattVoice::setVoice`, `idtap_engine_set_voice`, `AudioEngine.setVoice(track:_:)`
+  and `VocalVoice`.
+  - The neutral voice renders sample for sample as before.
+  - Each parameter's effect matches atsl's own render (`klatt_kernel_v4`) to within the test
+    tolerances (`VocalVoiceTests`).
+- **Making a preset.** Recording ▸ **Make Voice** in the inspector. It runs
+  `Tools/model/idtap_voice_preset.py` with the pinned atsl copy in `<home>/atsl`:
+  - the code is `git archive` of `e8c1f59`, its environment comes from atsl's `uv.lock`, and the
+    tied two-pass checkpoint (run 2951084, sha1 `16231602…`) is pinned in `ATSL_PINNED.json`;
+  - check it with `Tools/model/atsl_pin.py verify`; `update` shows changes first;
+  - hum is removed first (`hum_filter.py`), then atsl's `scripts/singer_preset.py` runs on the
+    result: 4 s chunks that are at least half sung, at least two, up to 256;
+  - it needs about 8 s of singing and takes a few seconds;
+  - recordings libsndfile can't read (m4a) are decoded by macOS's `afconvert` first.
+- **Where it's kept.** The preset JSON is stored beside the recording, as
+  `Recordings/<recording>.voice.json`. It includes `made_by`: the atsl commit, the checkpoint
+  sha1 and the hum removed.
+- **Using it.** **Voice of the Recording** switches the vocal tracks between the preset and
+  IDTAP's default voice, and you can switch while it plays to compare.
+  - All four fields are used (atsl `trust="recording"`), which is right for playing against the
+    recording the preset came from.
+- **What to expect.**
+  - In the "traj · synth voice" session's tests, the per-recording preset did not improve
+    synthesis-vs-recording ranking over the default voice (log-mel distance to the stem dropped
+    on 93% of clips; spectral convergence and low-band cosine did not change). Judge it by ear.
+  - All its presets came from separated archive stems. Home recordings and hum are untested,
+    and tilt and tract scale follow the recording chain.
+- **Not bundled.** The checkpoint is Jon's file and stays in the model home. It is never
+  committed or put in the app (STATE.md §5, pending Raymond / Jon).
+- **Later.** Pass 2, the 70 controls every 10 ms, for per-frame vowels and loudness.

@@ -1124,6 +1124,7 @@ final class DocumentSession {
                     try await engine.loadRecording(url: rec)
                     recordingFileName = rec.lastPathComponent
                     localRecordingToAnalyse = rec
+                    loadRecordingVoice(for: rec)
                     if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
                 } catch {
                     mediaUnavailable = "The recording “\(rec.lastPathComponent)” could not be opened; synths only."
@@ -1142,6 +1143,57 @@ final class DocumentSession {
     /// The file name of the recording a transcription on this Mac plays, if it has one.
     var recordingFileName: String?
     @ObservationIgnored private var localRecordingToAnalyse: URL?
+
+    // MARK: Voice of the recording (Klatt voice preset)
+
+    /// The voice preset made from this transcription's recording on this Mac, if there is one.
+    private(set) var recordingVoice: VocalVoice?
+    /// Play the vocal tracks in the recording's voice (when there is one) or IDTAP's default voice.
+    var useRecordingVoice = true { didSet { applyVoice() } }
+    #if os(macOS)
+    let voiceMaker = VoicePresetMaker()
+    #endif
+
+    /// The vocal tracks get the recording's voice or the default one.
+    func applyVoice() {
+        guard let engine, let tracks = piece?.score.tracks else { return }
+        let v = (useRecordingVoice ? recordingVoice : nil) ?? .neutral
+        for (i, t) in tracks.enumerated() where t.instrument == .vocalMale || t.instrument == .vocalFemale {
+            engine.setVoice(track: i, v)
+        }
+    }
+
+    private func loadRecordingVoice(for rec: URL) {
+        let url = LocalLibrary.voicePresetURL(for: rec)
+        recordingVoice = (try? Data(contentsOf: url)).flatMap { try? VocalVoice.fromPreset($0) }
+        applyVoice()
+    }
+
+    #if os(macOS)
+    /// Make the voice preset of this transcription's recording (two-pass Klatt predictor, pass 1,
+    /// after hum removal), keep it beside the recording and play the vocal tracks in it.
+    func makeRecordingVoice() async {
+        guard let file = localFileURL, let rec = LocalLibrary.recordingURL(for: file) else {
+            lastEditMessage = "A voice is made from the recording of a transcription on this Mac."
+            return
+        }
+        let out = LocalLibrary.voicePresetURL(for: rec)
+        voiceMaker.start(recording: rec, name: summary.title, out: out)
+        while voiceMaker.isRunning { try? await Task.sleep(for: .milliseconds(150)) }
+        switch voiceMaker.state {
+        case .finished(let v):
+            recordingVoice = v
+            useRecordingVoice = true
+            applyVoice()
+            lastEditMessage = String(format: "Voice of the recording: open phase %.2f, tilt %.1f dB, tract ×%.2f, bandwidth ×%.2f",
+                                     v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale)
+        case .failed(let msg):
+            lastEditMessage = msg
+        default:
+            break
+        }
+    }
+    #endif
     /// The spectrogram and melograph of a recording on this Mac are being made.
     private(set) var isAnalysingRecording = false
 
@@ -1183,6 +1235,7 @@ final class DocumentSession {
             spectrogram = nil
             melograph = nil
             Task { await loadLocalMedia(for: copy) }
+            loadRecordingVoice(for: copy)
             if let d = engine.recordingDuration {
                 if (piece?.model?.durTot ?? 0) < d - 1e-3 {
                     applyEdit("Fit to recording") { $0.extend(toDuration: d) }
