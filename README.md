@@ -28,8 +28,9 @@ installs it as an ordinary app in `~/Applications`. It takes about five minutes 
 ```bash
 git clone git@github.com:HAI-Res/idtap-swift.git ~/idtap-swift
 cd ~/idtap-swift
-git checkout raymond8        # the branch with the newest app features, including the model
 ```
+
+This gets `main`, which has the app and the model setup.
 
 ### 3. Build and install
 
