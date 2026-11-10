@@ -11,10 +11,8 @@ enum BarAppearance: String, CaseIterable, Identifiable {
     /// The Mac look is the default.
     static let defaultValue = BarAppearance.mac
     /// The current look (IDTAP_BAR_APPEARANCE=web|mac overrides it for scripted snapshots).
-    static var current: BarAppearance {
-        if let e = ProcessInfo.processInfo.environment["IDTAP_BAR_APPEARANCE"].flatMap(BarAppearance.init) { return e }
-        return UserDefaults.standard.string(forKey: storageKey).flatMap(BarAppearance.init) ?? defaultValue
-    }
+    /// Cached (SettingsCache): it is read on every colour lookup.
+    static var current: BarAppearance { SettingsCache.shared.barAppearance }
     var id: String { rawValue }
     var title: String { self == .web ? "swara.studio" : "Mac (Logic-style)" }
 }
@@ -68,7 +66,10 @@ struct EditorBar: View {
     /// caption and shorter sliders ("Snap" always keeps its name); 3 = also no zoom sliders (pinch and the corner
     /// boxes still zoom) and the selection without its "Trajectory:" caption.
     var body: some View {
-        ViewThatFits(in: .horizontal) {
+        let _ = PerfBodies.hit("EditorBar")
+        // Not ViewThatFits: it re-created all four rows on every layout pass, which ran on
+        // every hover, drag frame and zoom step (issue #9). FirstFit keeps them alive.
+        FirstFit {
             row(0); row(1); row(2); row(3)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -97,7 +98,7 @@ struct EditorBar: View {
             dragMode(captioned: level < 2)
             if level < 3 {
                 divider
-                zoomSliders(width: level < 2 ? 64 : 44)
+                ZoomSliders(document: document, theme: theme, width: level < 2 ? 64 : 44)
             }
         }
         .padding(.horizontal, 8)
@@ -363,15 +364,23 @@ struct EditorBar: View {
     }
 
     // MARK: Zoom
+}
 
-    private func zoomSliders(width: CGFloat) -> some View {
+/// The pitch and time zoom sliders. Their own view, so a zoom or scroll (which changes the
+/// viewport they read) re-renders them and not the whole editor bar.
+struct ZoomSliders: View {
+    @Bindable var document: DocumentSession
+    let theme: BarTheme
+    let width: CGFloat
+
+    var body: some View {
         let tl = document.timeSpanLimits, pl = DocumentSession.pitchSpanLimits
         // Right = zoom in: the slider runs over −log(span).
         let time = Binding<Double>(get: { -log(max(document.viewport.timeSpan, 1e-6)) },
                                    set: { document.setTimeSpan(exp(-$0)) })
         let pitch = Binding<Double>(get: { -log(max(document.viewport.logFreqSpan, 1e-6)) },
                                     set: { document.setPitchSpan(exp(-$0)) })
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             ZoomSlider(theme: theme, symbol: "arrow.up.and.down", value: pitch,
                        range: -log(pl.upperBound)...(-log(pl.lowerBound)), width: width)
                 .tip("Pitch zoom: drag right to see fewer octaves, bigger. Click the icon to zoom out step by step. (Also ⌥ pinch, or the − + boxes at the left of the ruler.)")
@@ -403,6 +412,7 @@ struct ZoomSlider: View {
     }
 
     var body: some View {
+        let _ = PerfBodies.hit("ZoomSlider")
         HStack(spacing: 5) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .semibold))
@@ -457,6 +467,7 @@ struct ShapeControl: View {
     private func name(_ id: Int) -> String { Trajectory.names.indices.contains(id) ? Trajectory.names[id] : "–" }
 
     var body: some View {
+        let _ = PerfBodies.hit("ShapeControl")
         BarButton(theme: theme, on: open, action: { open.toggle() }) {
             HStack(spacing: 5) {
                 ShapeGlyph(id: current, color: open ? .white : theme.text).frame(width: 22, height: 13)
@@ -520,6 +531,38 @@ struct ShapeGlyph: View {
     }
 }
 
+/// Shows the first child whose ideal width fits, like ViewThatFits, but keeps every child
+/// alive: the others are laid out at zero size far above the window, so their views keep
+/// their identity (and their state) instead of being rebuilt on each layout pass.
+struct FirstFit: Layout {
+    struct Cache { var chosen = 0 }
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    private func choose(_ width: CGFloat?, _ subviews: Subviews) -> Int {
+        guard let width else { return 0 }
+        for (i, v) in subviews.enumerated() where v.sizeThatFits(.unspecified).width <= width { return i }
+        return max(subviews.count - 1, 0)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        cache.chosen = choose(proposal.width, subviews)
+        let size = subviews[cache.chosen].sizeThatFits(proposal)
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let chosen = choose(bounds.width, subviews)
+        for (i, v) in subviews.enumerated() {
+            if i == chosen {
+                v.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+            } else {
+                v.place(at: CGPoint(x: bounds.minX, y: bounds.minY - 10_000), proposal: .zero)
+            }
+        }
+    }
+}
+
 // MARK: - Pieces
 
 /// A drop-down in the bar: its label and a small chevron, on the bar's control shape.
@@ -532,6 +575,7 @@ struct BarMenu<Content: View, Label: View>: View {
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
+        let _ = PerfBodies.hit("BarMenu")
         Menu {
             content()
         } label: {
@@ -564,6 +608,7 @@ struct BarButton<Label: View>: View {
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
+        let _ = PerfBodies.hit("BarButton")
         Button(action: action) {
             label()
                 .font(theme.font(12, weight: on ? .semibold : .regular))
@@ -592,6 +637,7 @@ struct BarPopUp<Label: View>: View {
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
+        let _ = PerfBodies.hit("BarPopUp")
         Button(action: pop) {
             HStack(spacing: 5) {
                 label().lineLimit(1)

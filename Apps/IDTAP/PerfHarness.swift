@@ -32,6 +32,7 @@ import IDTAPCore
         var latencies: [Double] = []
         var plot = CanvasPerf.Counter(), spectrogram = CanvasPerf.Counter(), axes = CanvasPerf.Counter()
         var cacheBuilds = CanvasPerf.Counter()
+        var bodies: [String: Int] = [:]
         var inputs: Int { latencies.count }
         func pct(_ p: Double) -> Double {
             guard !latencies.isEmpty else { return 0 }
@@ -45,14 +46,23 @@ import IDTAPCore
                           per(plot.count), plot.msEach, per(spectrogram.count), spectrogram.msEach,
                           per(axes.count), axes.msEach, per(cacheBuilds.count), cacheBuilds.msEach)
         }
+        /// SwiftUI bodies run per input, busiest first.
+        var bodyLine: String {
+            let parts = bodies.sorted { $0.value > $1.value }.map { String(format: "%@ %.1f", $0.key, Double($0.value) / Double(max(inputs, 1))) }
+            return "perf:   bodies per input: " + (parts.isEmpty ? "none" : parts.joined(separator: ", "))
+        }
     }
 
     /// Runs `inputs` inputs of one kind, `gap` apart, and collects what they cost.
     static func measure(_ name: String, inputs: Int, gap: Duration = .milliseconds(30),
                         _ input: (Int) -> Void) async -> Result {
+        // IDTAP_PERF_CASES=hover,drag: only the cases whose names contain one of these.
+        if let only = ProcessInfo.processInfo.environment["IDTAP_PERF_CASES"]?.split(separator: ","),
+           !only.contains(where: { name.contains($0) }) { return Result(name: name) }
         await settle()
         try? await Task.sleep(for: .milliseconds(200))
         CanvasPerf.reset()
+        PerfBodies.counts = [:]
         var r = Result(name: name)
         for i in 0..<inputs {
             let t0 = CFAbsoluteTimeGetCurrent()
@@ -63,7 +73,9 @@ import IDTAPCore
         }
         r.plot = CanvasPerf.plot; r.spectrogram = CanvasPerf.spectrogram
         r.axes = CanvasPerf.axes; r.cacheBuilds = CanvasPerf.cacheBuilds
+        r.bodies = PerfBodies.counts
         log(r.line)
+        log(r.bodyLine)
         return r
     }
 
@@ -172,3 +184,10 @@ import IDTAPCore
     }
 }
 #endif
+
+/// How often the main SwiftUI views' bodies run (IDTAP_PERF_TEST reports them per input).
+/// One dictionary increment per body; always on.
+@MainActor enum PerfBodies {
+    static var counts: [String: Int] = [:]
+    static func hit(_ name: String) { counts[name, default: 0] += 1 }
+}

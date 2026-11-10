@@ -28,6 +28,7 @@ struct ControlBar: View {
     static let morePanels: [(String, String)] = [("Analyze", "Analyze"), ("Share", "Share"), ("Download", "Download")]
 
     var body: some View {
+        let _ = PerfBodies.hit("ControlBar")
         HStack(spacing: 10) {
             viewButtons
             Spacer(minLength: 8)
@@ -157,6 +158,7 @@ struct LCDDisplay: View {
     private static var caption: Color { WebTheme.g(0.55, 0.45) }
 
     var body: some View {
+        let _ = PerfBodies.hit("LCDDisplay")
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 field(width: 104, caption: "TIME") {

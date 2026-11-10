@@ -66,6 +66,7 @@ struct TimelineHost: View {
     private var cornerText: Color { WebTheme.cornerText }
 
     var body: some View {
+        let _ = PerfBodies.hit("TimelineHost")
         let axisWidth: CGFloat = 44
         // XAxis.vue stacks a phrase row under the ticks, doubling the axis.
         let phraseStarts = document.piece == nil ? nil : document.phraseStarts

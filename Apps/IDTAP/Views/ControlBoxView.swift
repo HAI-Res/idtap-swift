@@ -12,6 +12,7 @@ struct ControlBoxView: View {
     }
 
     var body: some View {
+        let _ = PerfBodies.hit("ControlBoxView")
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 section("Playback")
@@ -200,6 +201,7 @@ struct TrajSelectPanelView: View {
     }
 
     var body: some View {
+        let _ = PerfBodies.hit("TrajSelectPanelView")
         // The highlighted tile: the selected trajectory's shape, else the shape new trajectories
         // are drawn with.
         let current = document.selectedTrajectory?.id ?? document.drawShapeID

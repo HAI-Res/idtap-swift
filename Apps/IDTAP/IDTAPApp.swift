@@ -976,7 +976,8 @@ struct RootView: View {
                     }
                 } else { check("found a sloped shape", false) }
                 // Tooltips over the AppKit areas and over every bar button.
-                let tips = all(ToolTipView.self, in: content)
+                // Only the ones on screen: the editor bar keeps its narrower rows laid out off-window.
+                let tips = all(ToolTipView.self, in: content).filter { content.bounds.intersects($0.convert($0.bounds, to: content)) }
                 check("hover tooltips over the timeline, pitch bar and overview (\(tips.count))", tips.count >= 3 && tips.allSatisfy { ($0.toolTip ?? "").count >= 4 && $0.bounds.width > 3 && $0.bounds.height > 3 })
                 for t in tips where !(((t.toolTip ?? "").count >= 4 && t.bounds.width > 3 && t.bounds.height > 3)) { log("num:   bad tip \(t.toolTip ?? "nil") \(t.bounds)") }
                 let tipTexts = tips.compactMap(\.toolTip)
