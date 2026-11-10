@@ -8,6 +8,9 @@ import AppKit
 /// inside `TimelineView`; this wrapper only forwards state.
 struct TimelineHost: View {
     @Bindable var document: DocumentSession
+    @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
+    @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
+    @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = false
 
     private var style: CanvasStyle { WebTheme.canvasStyle() }
 
@@ -30,7 +33,7 @@ struct TimelineHost: View {
     }
 
     private var configuration: TimelineConfiguration {
-        TimelineConfiguration(
+        var c = TimelineConfiguration(
             displayPiece: document.piece?.display,
             spectrogram: document.spectrogram,
             melograph: document.melograph,
@@ -46,12 +49,21 @@ struct TimelineHost: View {
             dragHandles: document.dragHandles,
             selectedHandleIndex: document.selectedDot,
             region: document.loopRegion,
-            regionMode: document.editMode == .region,
+            regionMode: false,   // the loop is set by dragging on the ruler
             tooltipText: document.tooltipText,
-            legendText: document.legendText,
+            legendText: nil,   // shown in the mode row instead, off the plot
             pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },
-            wheelScrollingEnabled: document.wheelScrolling)
+            wheelScrollingEnabled: wheelScrolling)
+        c.showsPausedPlayheadLine = !document.isPlaying
+        c.reverseWheelDirection = reverseScroll
+        c.placesTimes = document.isEditable && (document.editMode == .phraseDivisions || document.editMode == .chikaris)
+        if document.editMode == .phraseDivisions { c.timeGuideSnap = { [document] t in document.phraseDivisionTime(at: t) } }
+        return c
     }
+
+    /// The zoom boxes at the ends of the ruler: the web's lightgrey, or dark beside the Mac ruler.
+    private var cornerBox: Color { WebTheme.corner }
+    private var cornerText: Color { WebTheme.cornerText }
 
     var body: some View {
         let axisWidth: CGFloat = 44
@@ -68,17 +80,27 @@ struct TimelineHost: View {
                     Text("−").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                         .onTapGesture { document.zoomVertical(by: 1 / 1.25) }
                 }
-                .font(WebTheme.font(12)).foregroundStyle(.black)
-                .frame(width: axisWidth, height: axisHeight).background(WebTheme.cornerBox)
+                .font(WebTheme.font(12)).foregroundStyle(cornerText)
+                .frame(width: axisWidth, height: axisHeight).background(cornerBox)
+                .tip("Pitch zoom: + shows fewer octaves, − more")
                 TimeAxisRepresentable(viewport: document.viewport, style: style,
                                       labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
                                       timeOffset: document.showRealTime ? (document.piece?.excerpt?.start ?? 0) : 0,
-                                      region: document.loopRegion,
+                                      // The Mac ruler keeps a switched-off loop as a grey cycle bar.
+                                      region: WebTheme.isMac && document.loopEnd > document.loopStart
+                                          ? (document.loopStart, document.loopEnd) : document.loopRegion,
                                       phraseStarts: phraseStarts,
                                       phrasesEnd: document.piece?.duration ?? 0,
                                       phraseDivisionColor: style.trackColors[document.editingTrack % style.trackColors.count],
+                                      macRuler: WebTheme.isMac,
+                                      rulerLight: WebTheme.isLight,
+                                      playheadTime: WebTheme.isMac ? document.playheadTime : nil,
+                                      regionActive: document.loopEnabled,
                                       onScrub: { t in document.seek(to: t) },
-                                      onRegionChange: { r in document.regionChanged(r) })
+                                      onRegionChange: { r in document.regionChanged(r) },
+                                      onContextMenu: { t, tol in document.rulerMenu(time: t, tolerance: tol) },
+                                      onPhraseRowClick: document.editMode == .phraseDivisions && document.isEditable
+                                          ? { t in document.insertPhraseDivision(at: t) } : nil)
                     .frame(height: axisHeight)
                 HStack(spacing: 0) {
                     Text("−").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
@@ -86,11 +108,12 @@ struct TimelineHost: View {
                     Text("+").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                         .onTapGesture { document.zoom(by: 1.5) }
                 }
-                .font(WebTheme.font(12)).foregroundStyle(.black)
-                .frame(width: WebTheme.scrollBar, height: axisHeight).background(WebTheme.cornerBox)
+                .font(WebTheme.font(12)).foregroundStyle(cornerText)
+                .frame(width: WebTheme.scrollBar, height: axisHeight).background(cornerBox)
+                .tip("Time zoom: + shows fewer seconds, − more")
             }
             HStack(spacing: 0) {
-                PitchAxisRepresentable(viewport: document.viewport, style: style,
+                PitchAxisRepresentable(viewport: document.viewport, style: WebTheme.pitchAxisStyle(),
                                        sargamLines: document.piece?.display.sargamLines ?? [])
                     .frame(width: axisWidth)
                 TimelineRepresentable(
@@ -108,6 +131,7 @@ struct TimelineHost: View {
                     onBackgroundClick: { time, lf in document.backgroundClick(time: time, logFreq: lf) },
                     onHover: { t, lf, traj in document.hover(time: t, logFreq: lf, trajectory: traj) },
                     onHandleDragEnd: { h, t, lf in document.endHandleDrag(h, time: t, logFreq: lf) },
+                    onHandleDragMove: { h, t, lf in document.previewHandleDrag(h, time: t, logFreq: lf) },
                     onHandleClick: { h in document.clickHandle(h) },
                     onContextMenu: { t, m, time, lf in document.contextMenu(trajectory: t, marker: m, time: time, logFreq: lf) },
                     onSelectionRect: { ids, extend in
@@ -115,32 +139,40 @@ struct TimelineHost: View {
                     },
                     onRegionChange: { r in document.regionChanged(r) })
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { document.timelinePixelWidth = $0 }
-                // The web's vertical scrollbar column: two step buttons.
-                VStack(spacing: 0) {
-                    Text("▲").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
-                        .onTapGesture { document.stepScrollVertical(0.5) }
-                    Spacer()
-                    Text("▼").frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
-                        .onTapGesture { document.stepScrollVertical(-0.5) }
+                    .areaTooltip("The transcription: pitch goes up, time goes across. What a click does depends on the mode above. Wheel: through time (Shift + wheel: pitch); pinch or ⌘= ⌘− zoom; Space plays.\nTime axis (top): click to move the playhead; the tan row names the phrases. Pitch axis (left): the raga's notes. The +/− corners zoom pitch (left) and time (right).")
+                // The vertical scroll column: ▲ ▼ and a pitch scroll bar between them.
+                PitchScrollBar(document: document)
+                    .frame(width: WebTheme.scrollBar)
+                    .areaTooltip("Move up and down in pitch: ▲ ▼, drag the thumb, or click above or below it.")
+            }
+            // The horizontal navigation row, chosen in Settings: the overview strip or a scroll
+            // bar. Both jump rather than slide.
+            switch navigator {
+            case .overview:
+                HStack(spacing: 0) {
+                    Color(white: 0.5).frame(width: axisWidth)
+                    OverviewStripRepresentable(
+                        viewport: document.viewport,
+                        displayPiece: document.piece?.display,
+                        spectrogram: document.spectrogram,
+                        showsSpectrogram: document.showSpectrogram,
+                        colormap: Colormap(rawValue: document.colormap) ?? .viridis,
+                        intensityPower: document.intensity,
+                        style: style,
+                        onCenterRequest: { t in document.centerViewport(on: t) })
+                        .areaTooltip("The whole piece in miniature. Click to jump there, or drag the box and let go. The gear (top right) switches to a scroll bar.")
+                    Color(white: 0.5).frame(width: WebTheme.scrollBar)
                 }
-                .font(WebTheme.font(9)).foregroundStyle(.black)
-                .frame(width: WebTheme.scrollBar).background(Color(white: 0.83))
+                .frame(height: 44)
+            case .scrollBar:
+                HStack(spacing: 0) {
+                    Color(white: 0.5).frame(width: axisWidth)
+                    TimelineScrollBar(document: document)
+                        .areaTooltip("Move through the piece: drag the thumb, click beside it to page, or use ◀ ▶. The gear (top right) switches back to the overview.")
+                    Color(white: 0.5).frame(width: WebTheme.scrollBar)
+                }
+                .frame(height: TimelineScrollBar.height)
             }
-            // The horizontal scrollbar row: the overview strip, which jumps rather than slides.
-            HStack(spacing: 0) {
-                Color(white: 0.5).frame(width: axisWidth)
-                OverviewStripRepresentable(
-                    viewport: document.viewport,
-                    displayPiece: document.piece?.display,
-                    spectrogram: document.spectrogram,
-                    showsSpectrogram: document.showSpectrogram,
-                    colormap: Colormap(rawValue: document.colormap) ?? .viridis,
-                    intensityPower: document.intensity,
-                    style: style,
-                    onCenterRequest: { t in document.centerViewport(on: t) })
-                Color(white: 0.5).frame(width: WebTheme.scrollBar)
-            }
-            .frame(height: 44)
         }
     }
 }

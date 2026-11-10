@@ -60,9 +60,12 @@ public final class TimelineView: TimelinePlatformView {
     public var spectrogram: SpectrogramData? {
         didSet {
             spectrogramRenderer?.setData(spectrogram)
+            // Once per matrix: a redraw (every scroll step) must not rescan tens of MB.
+            spectrogramMax = Double(spectrogram?.maxValue() ?? 255)
             redraw()
         }
     }
+    private var spectrogramMax: Double = 255
     public var melograph: MelographData? { didSet { redraw() } }
     public var selection: Set<String> = [] { didSet { redraw() } }
     /// Control points to draw for the selected trajectory; dragging one and releasing calls
@@ -70,6 +73,9 @@ public final class TimelineView: TimelinePlatformView {
     public var dragHandles: [DragHandle] = [] { didSet { redraw() } }
     public var handleRadius: CGFloat = 5
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
+    /// Called as a handle is dragged, with the pointer's (time, logFreq), so the app can show
+    /// the edit live; `onHandleDragEnd` still commits it on release.
+    public var onHandleDragMove: ((DragHandle, Double, Double) -> Void)?
     /// A press-and-release on a handle without movement.
     public var onHandleClick: ((DragHandle) -> Void)?
     /// Right-click: the app returns the items for what is under the pointer (trajectory, marker,
@@ -165,6 +171,20 @@ public final class TimelineView: TimelinePlatformView {
     /// When false, scroll-wheel and trackpad scrolling are ignored entirely (default), so
     /// the picture only moves through explicit steps: keys, axis clicks, the overview strip.
     public var wheelScrollingEnabled = false
+    /// Off (default): a trackpad moves the picture with your fingers on both axes, and a pinch
+    /// zooms with them (spread: in; pinch together: out), whatever the Mac's natural-scrolling
+    /// setting. On: all three go the other way (the mouse wheel flips too).
+    public var reverseWheelDirection = false
+    /// For modes that place something at a time (phrase divisions, chikaris): a dashed line
+    /// follows the pointer to show where a click lands, and a click on a curve counts as a
+    /// click on the background, so the curves do not get in the way. A click on a marker still
+    /// goes to the marker (that is how a division is removed); over one the line hides.
+    public var placesTimes = false {
+        didSet { if !placesTimes { timeGuideLayer.isHidden = true } }
+    }
+    private let timeGuideLayer = CAShapeLayer()
+    /// Maps the pointer's time to where the click would really land (nil: hide the guide).
+    public var timeGuideSnap: ((Double) -> Double?)?
     public var wheelStepFraction: Double = 0.25
     /// Pinch: accumulate this much magnification before one discrete zoom step of this factor.
     public var pinchStepThreshold: CGFloat = 0.12
@@ -172,7 +192,9 @@ public final class TimelineView: TimelinePlatformView {
 
     // MARK: - Playhead
 
-    public var playheadTime: Double = 0 { didSet { updatePlayhead() } }
+    /// Only a playhead that moved can pull the viewport after it (`followsPlayhead`); a redraw
+    /// or a viewport change never does, so the view can be navigated away from a paused playhead.
+    public var playheadTime: Double = 0 { didSet { updatePlayhead(follow: playheadTime != oldValue) } }
     public var playheadStyle: PlayheadStyle = .block { didSet { rebuildPlayhead() } }
     /// Seconds between dotted-playhead lines, and how long each takes to fade out.
     public var dotInterval: Double = 0.25
@@ -210,6 +232,11 @@ public final class TimelineView: TimelinePlatformView {
     public var contentLayerForTesting: CALayer? { contentLayer }
     private let overlayLayer = CALayer()
     private let blockPlayheadLayer = CALayer()
+    /// A crisp line at the playhead's exact time while playback is paused, so a click or a seek
+    /// shows where the playhead is (the block covers a whole second; dotted lines fade out).
+    private let playheadLineLayer = CALayer()
+    /// Set by the host while playback is paused. Ignored for `.none`.
+    public var showsPausedPlayheadLine = false { didSet { if showsPausedPlayheadLine != oldValue { updatePlayhead() } } }
     private var dotLayers: [CALayer] = []
     private var lastDotTime: Double = -.infinity
     private var lastBlockSecond: Double = .nan
@@ -268,6 +295,15 @@ public final class TimelineView: TimelinePlatformView {
         blockPlayheadLayer.backgroundColor = style.playheadColor.idtapWithAlpha(style.playheadAlpha)
         blockPlayheadLayer.isHidden = true
         overlayLayer.addSublayer(blockPlayheadLayer)
+        playheadLineLayer.actions = noImplicitActions
+        playheadLineLayer.isHidden = true
+        overlayLayer.addSublayer(playheadLineLayer)
+        timeGuideLayer.actions = noImplicitActions
+        timeGuideLayer.isHidden = true
+        timeGuideLayer.lineWidth = 1.5
+        timeGuideLayer.lineDashPattern = [5, 4]
+        timeGuideLayer.fillColor = nil
+        overlayLayer.addSublayer(timeGuideLayer)
 
         #if canImport(UIKit)
         isOpaque = true
@@ -382,9 +418,17 @@ public final class TimelineView: TimelinePlatformView {
         for sublayer in layer.sublayers ?? [] { disableImplicitActionsRecursively(sublayer) }
     }
 
+    /// Redraws so far and the time spent in them, for performance checks (IDTAP_PERF_TEST).
+    @MainActor public static var redrawStats = (count: 0, seconds: 0.0)
+
     /// One synchronous frame: spectrogram, then the CoreGraphics layers, then the playhead.
     public func redraw() {
         guard bounds.width > 1, bounds.height > 1 else { return }
+        let started = CFAbsoluteTimeGetCurrent()
+        defer {
+            Self.redrawStats.count += 1
+            Self.redrawStats.seconds += CFAbsoluteTimeGetCurrent() - started
+        }
         withoutImplicitAnimations {
             renderSpectrogram()
             if let host = hostingLayer { disableImplicitActionsRecursively(host) }
@@ -401,7 +445,7 @@ public final class TimelineView: TimelinePlatformView {
         }
         spectrogramLayer.isHidden = false
         let shading = SpectrogramShading(power: intensityPower,
-                                         maxValue: Double(spectrogram?.maxValue() ?? 255),
+                                         maxValue: spectrogramMax,
                                          colormap: colormap)
         renderer.render(to: spectrogramLayer, viewport: viewport, shading: shading)
     }
@@ -423,7 +467,7 @@ public final class TimelineView: TimelinePlatformView {
             desc.storageMode = .shared
             if let tex = renderer.device.makeTexture(descriptor: desc),
                renderer.render(into: tex, viewport: viewport,
-                               shading: SpectrogramShading(power: intensityPower, maxValue: Double(data.maxValue()),
+                               shading: SpectrogramShading(power: intensityPower, maxValue: spectrogramMax,
                                                            colormap: colormap),
                                clearColor: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)),
                let pixels = ctx.data {
@@ -614,6 +658,11 @@ public final class TimelineView: TimelinePlatformView {
         withoutImplicitAnimations {
             blockPlayheadLayer.backgroundColor = style.playheadColor.idtapWithAlpha(style.playheadAlpha)
             blockPlayheadLayer.isHidden = playheadStyle != .block
+            // 2 pt of the playhead colour with a 1 pt white edge each side: legible on the light
+            // plot and on a dark spectrogram alike.
+            playheadLineLayer.backgroundColor = style.playheadColor
+            playheadLineLayer.borderColor = CGColor(gray: 1, alpha: 0.85)
+            playheadLineLayer.borderWidth = 1
             for dot in dotLayers { dot.removeFromSuperlayer() }
             dotLayers.removeAll()
             lastDotTime = -.infinity
@@ -624,7 +673,7 @@ public final class TimelineView: TimelinePlatformView {
 
     /// The block playhead moves once per second, to `floor(time)`; the dotted playhead adds a
     /// line every `dotInterval` and fades it out. Nothing here interpolates a position.
-    private func updatePlayhead() {
+    private func updatePlayhead(follow: Bool = false) {
         defer { disableImplicitActionsEverywhere() }
         guard bounds.width > 1 else { return }
         switch playheadStyle {
@@ -647,8 +696,20 @@ public final class TimelineView: TimelinePlatformView {
             withoutImplicitAnimations { blockPlayheadLayer.isHidden = true }
             emitDotIfDue()
         }
-        followPlayheadIfNeeded()
+        // The paused line jumps to each new time; it never travels.
+        let lineVisible = showsPausedPlayheadLine && playheadStyle != .none && viewport.containsTime(playheadTime)
+        withoutImplicitAnimations {
+            playheadLineLayer.isHidden = !lineVisible
+            if lineVisible {
+                let x = viewport.x(forTime: playheadTime, in: bounds)
+                playheadLineLayer.frame = CGRect(x: (x - 2).rounded(), y: bounds.minY, width: 4, height: bounds.height)
+            }
+        }
+        if follow { followPlayheadIfNeeded() }
     }
+
+    /// Whether the paused playhead line is showing, and where (for tests).
+    var playheadLineFrame: CGRect? { playheadLineLayer.isHidden ? nil : playheadLineLayer.frame }
 
     private func emitDotIfDue() {
         guard playheadTime >= lastDotTime + dotInterval || playheadTime < lastDotTime else { return }
@@ -903,7 +964,9 @@ public final class TimelineView: TimelinePlatformView {
     public func performClick(at point: CGPoint) { handleClick(at: point) }
 
     private func handleClick(at point: CGPoint) {
-        if let traj = trajectory(at: point) { onTrajectoryClick?(traj); return }
+        if placesTimes {
+            if let marker = marker(at: point) { onMarkerClick?(marker); return }
+        } else if let traj = trajectory(at: point) { onTrajectoryClick?(traj); return }
         if let marker = marker(at: point) { onMarkerClick?(marker); return }
         let c = coordinates(at: point)
         onBackgroundClick?(c.time, c.logFreq)
@@ -937,6 +1000,33 @@ public final class TimelineView: TimelinePlatformView {
         }
     }
 
+    /// A trackpad pinch of this magnification (positive: fingers spreading). Spreading zooms
+    /// in, pinching together zooms out; the other way round when `reverseWheelDirection` is set.
+    public func pinch(_ magnification: CGFloat, around point: CGPoint?) {
+        let r: CGFloat = reverseWheelDirection ? -1 : 1
+        accumulateMagnification(magnification * r, around: point)
+    }
+
+    #if canImport(AppKit)
+    /// How far a trackpad swipe moves the view (dx: later in time, dy: higher in pitch) so the
+    /// picture follows the fingers: swipe right and the view goes back in time, swipe up and it
+    /// goes down in pitch. `isDirectionInvertedFromDevice` undoes the Mac's natural-scrolling
+    /// setting first, so the fingers decide, not the setting.
+    public static func trackpadCameraMove(_ event: NSEvent, reversed: Bool) -> (dx: CGFloat, dy: CGFloat) {
+        trackpadCameraMove(deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+                           invertedFromDevice: event.isDirectionInvertedFromDevice, reversed: reversed)
+    }
+    #endif
+
+    /// The arithmetic of `trackpadCameraMove(_:reversed:)`, on raw deltas.
+    public static func trackpadCameraMove(deltaX: CGFloat, deltaY: CGFloat, invertedFromDevice inverted: Bool,
+                                          reversed: Bool) -> (dx: CGFloat, dy: CGFloat) {
+        let fingersRight = inverted ? deltaX : -deltaX
+        let fingersUp = inverted ? -deltaY : deltaY
+        let r: CGFloat = reversed ? -1 : 1
+        return (-fingersRight * r, -fingersUp * r)
+    }
+
     public func resetGestureAccumulators() {
         scrollAccumulator = 0
         verticalScrollAccumulator = 0
@@ -950,13 +1040,24 @@ public final class TimelineView: TimelinePlatformView {
         // Deliberately ignores momentum phases: a flick must not keep moving the picture.
         guard wheelScrollingEnabled else { return }
         if event.momentumPhase != [] { return }
-        accumulateScroll(dx: -event.scrollingDeltaX, dy: -event.scrollingDeltaY)
+        if !event.hasPreciseScrollingDeltas {
+            // A mouse wheel reports lines, far below the trackpad threshold: one notch is one step.
+            // The wheel moves through time; Shift + wheel (which macOS sends as a sideways delta)
+            // moves in pitch.
+            let r: CGFloat = reverseWheelDirection ? -1 : 1
+            let time = event.scrollingDeltaY * r, pitch = -event.scrollingDeltaX * r
+            if time != 0 { setViewport(viewport.scrolled(byFraction: (time > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
+            if pitch != 0 { setViewport(viewport.scrolledVertically(byFraction: (pitch > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
+            return
+        }
+        let (dx, dy) = Self.trackpadCameraMove(event, reversed: reverseWheelDirection)
+        accumulateScroll(dx: dx, dy: dy)
         if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }
     }
 
     public override func magnify(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        accumulateMagnification(-event.magnification, around: point)
+        pinch(event.magnification, around: point)
         if event.phase == .ended || event.phase == .cancelled { resetGestureAccumulators() }
     }
 
@@ -1008,8 +1109,12 @@ public final class TimelineView: TimelinePlatformView {
             redrawContentsPublic()
             return
         }
-        guard draggingHandle != nil else { return }
+        guard let h = draggingHandle else { return }
         dragGhost = p
+        if let s0 = dragStart, abs(s0.x - p.x) >= 3 || abs(s0.y - p.y) >= 3 {
+            let c = coordinates(at: p)
+            onHandleDragMove?(h, c.time, c.logFreq)
+        }
         redrawContentsPublic()
     }
 
@@ -1081,7 +1186,40 @@ public final class TimelineView: TimelinePlatformView {
         return menu
     }
 
+    /// Moves the dashed time guide to `point` (hidden over a marker, or with nil).
+    public func moveTimeGuide(to point: CGPoint?) {
+        guard placesTimes, let point, bounds.contains(point), marker(at: point) == nil else {
+            timeGuideLayer.isHidden = true
+            return
+        }
+        var x = point.x
+        if let timeGuideSnap {
+            guard let t = timeGuideSnap(viewport.time(forX: point.x, in: bounds)), viewport.containsTime(t) else {
+                timeGuideLayer.isHidden = true
+                return
+            }
+            x = viewport.x(forTime: t, in: bounds)
+        }
+        withoutImplicitAnimations {
+            let x = x.rounded() + 0.5
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: x, y: bounds.minY))
+            path.addLine(to: CGPoint(x: x, y: bounds.maxY))
+            timeGuideLayer.frame = overlayLayer.bounds
+            timeGuideLayer.path = path
+            timeGuideLayer.strokeColor = style.previewColor
+            timeGuideLayer.isHidden = false
+        }
+    }
+    public var timeGuideShown: Bool { !timeGuideLayer.isHidden }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        moveTimeGuide(to: nil)
+    }
+
     public override func mouseMoved(with event: NSEvent) {
+        moveTimeGuide(to: convert(event.locationInWindow, from: nil))
         guard let onHover else { return }
         let p = convert(event.locationInWindow, from: nil)
         let c = coordinates(at: p)
@@ -1122,8 +1260,10 @@ public final class TimelineView: TimelinePlatformView {
                 beginRegionDrag(at: p)
             }
         case .changed:
-            if draggingHandle != nil {
+            if let h = draggingHandle {
                 dragGhost = p
+                let c = coordinates(at: p)
+                onHandleDragMove?(h, c.time, c.logFreq)
                 redrawContents()
                 return
             }

@@ -33,7 +33,7 @@ final class DocumentSession {
     var playheadTime: Double = 0
     var colormap = "viridis" { didSet { savePrefs() } }
     var intensity: Double = 1 { didSet { savePrefs() } }
-    var showSpectrogram = false { didSet { savePrefs() } }   // the web opens without it
+    var showSpectrogram = true { didSet { savePrefs() } }    // on at every open (Raymond, 2026-11-09; the web opens without it)
     var showMelograph = true { didSet { savePrefs() } }
     var showSargamLines = true { didSet { savePrefs() } }
     var showLabels = true { didSet { savePrefs() } }
@@ -42,16 +42,13 @@ final class DocumentSession {
     var followPlayhead = true { didSet { savePrefs() } }
     /// Time axis labels in recording time (excerpt start added) rather than excerpt time.
     var showRealTime = false
-    /// Scroll wheel / trackpad moves the view (default off, like the web accommodation).
-    var wheelScrolling = UserDefaults.standard.bool(forKey: "studio.swara.idtap.wheelScrolling") {
-        didSet { UserDefaults.standard.set(wheelScrolling, forKey: "studio.swara.idtap.wheelScrolling") }
-    }
+    // Wheel scrolling is an app setting (WheelScrolling.storageKey), read where the timeline is built.
     /// Tracks hidden from the timeline (the web's `track.displaying`).
     var hiddenTracks: Set<Int> = []
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
-    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", region = "Loop region", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
+    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
     /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
     var tooltipText: String?
     /// Pinned legend in the opposite corner: mode, selection, loop.
@@ -68,6 +65,9 @@ final class DocumentSession {
     var playheadReturn = false
     var meterMagnet = false
     var sargamMagnet = true   // EditorComponent opens with sargamMagnetMode on
+    /// Drag: Joined (a dot where two trajectories meet moves both) or Detached (only the
+    /// dragged trajectory, as the web does). The editor bar's Drag menu.
+    var moveJoinedNeighbours = true
     var uniformVowel = false
     var loadedDateModifiedText: String {
         guard let d = loadedDateModified else { return "" }
@@ -79,6 +79,10 @@ final class DocumentSession {
     var pendingPoints: [TrajectoryPoint] = []
     /// Shape id used when committing pending points (Trajectory.names index).
     var drawShapeID: Int = 1
+    /// The Pluck / Dampen checkboxes when nothing is selected: what a newly drawn sitar
+    /// trajectory gets (the web's internalPluckBool, on by default; dampen off).
+    var drawPluck = true
+    var drawDampen = false
     var clipboard: TrajectoryClipboard?
     var editMode: EditMode = .select
     /// Track that background clicks and insertions apply to.
@@ -97,12 +101,35 @@ final class DocumentSession {
     var selectedDot: Int?
     var isDirty = false
     var lastEditMessage: String?
-    @ObservationIgnored private var undoStack: [Piece] = []
-    @ObservationIgnored private var redoStack: [Piece] = []
+    /// One step of the edit history: the model from before (undo) or after (redo) the edit
+    /// called `label`.
+    struct HistoryStep {
+        let label: String
+        let model: Piece
+        let date: Date
+    }
+    /// The most undo steps kept; the oldest go first. Each step is a snapshot of the model,
+    /// which shares storage with its neighbours for the phrases an edit didn't touch, so 200
+    /// steps of a long piece stay in the tens of megabytes, not gigabytes.
+    static let undoLimit = 200
+    /// Edit ▸ Show Edit History (the History sheet).
+    var showHistory = false
+    private(set) var undoStack: [HistoryStep] = []
+    private(set) var redoStack: [HistoryStep] = []
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
+    /// "Undo Drag dot" / "Redo Delete" for the Edit menu.
+    var undoTitle: String { undoStack.last.map { "Undo \($0.label)" } ?? "Undo" }
+    var redoTitle: String { redoStack.last.map { "Redo \($0.label)" } ?? "Redo" }
     var isEditable: Bool { piece?.model != nil }
-    var canSave: Bool { isEditable && summary.canEdit && !summary.id.hasPrefix("local:") && summary.id != DemoPiece.summary.id }
+    var canSave: Bool {
+        guard isEditable else { return false }
+        if localFileURL != nil { return true }
+        return summary.canEdit && !summary.id.hasPrefix("local:") && !DemoPiece.isDemo(summary.id)
+    }
+
+    /// The file behind a piece from the local library ("On this Mac"); ⌘S writes there.
+    var localFileURL: URL? { LocalLibrary.url(forID: summary.id) }
 
     // Transport
     var isPlaying = false
@@ -128,7 +155,19 @@ final class DocumentSession {
         self.client = client
         self.pieces = pieces
         loadPrefs()
+        startAutosave()
+        // One piece plays at a time (as in Logic): another window starting playback pauses this one.
+        playObserver = NotificationCenter.default.addObserver(forName: Self.willPlay, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, note.object as AnyObject? !== self, self.engine?.isPlaying == true else { return }
+                self.togglePlay()
+            }
+        }
     }
+
+    /// Posted with the session about to start playing.
+    static let willPlay = Notification.Name("studio.swara.idtap.willPlay")
+    @ObservationIgnored private var playObserver: NSObjectProtocol?
 
     // MARK: Display prefs
 
@@ -145,7 +184,7 @@ final class DocumentSession {
               let p = try? JSONDecoder().decode(DisplayPrefs.self, from: data) else { return }
         playheadStyle = p.playhead == "dotted" ? .dotted : (p.playhead == "none" ? .none : .block)
         colormap = p.colormap; intensity = p.intensity
-        showSpectrogram = p.spectrogram; showMelograph = p.melograph; showSargamLines = p.sargamLines
+        showMelograph = p.melograph; showSargamLines = p.sargamLines   // (the spectrogram is on at every open)
         showLabels = p.labels; showPhonemes = p.phonemes; showMeter = p.meter; followPlayhead = p.follow
     }
 
@@ -164,15 +203,21 @@ final class DocumentSession {
     /// Runs one model operation with snapshot undo, then rebuilds score and display and hands
     /// the engine the new score at the same musical position.
     func applyEdit(_ label: String, track: Int? = nil, phrases: Set<Int>? = nil, _ op: (inout Piece) throws -> Void) {
-        guard var model = piece?.model else { return }
+        // A live drag preview shows an uncommitted model; the edit applies to (and undoes back
+        // to) the model from before the drag.
+        let base = dragBase
+        dragBase = nil
+        guard var model = base ?? piece?.model else { return }
         let before = model
         do {
             try op(&model)
         } catch {
             lastEditMessage = "\(label): \(error)"
+            if base != nil { replaceModel(before) }
             return
         }
-        undoStack.append(before)
+        undoStack.append(HistoryStep(label: label, model: before, date: Date()))
+        if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
         redoStack.removeAll()
         replaceModel(model, changedTrack: track, changedPhrases: phrases)
         isDirty = true
@@ -186,13 +231,19 @@ final class DocumentSession {
     // MARK: Drafts (crash safety): every edit writes the model to Application Support; opening a
     // document with a newer draft than the server copy offers to restore it.
 
-    private static var draftsDir: URL {
+    private nonisolated static var draftsDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = base.appendingPathComponent("studio.swara.idtap/drafts", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
-    private var draftURL: URL { Self.draftsDir.appendingPathComponent(summary.id.replacingOccurrences(of: "/", with: "_") + ".json") }
+    private nonisolated static func draftURL(forID id: String) -> URL {
+        draftsDir.appendingPathComponent(id.replacingOccurrences(of: "/", with: "_") + ".json")
+    }
+    private var draftURL: URL { Self.draftURL(forID: summary.id) }
+    /// Drop the draft of a piece that is not open (its file went to the Trash, say).
+    static func discardDraft(forID id: String) { try? FileManager.default.removeItem(at: draftURL(forID: id)) }
+    nonisolated static func draftExists(forID id: String) -> Bool { FileManager.default.fileExists(atPath: draftURL(forID: id).path) }
     /// True when a draft exists that is newer than the copy this document was loaded from.
     var hasDraft: Bool {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: draftURL.path),
@@ -231,16 +282,69 @@ final class DocumentSession {
 
     func undo() {
         guard let current = piece?.model, let prev = undoStack.popLast() else { return }
-        redoStack.append(current)
-        replaceModel(prev)
+        redoStack.append(HistoryStep(label: prev.label, model: current, date: prev.date))
+        replaceModel(prev.model)
         isDirty = true
     }
 
     func redo() {
         guard let current = piece?.model, let next = redoStack.popLast() else { return }
-        undoStack.append(current)
-        replaceModel(next)
+        undoStack.append(HistoryStep(label: next.label, model: current, date: next.date))
+        replaceModel(next.model)
         isDirty = true
+    }
+
+    /// The edit history as the History panel lists it, oldest first: every edit done (`done`)
+    /// then every edit undone and still redoable. `position` is how many edits are applied.
+    var history: (steps: [(label: String, date: Date)], position: Int) {
+        let done = undoStack.map { ($0.label, $0.date) }
+        let undone = redoStack.reversed().map { ($0.label, $0.date) }
+        return (done + undone, done.count)
+    }
+
+    /// Go to the state with the first `position` edits of `history` applied (0 = as far back as
+    /// the history goes), in one step for the canvas and the engine.
+    func goToHistory(position: Int) {
+        guard let current = piece?.model, position != undoStack.count,
+              (0...(undoStack.count + redoStack.count)).contains(position) else { return }
+        var model = current
+        while undoStack.count > position, let prev = undoStack.popLast() {
+            redoStack.append(HistoryStep(label: prev.label, model: model, date: prev.date))
+            model = prev.model
+        }
+        while undoStack.count < position, let next = redoStack.popLast() {
+            undoStack.append(HistoryStep(label: next.label, model: model, date: next.date))
+            model = next.model
+        }
+        replaceModel(model)
+        isDirty = true
+    }
+
+    // MARK: Autosave
+
+    /// Unsaved edits are saved every ten minutes, as ⌘S would. Never while a dot is being
+    /// dragged, never with problems Save would refuse, and never over a newer server copy: when
+    /// the last Save found one, `loadedDateModified` is nil and only a deliberate ⌘S overwrites.
+    static let autosaveInterval: TimeInterval = 600
+    @ObservationIgnored private var autosaveTimer: Timer?
+
+    private func startAutosave() {
+        autosaveTimer?.invalidate()
+        autosaveTimer = Timer.scheduledTimer(withTimeInterval: Self.autosaveInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.autosave() }
+        }
+    }
+
+    func autosave() async {
+        guard isDirty, canSave, dragBase == nil, loadedDateModified != nil || localFileURL != nil else { return }
+        await save()
+        if !isDirty { lastEditMessage = "Autosaved " + Self.timeOfDay(Date()) }
+    }
+
+    private static func timeOfDay(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f.string(from: d)
     }
 
     private var selectedLocations: [TrajectoryLocation] {
@@ -302,6 +406,63 @@ final class DocumentSession {
         }
     }
 
+    /// The model from before a dot drag began, while the drag is shown live (nil otherwise).
+    @ObservationIgnored private var dragBase: Piece?
+    @ObservationIgnored private var lastDragPreview: Date = .distantPast
+
+    /// The dot drag shown live: the move is applied to the model from before the drag and
+    /// drawn (not played, not undoable) at most ~40 times a second; `endHandleDrag` commits it.
+    func previewHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        guard !handle.trajectoryID.hasPrefix("meter:"), handle.trajectoryID != "pending" else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastDragPreview) > 1.0 / 40 else { return }
+        lastDragPreview = now
+        if dragBase == nil { dragBase = piece?.model }
+        guard var m = dragBase, let loc = m.location(ofTrajectory: handle.trajectoryID) else { return }
+        // While dragging, the curve follows the pointer exactly; the Sargam Magnet snaps it to
+        // a note only on release.
+        var opts = dragDotOptions()
+        opts.sargamMagnetLogFreqs = nil
+        let r = try? m.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts)
+        guard r != nil else { return }
+        let phrases = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { m.phraseGrid[loc.track].indices.contains($0) })
+        piece = LoadedPiece.make(from: m, previous: piece?.description, changedTrack: loc.track, changedPhrases: phrases,
+                                 reusingScore: piece?.score)
+    }
+
+    /// Drop a live preview that is not being committed (a press without a real drag).
+    private func cancelDragPreview() {
+        guard let base = dragBase else { return }
+        dragBase = nil
+        replaceModel(base)
+    }
+
+    private func dragDotOptions() -> DragDotOptions {
+        var opts = DragDotOptions()
+        if sargamMagnet, let raga = piece?.model?.raga {
+            opts.sargamMagnetLogFreqs = raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
+        }
+        opts.timeAttachThreshold = timeAttachThreshold
+        opts.moveJoinedNeighbours = moveJoinedNeighbours
+        return opts
+    }
+
+    /// "Simple Multiple" from the right-click menu: the selected trajectory becomes a chain of
+    /// `parts` equal bends along its current curve, with a dot at each division to drag.
+    func divideSelected(into parts: Int) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Divide into \(parts)", track: loc.track, phrases: [loc.phraseIdx]) { try $0.divideIntoSimpleMultiple(at: loc, parts: parts) }
+    }
+
+    /// Split the selected Simple Multiple into separate simple bends, one per segment; the
+    /// first becomes the selection.
+    func splitSelectedIntoBends() {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        var ids: [String] = []
+        applyEdit("Split into Bends", track: loc.track, phrases: [loc.phraseIdx]) { ids = try $0.splitIntoSeparateBends(at: loc) }
+        if let first = ids.first { selection = [first] }
+    }
+
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
         if handle.trajectoryID.hasPrefix("meter:") {
             let parts = handle.trajectoryID.split(separator: ":").map(String.init)
@@ -316,14 +477,11 @@ final class DocumentSession {
             pendingPoints.sort { $0.time < $1.time }
             return
         }
-        guard let model = piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { return }
+        guard let model = dragBase ?? piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { cancelDragPreview(); return }
         var applied: (time: Double, logFreq: Double)? = nil
-        var opts = DragDotOptions()
-        if sargamMagnet, let raga = piece?.model?.raga {
-            opts.sargamMagnetLogFreqs = raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
-        }
-        opts.timeAttachThreshold = timeAttachThreshold
-        applyEdit("Move point", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts) }
+        let opts = dragDotOptions()
+        let near = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { model.phraseGrid[loc.track].indices.contains($0) })
+        applyEdit("Move point", track: loc.track, phrases: near) { applied = try $0.moveDragDot(at: loc, dot: handle.index, time: time, logFreq: logFreq, options: opts) }
         selectedDot = handle.index
         if let a = applied { auditionPitch(track: loc.track, logFreq: a.logFreq) }
     }
@@ -340,6 +498,7 @@ final class DocumentSession {
     }
 
     func clickHandle(_ handle: DragHandle) {
+        cancelDragPreview()
         if handle.trajectoryID.hasPrefix("meter:") { seek(to: handle.time); return }
         if handle.trajectoryID == "pending" {
             pendingPoints.remove(at: handle.index)   // click a pending point to drop it
@@ -361,10 +520,12 @@ final class DocumentSession {
             if shifted, dir == .left || dir == .right { selectDot(dir); return }
             if let dot = selectedDot {
                 var applied: (time: Double, logFreq: Double)? = nil
-                        var opts = DragDotOptions()
+                var opts = DragDotOptions()
                 opts.timeAttachThreshold = timeAttachThreshold
                 opts.meterMagnet = meterMagnet
-                applyEdit("Nudge", track: loc.track, phrases: [loc.phraseIdx]) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet, options: opts) }
+                opts.moveJoinedNeighbours = moveJoinedNeighbours
+                let near = Set([loc.phraseIdx - 1, loc.phraseIdx, loc.phraseIdx + 1].filter { model.phraseGrid[loc.track].indices.contains($0) })
+                applyEdit("Nudge", track: loc.track, phrases: near) { applied = try $0.nudgeDragDot(at: loc, dot: dot, dir, alted: alted, sargamMagnet: sargam || sargamMagnet, options: opts) }
                 if let a = applied, dir == .up || dir == .down { auditionPitch(track: loc.track, logFreq: a.logFreq) }
                 return
             }
@@ -417,6 +578,12 @@ final class DocumentSession {
         return i >= 0 ? i : nil
     }
 
+    /// Where a division asked for at `time` would land on the editing track (snapped to a
+    /// trajectory boundary, or the exact time inside a silence).
+    func phraseDivisionTime(at time: Double) -> Double? {
+        piece?.model?.phraseDivisionTime(track: editingTrack, at: time)
+    }
+
     func insertPhraseDivision(at time: Double) {
         guard let pIdx = phraseIndex(at: time, track: editingTrack) else { return }
         let track = editingTrack
@@ -453,6 +620,53 @@ final class DocumentSession {
         applyEdit("Delete phrase division") { try $0.deletePhraseDivision(track: track, phraseIdx: pIdx) }
     }
 
+    /// The ruler's right-click menu at `time`: start a new phrase there, remove a division near
+    /// it (`tolerance` seconds), mark the phrase as a section start, loop or go to the phrase.
+    func rulerMenu(time: Double, tolerance: Double) -> [ContextMenuItem] {
+        guard let p = piece, let model = p.model, model.phraseGrid.indices.contains(editingTrack) else { return [] }
+        let track = editingTrack
+        let phrases = model.phraseGrid[track]
+        let near = phrases.indices.dropFirst().first { abs((phrases[$0].startTime ?? 0) - time) <= max(tolerance, 0.02) }
+        let pIdx = phraseIndex(at: time, track: track)
+        var items: [ContextMenuItem] = []
+        if isEditable {
+            // The division snaps to the nearest trajectory boundary: name where it will go.
+            let lands = phraseDivisionTime(at: time)
+            let taken = lands.map { l in phrases.contains { abs(($0.startTime ?? 0) - l) < 1e-6 } } ?? true
+            let inside = pIdx != nil && time > 0.01 && time < p.duration - 0.01
+            let at = lands.map { " (at \(timeString($0 + (p.excerpt?.start ?? 0))))" } ?? ""
+            items.append(ContextMenuItem("New Phrase Here\(at)", isEnabled: near == nil && inside && !taken) { [weak self] in
+                self?.insertPhraseDivision(at: time)
+            })
+            if let n = near {
+                items.append(ContextMenuItem("Remove This Division (join phrases \(n) and \(n + 1))") { [weak self] in
+                    self?.deletePhraseDivision(track: track, phraseIdx: n)
+                })
+            }
+            if let i = pIdx {
+                let on = phrases[i].isSectionStart ?? (i == 0)
+                items.append(ContextMenuItem("Phrase \(i + 1) Starts a Section", isChecked: on) { [weak self] in
+                    self?.toggleSectionStart(track: track, phraseIdx: i)
+                })
+            }
+            items.append(.separator)
+        }
+        if let i = pIdx {
+            let start = phrases[i].startTime ?? 0
+            let end = i + 1 < phrases.count ? (phrases[i + 1].startTime ?? p.duration) : p.duration
+            items.append(ContextMenuItem("Loop Phrase \(i + 1)") { [weak self] in
+                self?.loopStart = start; self?.loopEnd = end; self?.loopEnabled = true
+            })
+            items.append(ContextMenuItem("Go to Start of Phrase \(i + 1)") { [weak self] in self?.seek(to: start) })
+        }
+        items.append(ContextMenuItem("Move Playhead Here") { [weak self] in self?.seek(to: time) })
+        if isEditable, editMode != .phraseDivisions {
+            items.append(.separator)
+            items.append(ContextMenuItem("Edit Phrases (Phrases tool, ⌘3)") { [weak self] in self?.editMode = .phraseDivisions })
+        }
+        return items
+    }
+
     func backgroundClick(time: Double, logFreq: Double) {
         switch editMode {
         case .select:
@@ -462,7 +676,7 @@ final class DocumentSession {
             insertPhraseDivision(at: time)
         case .chikaris:
             insertChikari(at: time)
-        case .region, .meter:
+        case .meter:
             break   // the canvas draws the region and reports it through onRegionChange
         case .draw:
             pendingPoints.append(TrajectoryPoint(time: time, logFreq: logFreq))
@@ -478,6 +692,8 @@ final class DocumentSession {
         let track = editingTrack, id = drawShapeID
         var opts = NewTrajectoryOptions()
         opts.stringIdx = editingString
+        opts.pluck = drawPluck
+        opts.dampen = drawDampen
         var made: TrajectoryLocation? = nil
         applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
         if made != nil {
@@ -487,6 +703,15 @@ final class DocumentSession {
     }
 
     func clearPendingPoints() { pendingPoints = [] }
+
+    /// Escape: out of whatever is going on, in one press. Drops pending Draw points, the
+    /// selected dot and the selection, and returns to the Select tool.
+    func escapeKey() {
+        pendingPoints = []
+        selectedDot = nil
+        selection = []
+        if editMode != .select { editMode = .select }
+    }
 
     /// The loop as the canvas draws it.
     var loopRegion: (Double, Double)? { loopEnabled && loopEnd > loopStart ? (loopStart, loopEnd) : nil }
@@ -593,6 +818,12 @@ final class DocumentSession {
     func setDampenSelected(_ on: Bool) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
         applyEdit("Dampen", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setDampen(at: loc, on) }
+    }
+
+    /// pluckBoolEmit: a pluck at the start of the trajectory, or none.
+    func setPluckSelected(_ on: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Pluck", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setPluck(at: loc, on) }
     }
 
     func setVowelSelected(_ v: String) {
@@ -794,6 +1025,17 @@ final class DocumentSession {
             items.append(.submenu("Change Type", Trajectory.names.enumerated().filter { $0.offset != 12 }.map { idx, name in
                 ContextMenuItem(name, isChecked: idx == t.id) { [weak self] in sel(); self?.retypeSelected(to: idx) }
             }))
+            // Divide the curve into a chain of equal bends (Bend: Simple Multiple), keeping its
+            // shape, so each division gets a dot to drag.
+            if !Piece.isArticulatedSitarShape(t.id) {
+                items.append(.submenu("Divide into Simple Multiple", [2, 3, 4, 5, 6, 7, 8].map { n in
+                    ContextMenuItem("\(n) Parts") { [weak self] in sel(); self?.divideSelected(into: n) }
+                }))
+            }
+            // A chain of bends becomes that many separate bends, each with its own dots.
+            if t.id == 6, t.pitches.count >= 3 {
+                items.append(ContextMenuItem("Split into \(t.pitches.count - 1) Separate Bends") { [weak self] in sel(); self?.splitSelectedIntoBends() })
+            }
             let isVocal = model.instrumentation.indices.contains(loc.track) &&
                 (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)
             if isVocal {
@@ -867,13 +1109,57 @@ final class DocumentSession {
     /// What changed on the server since this document was opened (empty = safe to save).
     var conflictSummary: [String] = []
 
+    /// Set when the recording could not be fetched (offline, say): the piece opens with the
+    /// transcription and the synths only, and this says why.
+    var mediaUnavailable: String?
+
+    /// The recording, spectrogram and melograph for `audioID`, or nil with `mediaUnavailable`
+    /// set: a transcription opens without them rather than not at all. Media fetched before is
+    /// cached, so it still opens offline.
+    private func fetchMediaOrNote(audioID: String) async -> MediaBundle? {
+        status = "Downloading media…"
+        do {
+            return try await client.media(audioID: audioID) { [weak self] p in
+                Task { @MainActor in self?.mediaProgress = p }
+            }
+        } catch {
+            // Offline, or not on swara.studio any more: say so plainly, keep the transcription.
+            mediaUnavailable = "Recording not available (offline, or not found on swara.studio): showing the transcription with synths only."
+            return nil
+        }
+    }
+
     /// POST the current model back as the web's `updateTranscription` does, after checking
     /// that nobody else saved a newer copy in the meantime.
+    /// A save is under way (one at a time: a second would see the first's newer copy on the
+    /// server as a conflict).
+    @ObservationIgnored private var isSaving = false
+
     func save(force: Bool = false) async {
-        guard canSave, let model = piece?.model else { return }
+        guard canSave, !isSaving, let model = piece?.model else { return }
+        isSaving = true
+        defer { isSaving = false }
         let problems = newProblems(in: model)
         if !problems.isEmpty {
             lastEditMessage = "Not saved: \(problems.count) problem(s) — \(problems[0])"
+            return
+        }
+        if let url = localFileURL {
+            // A local transcription saves back to its file; no server, no sign-in.
+            do {
+                var saved = model
+                saved.dateModified = Date()
+                try saved.toJSON().serializedData().write(to: url, options: .atomic)
+                piece?.model?.dateModified = saved.dateModified
+                loadedDateModified = saved.dateModified
+                loadedModel = piece?.model
+                problemsAtOpen = Set(piece?.model?.validate() ?? [])
+                isDirty = false
+                discardDraft()
+                lastEditMessage = "Saved to this Mac"
+            } catch {
+                lastEditMessage = "Save failed: \(error.localizedDescription)"
+            }
             return
         }
         do {
@@ -964,11 +1250,8 @@ final class DocumentSession {
             engine.setMasterGain(masterGain)
             self.engine = engine
 
-            if let audioID = summary.audioID {
-                status = "Downloading media…"
-                let media = try await client.media(audioID: audioID) { [weak self] p in
-                    Task { @MainActor in self?.mediaProgress = p }
-                }
+            if let audioID = summary.audioID,
+               let media = await fetchMediaOrNote(audioID: audioID) {
                 status = "Loading spectrogram…"
                 let fileDuration = MediaLoaders.recordingDuration(of: media.audioURL) ?? loaded.duration
                 let excerpt = loaded.excerpt
@@ -993,13 +1276,225 @@ final class DocumentSession {
                 } catch {
                     status = "Recording unavailable (\(error)); synths only."
                 }
+            } else if let file = localFileURL, let rec = LocalLibrary.recordingURL(for: file) {
+                // A transcription on this Mac plays the recording kept beside it.
+                status = "Opening recording…"
+                do {
+                    try await engine.loadRecording(url: rec)
+                    recordingFileName = rec.lastPathComponent
+                    localRecordingToAnalyse = rec
+                    loadRecordingVoice(for: rec)
+                    if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
+                } catch {
+                    mediaUnavailable = "The recording “\(rec.lastPathComponent)” could not be opened; synths only."
+                }
             }
             try engine.startOutput()
             isReady = true
-            status = "Ready"
+            status = mediaUnavailable ?? "Ready"
             startTimer()
+            if let rec = localRecordingToAnalyse { Task { await loadLocalMedia(for: rec) } }
         } catch {
             loadError = "Could not open “\(summary.title)”: \(error.localizedDescription)"
+        }
+    }
+
+    /// The file name of the recording a transcription on this Mac plays, if it has one.
+    var recordingFileName: String?
+    @ObservationIgnored private var localRecordingToAnalyse: URL?
+
+    // MARK: Voice (Klatt voice preset): singer, location, or the recording alone
+
+    /// The singer of this transcription (its `soloist`). Transcriptions on this Mac with the same
+    /// singer share open phase and bandwidth, the voice fields, made from all their recordings.
+    var singer: String { piece?.model?.soloist?.trimmingCharacters(in: .whitespaces) ?? "" }
+    /// Where this transcription's recording was made (room, mic, source). Recordings of the
+    /// singer at the same location share tilt and tract scale, which follow the recording chain
+    /// rather than the singer (atsl TWO_PASS.md §5).
+    private(set) var location = ""
+
+    /// Where the voice playing now came from.
+    enum VoiceSource: Equatable { case none, recording, pooled(singer: String, location: String) }
+    private(set) var voiceSource: VoiceSource = .none
+    /// The voice for this transcription, or nil (IDTAP's default voice).
+    private(set) var recordingVoice: VocalVoice?
+    /// Play the vocal tracks in that voice, or in IDTAP's default voice (for comparing).
+    var useRecordingVoice = true { didSet { applyVoice() } }
+    @ObservationIgnored private var voiceRecording: URL?
+    #if os(macOS)
+    let voiceMaker = VoicePresetMaker()
+    #endif
+
+    /// The vocal tracks get the voice or the default one.
+    func applyVoice() {
+        guard let engine, let tracks = piece?.score.tracks else { return }
+        let v = (useRecordingVoice ? recordingVoice : nil) ?? .neutral
+        for (i, t) in tracks.enumerated() where t.instrument == .vocalMale || t.instrument == .vocalFemale {
+            engine.setVoice(track: i, v)
+        }
+    }
+
+    private func loadRecordingVoice(for rec: URL) {
+        voiceRecording = rec
+        location = LocalLibrary.location(ofRecording: rec) ?? ""
+        reloadVoice()
+    }
+
+    /// Open phase and bandwidth from the singer's pooled voice; tilt and tract scale from the
+    /// singer's voice at this location (or everyone's there, without a singer). A missing part
+    /// falls back to the other pooled voice; with neither, the recording's own voice.
+    func reloadVoice() {
+        let read: (URL) -> VocalVoice? = { url in (try? Data(contentsOf: url)).flatMap { try? VocalVoice.fromPreset($0) } }
+        let singerV = singer.isEmpty ? nil : read(LocalLibrary.singerVoiceURL(singer))
+        let placeV = location.isEmpty ? nil : read(LocalLibrary.locationVoiceURL(singer: singer, location: location))
+        if let base = singerV ?? placeV {
+            let chain = placeV ?? base
+            recordingVoice = VocalVoice(openPhase: base.openPhase, tiltDb: chain.tiltDb,
+                                        tractScale: chain.tractScale, bandwidthScale: base.bandwidthScale)
+            voiceSource = .pooled(singer: singerV == nil ? "" : singer, location: placeV == nil ? "" : location)
+        } else if let rec = voiceRecording, let v = read(LocalLibrary.voicePresetURL(for: rec)) {
+            recordingVoice = v; voiceSource = .recording
+        } else {
+            recordingVoice = nil; voiceSource = .none
+        }
+        applyVoice()
+    }
+
+    /// Label this transcription with its singer (an undoable edit; ⌘S saves it).
+    func setSinger(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespaces)
+        guard clean != singer else { return }
+        applyEdit("Singer") { $0.soloist = clean.isEmpty ? nil : clean }
+        reloadVoice()
+    }
+
+    /// Label where the recording was made (kept with the recording at once; not an edit).
+    func setLocation(_ name: String) {
+        guard let rec = voiceRecording else { return }
+        let clean = name.trimmingCharacters(in: .whitespaces)
+        guard clean != location else { return }
+        LocalLibrary.setLocation(clean, ofRecording: rec)
+        location = clean
+        reloadVoice()
+    }
+
+    #if os(macOS)
+    private func withThis(_ recs: [URL]) -> [URL] {
+        var out = recs
+        if let rec = voiceRecording, !out.contains(where: { $0.standardizedFileURL == rec.standardizedFileURL }) { out.append(rec) }
+        return out
+    }
+    /// The recordings the singer's voice is made from: every saved transcription labelled with
+    /// this singer, plus this one (whose label may not be saved yet).
+    var voiceRecordings: [URL] { singer.isEmpty ? withThis([]) : withThis(LocalLibrary.recordings(ofSinger: singer)) }
+    /// The recordings the location's voice is made from (this singer's, at this location).
+    var locationRecordings: [URL] {
+        location.isEmpty ? [] : withThis(LocalLibrary.recordings(atLocation: location, singer: singer.isEmpty ? nil : singer))
+    }
+
+    /// Make the voice (two-pass Klatt predictor, pass 1, after hum removal). With a singer: their
+    /// voice from all their recordings; with a location: the singer's voice there, from their
+    /// recordings at that location (one run when both would use the same recordings). With
+    /// neither: this recording's own voice.
+    func makeRecordingVoice() async {
+        guard let thisRec = voiceRecording else {
+            lastEditMessage = "A voice is made from the recordings of transcriptions on this Mac."
+            return
+        }
+        var notes: [String] = []
+        func run(_ recs: [URL], name: String, out: URL) async -> Bool {
+            voiceMaker.start(recordings: recs, name: name, out: out)
+            while voiceMaker.isRunning { try? await Task.sleep(for: .milliseconds(150)) }
+            if case .failed(let msg) = voiceMaker.state { lastEditMessage = msg; return false }
+            notes.append("\(name): \(recs.count) recording\(recs.count == 1 ? "" : "s"), \(voiceMaker.chunks) stretches"
+                         + (voiceMaker.tooLittleSinging ? " (under ~2 min of singing: rough)" : ""))
+            return true
+        }
+        if singer.isEmpty && location.isEmpty {
+            guard await run([thisRec], name: summary.title, out: LocalLibrary.voicePresetURL(for: thisRec)) else { return }
+        } else {
+            let singerRecs = voiceRecordings, placeRecs = locationRecordings
+            if !singer.isEmpty {
+                guard await run(singerRecs, name: singer, out: LocalLibrary.singerVoiceURL(singer)) else { return }
+            }
+            if !location.isEmpty {
+                let out = LocalLibrary.locationVoiceURL(singer: singer, location: location)
+                let same = Set(placeRecs.map(\.standardizedFileURL)) == Set(singerRecs.map(\.standardizedFileURL)) && !singer.isEmpty
+                if same {
+                    try? FileManager.default.removeItem(at: out)
+                    try? FileManager.default.copyItem(at: LocalLibrary.singerVoiceURL(singer), to: out)
+                    notes.append("\(location): the same recordings")
+                } else {
+                    let name = singer.isEmpty ? location : "\(singer) @ \(location)"
+                    guard await run(placeRecs, name: name, out: out) else { return }
+                }
+            }
+        }
+        useRecordingVoice = true
+        reloadVoice()
+        if let v = recordingVoice {
+            lastEditMessage = String(format: "Voice: open phase %.2f, tilt %.1f dB, tract ×%.2f, bandwidth ×%.2f. ", v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale)
+                + notes.joined(separator: "; ")
+        }
+    }
+    #endif
+    /// The spectrogram and melograph of a recording on this Mac are being made.
+    private(set) var isAnalysingRecording = false
+
+    /// Spectrogram and melograph for a recording on this Mac: from the cache, or made in the
+    /// background (swara.studio makes them only for its own recordings; see LocalMedia).
+    func loadLocalMedia(for rec: URL) async {
+        if let c = LocalMedia.cached(for: rec) {
+            spectrogram = c.spectrogram
+            melograph = c.melograph
+            return
+        }
+        isAnalysingRecording = true
+        lastEditMessage = "Making the spectrogram and pitch trace of the recording…"
+        defer { isAnalysingRecording = false }
+        do {
+            let r = try await LocalMedia.analyse(rec)
+            guard recordingFileName == rec.lastPathComponent else { return }      // replaced meanwhile
+            spectrogram = r.spectrogram
+            melograph = r.melograph
+            lastEditMessage = "Spectrogram and pitch trace made on this Mac"
+        } catch {
+            lastEditMessage = "No spectrogram for the recording: \(error.localizedDescription)"
+        }
+    }
+
+    /// Add the recording of a transcription on this Mac that has none: the audio file is copied
+    /// in beside it, plays at once, and the transcription grows to the recording's length if it
+    /// is shorter (an undoable edit; ⌘S saves it). A recording once attached is not replaced.
+    func addRecording(from audio: URL) async {
+        guard let file = localFileURL else {
+            lastEditMessage = "Recordings can be added to transcriptions on this Mac."
+            return
+        }
+        guard recordingFileName == nil else {
+            lastEditMessage = "This transcription already has its recording; it can't be replaced."
+            return
+        }
+        do {
+            // Only reached with no playable recording: one in the index that failed to load
+            // is replaced (copy first, then the old one to the Trash).
+            let copy = try LocalLibrary.attachRecording(audio, toFile: file, replacingUnplayable: true)
+            guard let engine else { return }
+            try await engine.loadRecording(url: copy)
+            recordingFileName = copy.lastPathComponent
+            spectrogram = nil
+            melograph = nil
+            Task { await loadLocalMedia(for: copy) }
+            loadRecordingVoice(for: copy)
+            if let d = engine.recordingDuration {
+                if (piece?.model?.durTot ?? 0) < d - 1e-3 {
+                    applyEdit("Fit to recording") { $0.extend(toDuration: d) }
+                }
+                if d > (piece?.duration ?? 0) { piece?.duration = d }
+            }
+            lastEditMessage = "Recording added: \(copy.lastPathComponent)"
+        } catch {
+            lastEditMessage = "Could not add the recording: \(error.localizedDescription)"
         }
     }
 
@@ -1014,6 +1509,9 @@ final class DocumentSession {
     }
 
     func close() {
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
+        if let playObserver { NotificationCenter.default.removeObserver(playObserver); self.playObserver = nil }
         timer?.invalidate()
         timer = nil
         engine?.pause()
@@ -1030,6 +1528,14 @@ final class DocumentSession {
             engine.pause()
             if playheadReturn { engine.seek(to: playStartTime); playheadTime = playStartTime }
         } else {
+            NotificationCenter.default.post(name: Self.willPlay, object: self)
+            // With a loop on, play starts at the loop's start, unless the playhead is already
+            // inside the loop (paused part-way through it), where it carries on.
+            if let r = loopRegion, !(playheadTime >= r.0 && playheadTime < r.1 - 1e-3) {
+                engine.seek(to: r.0)
+                playheadTime = r.0
+            }
+            pushLoop(force: true)
             playStartTime = engine.musicalTime
             engine.play()
         }
@@ -1042,13 +1548,27 @@ final class DocumentSession {
         let clamped = min(max(0, t), piece.duration)
         engine.seek(to: clamped)
         playheadTime = clamped
-        if followPlayhead { ensureVisible(clamped) }
+        // Only bring an off-screen playhead into view: a click on the plot must not move the
+        // picture out from under the pointer.
+        if followPlayhead, clamped < viewport.timeStart || clamped > viewport.timeEnd { ensureVisible(clamped) }
     }
 
     func nudge(by seconds: Double) { seek(to: playheadTime + seconds) }
 
-    private func pushLoop() {
-        engine?.setLoop(enabled: loopEnabled && loopEnd > loopStart, start: loopStart, end: loopEnd)
+    /// True while a loop made or changed during playback waits for the next Play.
+    private(set) var loopPending = false
+
+    /// Hands the loop to the engine. A loop made or changed while playing waits for the next
+    /// Play, so it never pulls the playhead away mid-listen; switching the loop off takes
+    /// effect at once.
+    private func pushLoop(force: Bool = false) {
+        let on = loopEnabled && loopEnd > loopStart
+        if !force, on, engine?.isPlaying == true {
+            if !loopPending { loopPending = true }
+            return
+        }
+        if loopPending { loopPending = false }
+        engine?.setLoop(enabled: on, start: loopStart, end: loopEnd)
     }
 
     func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; pushTrackGains(track) }
@@ -1084,7 +1604,7 @@ final class DocumentSession {
 
     private func tick() {
         guard let engine else { return }
-        isPlaying = engine.isPlaying
+        if isPlaying != engine.isPlaying { isPlaying = engine.isPlaying }
         let t = engine.musicalTime
         // The web's source node ends at the end of the recording and the player pauses and
         // returns to the start (EditorAudioPlayer.vue `ended`); the engine itself never stops.
@@ -1096,9 +1616,11 @@ final class DocumentSession {
             return
         }
         // Block mode: only publish on the second boundary so nothing re-draws in between.
+        // Publish only real changes: every assignment re-renders whatever reads the playhead,
+        // and this timer runs while paused too.
         if playheadStyle == .block {
-            if floor(t) != floor(playheadTime) || !isPlaying { playheadTime = t }
-        } else {
+            if floor(t) != floor(playheadTime) || (!isPlaying && t != playheadTime) { playheadTime = t }
+        } else if t != playheadTime {
             playheadTime = t
         }
         if isPlaying, followPlayhead, t > viewport.timeEnd || t < viewport.timeStart {
@@ -1128,6 +1650,21 @@ final class DocumentSession {
         start = min(max(0, start), max(0, piece.duration - span))
         viewport.timeStart = start
         viewport.timeEnd = start + span
+    }
+
+    /// The editor bar's zoom sliders: show `span` seconds (anchored like `zoom(by:)`) or
+    /// `span` octaves (about the middle), within the same limits.
+    var timeSpanLimits: ClosedRange<Double> { 2...max(2.01, piece?.duration ?? 30) }
+    static let pitchSpanLimits: ClosedRange<Double> = 0.5...6
+    func setTimeSpan(_ span: Double) {
+        let s = min(max(span, timeSpanLimits.lowerBound), timeSpanLimits.upperBound)
+        guard abs(s - viewport.timeSpan) > 1e-6 else { return }
+        zoom(by: viewport.timeSpan / s)
+    }
+    func setPitchSpan(_ span: Double) {
+        let s = min(max(span, Self.pitchSpanLimits.lowerBound), Self.pitchSpanLimits.upperBound)
+        guard abs(s - viewport.logFreqSpan) > 1e-6 else { return }
+        zoomVertical(by: viewport.logFreqSpan / s)
     }
 
     func zoomVertical(by factor: Double) {

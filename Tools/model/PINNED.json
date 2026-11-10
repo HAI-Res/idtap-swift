@@ -1,0 +1,81 @@
+{
+  "model": "rg_world_tx",
+  "copied_from": "slurm:/data/hai-res/shared/raymond8/traj_v2",
+  "paths": [
+    "training/trajectory_transformer",
+    "dataset/synthetic",
+    "dataset/__init__.py",
+    "sing_to_idtap.py"
+  ],
+  "copied_at": "2026-11-09T21:16:41Z",
+  "tree_sha1": "64aaa9447958b1f8b7ff7efa47b552d7a5721b38",
+  "files": {
+    "dataset/__init__.py": "fd8588c2134d436233a499a76c17366aa74e3319",
+    "dataset/synthetic/__init__.py": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+    "dataset/synthetic/audit_annotation_octave.py": "19079950fa4ddc035f23c5e1e81a48860d1f596b",
+    "dataset/synthetic/build_matched_model.py": "161810b298289cbc860142667a9148ae6d3f9ae6",
+    "dataset/synthetic/build_real_corpus.py": "598755e8fb95ac9036ffd5ce6d5d72737d080d66",
+    "dataset/synthetic/calibration.py": "cabffd88660c45a74dd82e9126d6307e10b73a11",
+    "dataset/synthetic/canonical_rules.py": "1d2d92d2b1bd650ab5e0cf5bbe34f35f25f7f86f",
+    "dataset/synthetic/convert_data_500k.py": "8349eb34e48960c0f71fb379023688b249392497",
+    "dataset/synthetic/flag_silent_vocals.py": "90bdbee233de9bf0e9e604fd2c57a159c29f0c44",
+    "dataset/synthetic/generate_corpus.py": "64921e0c4eefc3daed8a74973785e2100ebed30c",
+    "dataset/synthetic/measure_pitch_variation.py": "c93b3b081a834770e085775c521d9ff7f7ebe106",
+    "dataset/synthetic/real_data_converter.py": "00e870113636052e09440bc4afca88c471f70b1f",
+    "dataset/synthetic/renderer.py": "e2632b111a95e72e3342e4e0ef4961f8fb594b26",
+    "dataset/synthetic/sampler.py": "0e539e198abec07efb886c9fab2371aed0fe7d77",
+    "dataset/synthetic/sampler_matched.py": "9503f17ed6414cd6bc7d2776d520153189d4f767",
+    "dataset/synthetic/token_spec.py": "096ede2c310a9da625a2fcf3f2a134c64e0e3d36",
+    "dataset/synthetic/validate.py": "f898f43eeb43184feeea863c9d916bd13fb9da8e",
+    "dataset/synthetic/world_corpus.py": "3a32d79e7d74db0ea8b67e34244575b7876df280",
+    "dataset/synthetic/world_repitch.py": "4b2a2c94a4449da30c4f877914efab3b07d2fedb",
+    "sing_to_idtap.py": "b15dd43aa03d79a975f0fe85186396ccaa606f6f",
+    "training/trajectory_transformer/blank_rule.py": "bc9924befd080fab6798661a8f4e01843e8c990b",
+    "training/trajectory_transformer/cache_features.py": "c6c87da4f918d816be12d74d595752a0cc1a1c68",
+    "training/trajectory_transformer/cache_features_parallel.py": "6f159cea14ce3e6e81c77d658e5262efcc342a99",
+    "training/trajectory_transformer/cut_quality.py": "b562252c1a2621759b0f6f382be8c6604a065fd5",
+    "training/trajectory_transformer/dataset.py": "c254d138d10fad059cd45573a727dcabaf28838d",
+    "training/trajectory_transformer/decode.py": "407c75fe59526c882b9d78f153be172412c3107f",
+    "training/trajectory_transformer/eval_ckpt.py": "f7745a11937a064aa29d6ff3aabcfb0ef436d5c5",
+    "training/trajectory_transformer/evaluate.py": "9315bce269e574965fc0434d22b1ce9737669992",
+    "training/trajectory_transformer/features.py": "1117e5004afc19bf13cec1b6f11a36185fad814a",
+    "training/trajectory_transformer/filter_pitch_range.py": "43c931b1a125edd5cfc582cd27948bfdccd2c564",
+    "training/trajectory_transformer/heldout_den27.py": "12796a4438d656ee1d142380a8627c824f2de39e",
+    "training/trajectory_transformer/losses.py": "c0b526de5beeb9683f08cc7a36aecd36fad866eb",
+    "training/trajectory_transformer/make_real_folds.py": "d3d091cbe618d9d23cf013b69b12235b70bf8c71",
+    "training/trajectory_transformer/make_split.py": "8350c5ca39924888d21194a0ec9ca18b02185487",
+    "training/trajectory_transformer/model.py": "e1d8ccf225ef0affeafaa67a82c0c7688ee3e18f",
+    "training/trajectory_transformer/pause_ceiling.py": "8d20fa84072e13b43e428f6b07d9d3277a0652fb",
+    "training/trajectory_transformer/rerank_real.py": "1f4f96da41d498fe26bc33e58fb79b1bfdaecdcc",
+    "training/trajectory_transformer/rerank_test.py": "6ba71c5eb71ece0028da9afba95a81ebf18aa1ba",
+    "training/trajectory_transformer/rl_train.py": "0e3c024a748770da88b9409851dadebb58e22857",
+    "training/trajectory_transformer/train.py": "2cafbd8be75191fa3d108922c416a0ba4c4731ed",
+    "training/trajectory_transformer/transcribe_stem.py": "542b60b4bcbb36ec61301ec6dd426b3fd4d271a3",
+    "training/trajectory_transformer/vocab.py": "47a759fa476d85498f7deae132cf6e273c174513",
+    "training/trajectory_transformer/world_gap.py": "96464f6d3c414a94a0ca9f4919ede8c991a80eef"
+  },
+  "weights": {
+    "path": "weights/rg_world_tx_weights.pt",
+    "from_path": "/data/hai-res/shared/raymond8/traj_v2/export/rg_world_tx_weights.pt",
+    "sha1": "1c417e2031c585c154eb0cd8729e2fb2b59132cb",
+    "bytes": 417393075
+  },
+  "settings": {
+    "decoding": "greedy",
+    "rerank": 0,
+    "cutter": "voicing",
+    "voicing_gate_db": 50.0,
+    "overlap_s": 0.5,
+    "octave_margin": 1.25,
+    "octave_min_s": 0.1,
+    "octave_skip_types": [
+      "cosine"
+    ],
+    "device": "cpu",
+    "hum_filter": "auto"
+  },
+  "snapshot": {
+    "host": "slurm-login.csail.mit.edu",
+    "path": "/data/hai-res/shared/raymond8/idtap-model/64aaa9447958-1c417e2031c5"
+  }
+}

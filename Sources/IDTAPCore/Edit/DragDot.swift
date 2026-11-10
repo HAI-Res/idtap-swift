@@ -22,6 +22,11 @@ public struct DragDotOptions: Equatable, Sendable {
     /// Meter magnet (nudge only): a left/right nudge jumps to the adjacent corporeal pulse of
     /// a meter the dot lies within, instead of moving 10 ms (web `getAdjacentMeterPulse`).
     public var meterMagnet = false
+    /// Joined ends move together: when the dragged dot is a trajectory's first or last dot and
+    /// the sounding trajectory next to it meets it there (same time, same pitch), that
+    /// neighbour's end moves to the new pitch too, so the line stays connected. The web keeps
+    /// each trajectory's pitches separate (off, for parity); the app turns it on.
+    public var moveJoinedNeighbours = false
 
     public init() {}
 }
@@ -130,14 +135,17 @@ public extension Piece {
         let traj = try requireTrajectory(at: loc)
         var time = constrainDragDotTime(at: loc, dot: idx, time: requestedTime, options: options)
         var logFreq = requestedLogFreq
+        let joined = options.moveJoinedNeighbours ? joinedNeighbours(at: loc, dot: idx) : []
         if let magnet = options.sargamMagnetLogFreqs, !magnet.isEmpty {
             logFreq = magnet.min { abs($0 - logFreq) < abs($1 - logFreq) }!
         } else {
+            // A joined neighbour moves along, so snapping to its (old) pitch would pin the dot.
             (time, logFreq) = snapToNeighbours(at: loc, dot: idx, traj: traj, time: time, logFreq: logFreq,
-                                               options: options, attachAcrossSilence: true, snapToAdjacent: true)
+                                               options: options, attachAcrossSilence: true,
+                                               snapToAdjacent: joined.isEmpty)
             time = constrainDragDotTime(at: loc, dot: idx, time: time, options: options)
         }
-        applyDragDot(at: loc, dot: idx, time: time, logFreq: logFreq)
+        applyDragDot(at: loc, dot: idx, time: time, logFreq: logFreq, joined: joined)
         return (time, logFreq)
     }
 
@@ -150,6 +158,7 @@ public extension Piece {
         let traj = try requireTrajectory(at: loc)
         let times = dragDotTimes(at: loc)
         guard times.indices.contains(idx) else { throw EditError.notEditable("no dot \(idx)") }
+        let joined = options.moveJoinedNeighbours ? joinedNeighbours(at: loc, dot: idx) : []
         let mult = alted ? 5.0 : 1.0
         let amt = 0.01 * mult
         let logAmt = 0.0025 * mult
@@ -197,11 +206,12 @@ public extension Piece {
             } else {
                 newLogFreq += dir == .up ? logAmt : -logAmt
                 (newTime, newLogFreq) = snapToNeighbours(at: loc, dot: idx, traj: traj, time: newTime, logFreq: newLogFreq,
-                                                         options: options, attachAcrossSilence: true, snapToAdjacent: true)
+                                                         options: options, attachAcrossSilence: true,
+                                                         snapToAdjacent: joined.isEmpty)
                 newTime = constrainDragDotTime(at: loc, dot: idx, time: newTime, options: options)
             }
         }
-        applyDragDot(at: loc, dot: idx, time: newTime, logFreq: newLogFreq)
+        applyDragDot(at: loc, dot: idx, time: newTime, logFreq: newLogFreq, joined: joined)
         return (newTime, newLogFreq)
     }
 
@@ -302,10 +312,84 @@ public extension Piece {
         return (time, logFreq)
     }
 
+    /// A joined neighbour of a dot: the trajectory beside it and whether it is joined at that
+    /// trajectory's end (the dot is our first) or at its start (the dot is our last).
+    struct JoinedNeighbour: Equatable { var loc: TrajectoryLocation; var atItsEnd: Bool }
+
+    /// The sounding trajectories that meet this dot: the previous one, when the dot is the
+    /// first and the previous one ends here on the same pitch; the next one, likewise for the
+    /// last dot. Same string only; across a phrase division too (the line is drawn joined).
+    /// A fixed note or a vibrato has one pitch for the whole note, so either of its dots moves
+    /// it whole, and both of its joined neighbours follow. That carries on through it: a fixed
+    /// note that follows brings its own joined neighbour on the far side along, so bend → fixed
+    /// → bend stays one line when the first bend's end is dragged. It stops at a re-attack (the
+    /// later trajectory of a joint has an articulation at its start: a pluck, a consonant), so
+    /// a run of repeated plucked notes is not re-pitched as one, and it stays within the phrase
+    /// of the dragged dot and the phrases on either side, which the live redraw covers.
+    func joinedNeighbours(at loc: TrajectoryLocation, dot idx: Int) -> [JoinedNeighbour] {
+        var out = directlyJoinedNeighbours(at: loc, dot: idx)
+        var seen = Set([loc] + out.map(\.loc))
+        var i = 0
+        while i < out.count {
+            let via = out[i].loc
+            if let n = trajectory(at: via), n.id == 0 || n.id == 13 {
+                for far in directlyJoinedNeighbours(at: via, dot: 0) where !seen.contains(far.loc) {
+                    seen.insert(far.loc)
+                    guard abs(far.loc.phraseIdx - loc.phraseIdx) <= 1 else { continue }
+                    // The joint between `via` and `far`: the later of the two starts there.
+                    let later = far.atItsEnd ? via : far.loc
+                    if trajectory(at: later)?.articulations["0.00"] != nil { continue }
+                    out.append(far)
+                }
+            }
+            i += 1
+        }
+        return out
+    }
+
+    private func directlyJoinedNeighbours(at loc: TrajectoryLocation, dot idx: Int) -> [JoinedNeighbour] {
+        guard let traj = trajectory(at: loc), traj.id != 12, !traj.pitches.isEmpty else { return [] }
+        let start = absoluteStart(of: loc), end = start + traj.durTot
+        let lfs = traj.logFreqs
+        var out: [JoinedNeighbour] = []
+        func meets(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-4 }
+        let wholeNote = (traj.id == 0 || traj.id == 13) && idx <= 1
+        if idx == 0 || wholeNote, let pl = previousLocation(onSameString: loc), let prev = trajectory(at: pl),
+           prev.id != 12, let prevLast = prev.logFreqs.last,
+           meets(absoluteStart(of: pl) + prev.durTot, start), meets(prevLast, lfs[0]) {
+            out.append(JoinedNeighbour(loc: pl, atItsEnd: true))
+        }
+        let endDot = traj.durArray?.count ?? 1
+        if (idx == endDot && idx == Piece.lastPitchDot(traj)) || wholeNote,
+           let nl = nextLocation(onSameString: loc), let next = trajectory(at: nl),
+           next.id != 12, let nextFirst = next.logFreqs.first,
+           meets(absoluteStart(of: nl), end), let ourLast = lfs.last, meets(nextFirst, ourLast) {
+            out.append(JoinedNeighbour(loc: nl, atItsEnd: false))
+        }
+        return out
+    }
+
     /// Pitch (dragDotEnd) then time (dragDotMove) then krintin keys, then settle.
-    private mutating func applyDragDot(at loc: TrajectoryLocation, dot idx: Int, time: Double, logFreq: Double) {
+    private mutating func applyDragDot(at loc: TrajectoryLocation, dot idx: Int, time: Double, logFreq: Double,
+                                       joined: [JoinedNeighbour] = []) {
         let t = loc.track, p = loc.phraseIdx, s = loc.stringIdx, i = loc.trajIdx
         var traj = phraseGrid[t][p].trajectoryGrid[s][i]
+
+        // Joined neighbours take the new pitch at the shared end (a fixed note moves whole).
+        for j in joined {
+            let jl = j.loc
+            var n = phraseGrid[jl.track][jl.phraseIdx].trajectoryGrid[jl.stringIdx][jl.trajIdx]
+            guard !n.pitches.isEmpty else { continue }
+            let newPitch = raga.pitchFromLogFreq(logFreq)
+            if n.id == 0 || n.id == 13 {
+                n.pitches = n.pitches.map { _ in newPitch }
+            } else if j.atItsEnd {
+                n.pitches[n.pitches.count - 1] = newPitch
+            } else {
+                n.pitches[0] = newPitch
+            }
+            phraseGrid[jl.track][jl.phraseIdx].trajectoryGrid[jl.stringIdx][jl.trajIdx] = n
+        }
 
         let fixedLike = traj.id == 0 || traj.id == 13
         if traj.logFreqs.indices.contains(idx) || (fixedLike && idx <= 1 && !traj.pitches.isEmpty) {
@@ -321,7 +405,7 @@ public extension Piece {
         let phraseStart = phraseGrid[t][p].startTime ?? 0
         let trajStart = phraseStart + (traj.startTime ?? 0)
         let da = traj.durArray ?? [1]
-        var touched: [TrajectoryLocation] = [loc]
+        var touched: [TrajectoryLocation] = [loc] + joined.map(\.loc)
 
         if idx > 0 && idx < da.count {
             var times = [0.0]

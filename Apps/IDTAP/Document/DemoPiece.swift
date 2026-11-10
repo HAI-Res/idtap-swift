@@ -10,6 +10,11 @@ enum DemoPiece {
     static let summary = TranscriptionSummary(
         id: "demo", title: "Demo piece (synthetic)", audioID: nil,
         instrumentation: ["Sitar"], ragaName: "Yaman", userID: nil, dateModified: nil, canEdit: false)
+    /// A second synthetic piece (the same music), so two windows can show two pieces.
+    static let second = TranscriptionSummary(
+        id: "demo-2", title: "Demo piece 2 (synthetic)", audioID: nil,
+        instrumentation: ["Sitar"], ragaName: "Yaman", userID: nil, dateModified: nil, canEdit: false)
+    static func isDemo(_ id: String) -> Bool { id == summary.id || id == second.id }
 
     static func make() -> LoadedPiece {
         let sa = 246.0
@@ -17,7 +22,8 @@ enum DemoPiece {
         let degrees: [(String, Double)] = [("S", 1), ("R", pow(2, 2 / 12.0)), ("G", pow(2, 4 / 12.0)),
                                            ("M", pow(2, 6 / 12.0)), ("P", pow(2, 7 / 12.0)),
                                            ("D", pow(2, 9 / 12.0)), ("N", pow(2, 11 / 12.0))]
-        let duration = 60.0
+        // IDTAP_DEMO_DURATION stretches the demo for performance checks (a long concert piece).
+        let duration = ProcessInfo.processInfo.environment["IDTAP_DEMO_DURATION"].flatMap(Double.init).map { max($0, 10) } ?? 60.0
         var segments: [ScoreSegment] = []
         var trajectories: [DisplayTrajectory] = []
         var markers: [DisplayMarker] = []
@@ -114,8 +120,12 @@ final class DemoAwareClient: IDTAPClientProtocol {
     func signOut() async { await inner.signOut() }
     func transcriptions() async throws -> [TranscriptionSummary] { try await inner.transcriptions() }
     func transcriptionJSON(id: String) async throws -> Data {
-        if id == DemoPiece.summary.id { return DemoPiece.marker }
+        if DemoPiece.isDemo(id) { return DemoPiece.marker }
         if let d = localDocuments[id] { return d }
+        // A transcription file in the local library ("On this Mac").
+        if let url = LocalLibrary.url(forID: id), let data = try? Data(contentsOf: url),
+           let obj = LocalLibrary.pieceObject(from: data),
+           let piece = try? JSONSerialization.data(withJSONObject: obj) { return piece }
         return try await inner.transcriptionJSON(id: id)
     }
     func ragaRulesJSON(name: String) async throws -> Data { try await inner.ragaRulesJSON(name: name) }

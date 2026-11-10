@@ -8,15 +8,17 @@ struct PlayerBar: View {
     @Binding var controlsMode: String
     @Binding var controlsShown: Bool
 
-    private let icons: [(String, String, String)] = [
-        ("specControls", "Display", "Display settings"),
-        ("assemblage", "Assemblage", "Assemblages"),
-        ("tags", "Tag", "Phrase and section labels"),
-        ("meter", "Meter", "Meters"),
-        ("download", "Download", "Download"),
-        ("share", "Share", "Share"),
-        ("tuning_fork", "Tuning", "Tuning"),
-        ("ruler", "Synthesis", "Synthesis and mix"),
+    /// (icon file, panel mode, caption, tooltip). Each icon carries a caption: the web's bare
+    /// icons were hard to tell apart (and the meter icon reads as disabled).
+    private let icons: [(String, String, String, String)] = [
+        ("specControls", "Display", "Display", "Display settings"),
+        ("assemblage", "Assemblage", "Assemblage", "Assemblages"),
+        ("tags", "Tag", "Labels", "Phrase and section labels"),
+        ("meter", "Meter", "Meter", "Meters"),
+        ("download", "Download", "Download", "Download"),
+        ("share", "Share", "Share", "Share a link to this moment"),
+        ("tuning_fork", "Tuning", "Tuning", "Tuning and drones"),
+        ("ruler", "Synthesis", "Mix", "Synthesis and mix"),
     ]
 
     var body: some View {
@@ -28,30 +30,45 @@ struct PlayerBar: View {
                     .padding(.horizontal, 20)
                 Spacer()
                 transport
+                    .instruction("Play / pause (Space). Jump back or forward 15 s (⌘← ⌘→).")
                 Spacer()
                 HStack(spacing: 0) {
-                    ForEach(icons, id: \.1) { file, mode, help in
+                    ForEach(icons, id: \.1) { file, mode, caption, help in
+                        let active = controlsShown && controlsMode == mode
                         Button {
-                            if controlsMode == mode, controlsShown { controlsShown = false }
+                            if active { controlsShown = false }
                             else { controlsMode = mode; controlsShown = true }
                         } label: {
-                            WebIcon(name: file, size: 40)
-                                .opacity(controlsShown && controlsMode == mode ? 1 : 0.7)
+                            VStack(spacing: 4) {
+                                WebIcon(name: file, size: 30)
+                                Text(caption).font(WebTheme.font(10, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(.white)
+                            }
+                            .opacity(active ? 1 : 0.65)
+                            .frame(width: 66, height: WebTheme.playerHeight - 20)
+                            .background(active ? WebTheme.tileSelected : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .frame(width: 70, height: WebTheme.playerHeight - 8)
-                        .help(help)
+                        .tip(help)
                     }
                     Button {
                         controlsShown.toggle()
                     } label: {
-                        Image(systemName: controlsShown ? "chevron.down.square" : "chevron.up.square")
-                            .resizable().aspectRatio(contentMode: .fit).foregroundStyle(.white).frame(width: 28, height: 28)
+                        VStack(spacing: 4) {
+                            Image(systemName: controlsShown ? "chevron.down.square" : "chevron.up.square")
+                                .resizable().aspectRatio(contentMode: .fit).foregroundStyle(.white).frame(width: 24, height: 24)
+                            Text(controlsShown ? "Hide" : "Show").font(WebTheme.font(10)).foregroundStyle(.white)
+                        }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .frame(width: 60, height: WebTheme.playerHeight - 8)
-                    .help("Show / hide the controls")
+                    .tip("Show / hide the controls panel")
                 }
+                .instruction("Each icon opens its panel above (display, labels, meter, download, share, tuning, mix); click it again to close. Hide / Show folds the panel away.")
             }
         }
         .background(WebTheme.black)
@@ -94,17 +111,21 @@ struct PlayerBar: View {
 
     private var transport: some View {
         HStack(spacing: 28) {
-            Button { document.nudge(by: -15) } label: { WebIcon(name: "back_15", size: 34) }
-                .buttonStyle(.plain).help("Back 15 s")
+            Button { document.nudge(by: -15) } label: {
+                VStack(spacing: 3) { WebIcon(name: "back_15", size: 30); Text("−15 s").font(WebTheme.font(10)).foregroundStyle(WebTheme.secondaryText) }
+            }
+                .buttonStyle(.plain).tip("Back 15 s (⌘←)")
             Button { document.togglePlay() } label: {
                 ZStack {
                     Circle().stroke(Color.white, lineWidth: 2).frame(width: 56, height: 56)
                     WebIcon(name: document.isPlaying ? "pause" : "play", size: 28)
                 }
             }
-            .buttonStyle(.plain).help("Play / pause (space)")
-            Button { document.nudge(by: 15) } label: { WebIcon(name: "forward_15", size: 34) }
-                .buttonStyle(.plain).help("Forward 15 s")
+            .buttonStyle(.plain).tip("Play / pause (space)")
+            Button { document.nudge(by: 15) } label: {
+                VStack(spacing: 3) { WebIcon(name: "forward_15", size: 30); Text("+15 s").font(WebTheme.font(10)).foregroundStyle(WebTheme.secondaryText) }
+            }
+                .buttonStyle(.plain).tip("Forward 15 s (⌘→)")
         }
         .disabled(!document.isReady)
     }

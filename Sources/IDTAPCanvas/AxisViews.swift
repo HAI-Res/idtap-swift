@@ -72,6 +72,22 @@ public final class TimeAxisView: TimelinePlatformView {
     /// axis can show "real time" while the viewport stays in excerpt time. Ticks, the playhead
     /// and every callback keep using musical time.
     public var timeOffset: Double = 0 { didSet { if timeOffset != oldValue { redraw() } } }
+    /// The Mac look's ruler, after Logic's: dark, each label just right of a full-height tick,
+    /// minor ticks between, the loop region as a cycle bar across the top (yellow while the
+    /// loop is on, grey while it is off) and the playhead's head. False keeps the web's axis.
+    public var macRuler = false { didSet { if macRuler != oldValue { redraw() } } }
+    /// The Mac ruler in light mode: light greys with dark labels.
+    public var rulerLight = false { didSet { if rulerLight != oldValue { redraw() } } }
+    /// Where the playhead is, for the Mac ruler's playhead head (nil: none drawn).
+    public var playheadTime: Double? { didSet { if playheadTime != oldValue { redraw() } } }
+    /// Whether the loop is on: the Mac ruler draws the cycle bar yellow, else grey.
+    public var regionActive = false { didSet { if regionActive != oldValue { redraw() } } }
+    /// Right-click: the menu for a time (time, and how many seconds 6 pt spans, for "near a
+    /// division" tests). Nil or empty: no menu.
+    public var onContextMenu: ((Double, Double) -> [ContextMenuItem])?
+    /// When set, a click in the phrase row calls this (phrase mode: add a division there)
+    /// instead of scrubbing or starting a region.
+    public var onPhraseRowClick: ((Double) -> Void)?
     /// A click without a drag scrubs; a drag selects a region.
     public var onScrub: ((Double) -> Void)?
     /// The loop / speed region, drawn as a band across the axis.
@@ -208,8 +224,50 @@ public final class TimeAxisView: TimelinePlatformView {
         drawAxis(in: ctx, flipped: true)
     }
 
+    /// The lower half of the axis, where the phrases are named (nil without a phrase row).
+    public var phraseRowRect: CGRect? {
+        guard phraseStarts?.isEmpty == false else { return nil }
+        return CGRect(x: bounds.minX, y: bounds.midY, width: bounds.width, height: bounds.height / 2)
+    }
+
+    #if canImport(AppKit)
+    private let menuTarget = ContextMenuTarget()
+
+    private func buildMenu(_ items: [ContextMenuItem]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in items {
+            if item.isSeparator { menu.addItem(.separator()); continue }
+            let mi = NSMenuItem(title: item.title, action: #selector(ContextMenuTarget.fire(_:)), keyEquivalent: "")
+            mi.target = menuTarget
+            mi.isEnabled = item.isEnabled
+            mi.state = item.isChecked ? .on : .off
+            mi.representedObject = ContextMenuTarget.Box(item.action)
+            if let children = item.children { mi.submenu = buildMenu(children); mi.action = nil }
+            menu.addItem(mi)
+        }
+        return menu
+    }
+
+    /// The items a right-click at `point` would show (the tests read them without a menu).
+    public func contextMenuItems(at point: CGPoint) -> [ContextMenuItem] {
+        guard let onContextMenu, bounds.width > 0 else { return [] }
+        return onContextMenu(viewport.time(forX: point.x, in: bounds), 6 * viewport.timeSpan / Double(bounds.width))
+    }
+
+    public override func rightMouseDown(with event: NSEvent) {
+        let items = contextMenuItems(at: convert(event.locationInWindow, from: nil))
+        guard !items.isEmpty else { return super.rightMouseDown(with: event) }
+        NSMenu.popUpContextMenu(buildMenu(items), with: event, for: self)
+    }
+    #endif
+
     public override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if let onPhraseRowClick, let row = phraseRowRect, row.contains(p) {
+            onPhraseRowClick(viewport.time(forX: p.x, in: bounds))
+            return
+        }
         guard onRegionChange != nil else {
             onScrub?(viewport.time(forX: p.x, in: bounds))
             return
@@ -289,6 +347,11 @@ public final class TimeAxisView: TimelinePlatformView {
             ctx.scaleBy(x: 1, y: -1)
         }
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        if macRuler {
+            drawMacRuler(in: ctx, rect: r, renderer: renderer)
+            ctx.restoreGState()
+            return
+        }
         ctx.setFillColor(style.background)
         ctx.fill(r)
         ctx.setStrokeColor(style.axisColor)
@@ -344,6 +407,9 @@ public final class TimeAxisView: TimelinePlatformView {
             ctx.move(to: CGPoint(x: x, y: r.minY))
             ctx.addLine(to: CGPoint(x: x, y: r.minY + 5))
             ctx.strokePath()
+            // A label that would run past either end of the axis is left off, not clipped.
+            let half = renderer.textWidth(tick.label, size: style.axisFontSize) / 2
+            guard x - half >= r.minX, x + half <= r.maxX else { continue }
             renderer.drawText(tick.label, in: ctx,
                               at: CGPoint(x: x, y: r.minY + 6 + style.axisFontSize),
                               size: style.axisFontSize, color: style.axisColor, anchor: .centerBaseline)
@@ -355,6 +421,166 @@ public final class TimeAxisView: TimelinePlatformView {
                               size: style.axisFontSize, color: style.labelColor, anchor: .leftBaseline)
         }
         ctx.restoreGState()
+    }
+
+    /// Minor ticks per labelled step, so they fall on round values (1 s → quarters, 15 s → 5 s).
+    static func minorDivisions(step: Double) -> Int {
+        switch step {
+        case 0.1: return 2
+        case 1, 2, 60, 120, 3600: return 4
+        case 15, 30, 900, 1800: return 3
+        default: return 5
+        }
+    }
+
+    static func lifted(_ c: CGColor) -> CGColor {
+        guard let rgb = c.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil),
+              let k = rgb.components, k.count >= 3 else { return CGColor(gray: 0.6, alpha: 1) }
+        return CGColor(red: (k[0] + 1) / 2, green: (k[1] + 1) / 2, blue: (k[2] + 1) / 2, alpha: 1)
+    }
+
+    private func drawMacRuler(in ctx: CGContext, rect r: CGRect, renderer: TimelineRenderer) {
+        // Greys are written for the dark ruler; light mode maps each to its counterpart.
+        let light = rulerLight
+        func gy(_ dark: CGFloat) -> CGColor {
+            guard light else { return CGColor(gray: dark, alpha: 1) }
+            // Backgrounds (dark ≤ 0.2) become light, lines and text (lighter) become dark.
+            let mapped: CGFloat = dark <= 0.2 ? 0.95 - (dark - 0.08) * 0.8 : max(0.08, 1.02 - dark)
+            return CGColor(gray: mapped, alpha: 1)
+        }
+        func line(_ x: CGFloat, _ y0: CGFloat, _ y1: CGFloat, _ gray: CGFloat, width: CGFloat = 1) {
+            ctx.setStrokeColor(gy(gray))
+            ctx.setLineWidth(width)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x, y: y0))
+            ctx.addLine(to: CGPoint(x: x, y: y1))
+            ctx.strokePath()
+        }
+        ctx.setFillColor(gy(0.15))
+        ctx.fill(r)
+        let hasPhrases = phraseStarts?.isEmpty == false
+        let ticks = hasPhrases ? CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height / 2) : r
+
+        // The cycle bar: the loop region across the top of the tick row.
+        let shown = (pendingRegion ?? region).map { min($0.0, $0.1)...max($0.0, $0.1) }
+        let cycleOn = regionActive && pendingRegion == nil
+        var yellowBar: CGRect?
+        if let range = shown, viewport.intersectsTimeRange(range.lowerBound, range.upperBound) {
+            let x0 = max(viewport.x(forTime: range.lowerBound, in: ticks), r.minX - 3)
+            let x1 = min(viewport.x(forTime: range.upperBound, in: ticks), r.maxX + 3)
+            let bar = CGRect(x: x0, y: ticks.minY + 1, width: max(x1 - x0, 1), height: ticks.height * 0.6)
+            if cycleOn { yellowBar = bar }
+            ctx.setFillColor(cycleOn ? CGColor(red: 0.93, green: 0.75, blue: 0.20, alpha: 1) : gy(0.36))
+            ctx.addPath(CGPath(roundedRect: bar, cornerWidth: 2, cornerHeight: 2, transform: nil))
+            ctx.fillPath()
+            if onRegionChange != nil {
+                // Grips: the bar's ends are what you drag.
+                for x in [x0 + 2, x1 - 2] where x > r.minX && x < r.maxX {
+                    line(x.rounded() + 0.5, bar.minY + 2, bar.maxY - 2, cycleOn ? 0.35 : 0.6, width: 1.5)
+                }
+            }
+        }
+        if let ghost = edgeGhost, viewport.containsTime(ghost) {
+            let x = viewport.x(forTime: ghost, in: r).rounded() + 0.5
+            ctx.saveGState()
+            ctx.setLineDash(phase: 0, lengths: [3, 3])
+            line(x, r.minY, r.maxY, 0.85)
+            ctx.restoreGState()
+        }
+
+        // Ticks: tall and labelled on each step, short in between.
+        let target = max(1, Int(r.width / 64))
+        let step = idtapTimeTickStep(span: viewport.timeSpan, target: target)
+        let divisions = Self.minorDivisions(step: step)
+        let minor = step / Double(divisions)
+        if viewport.timeSpan > 0, CGFloat(minor / viewport.timeSpan) * r.width >= 4 {
+            var i = Int((viewport.timeStart / minor).rounded(.down))
+            while Double(i) * minor <= viewport.timeEnd {
+                if i % divisions != 0 {
+                    let x = viewport.x(forTime: Double(i) * minor, in: ticks).rounded() + 0.5
+                    let half = divisions % 2 == 0 && i % divisions == divisions / 2
+                    line(x, ticks.maxY - (half ? 7 : 4), ticks.maxY, 0.40)
+                }
+                i += 1
+            }
+        }
+        let fontSize: CGFloat = 10
+        for tick in idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset, target: target) {
+            let x = viewport.x(forTime: tick.time, in: ticks).rounded() + 0.5
+            line(x, ticks.minY, ticks.maxY, 0.42)
+            let w = renderer.textWidth(tick.label, size: fontSize)
+            guard x + 3 + w <= r.maxX else { continue }
+            let at = CGPoint(x: x + 3, y: ticks.minY + 1 + fontSize)
+            renderer.drawText(tick.label, in: ctx, at: at, size: fontSize, color: gy(0.82), anchor: .leftBaseline)
+            // Over the yellow cycle bar the label is dark, cut at the bar's edge, so a label
+            // half on the bar reads on both sides.
+            if let bar = yellowBar, bar.intersects(CGRect(x: at.x, y: ticks.minY, width: w, height: ticks.height)) {
+                ctx.saveGState()
+                ctx.clip(to: bar)
+                renderer.drawText(tick.label, in: ctx, at: at, size: fontSize, color: CGColor(gray: 0.1, alpha: 1), anchor: .leftBaseline)
+                ctx.restoreGState()
+            }
+        }
+        ctx.setFillColor(gy(0.30))
+        ctx.fill(CGRect(x: r.minX, y: ticks.maxY - 1, width: r.width, height: 1))
+
+        // The phrase row: each phrase named, divided in the track's colour.
+        if let starts = phraseStarts, !starts.isEmpty {
+            let row = CGRect(x: r.minX, y: ticks.maxY, width: r.width, height: r.maxY - ticks.maxY)
+            ctx.setFillColor(gy(0.19))
+            ctx.fill(row)
+            for (i, start) in starts.enumerated() {
+                let end = i + 1 < starts.count ? starts[i + 1] : max(phrasesEnd, start)
+                guard end >= viewport.timeStart, start <= viewport.timeEnd else { continue }
+                let x0 = viewport.x(forTime: start, in: row), x1 = viewport.x(forTime: end, in: row)
+                if i > 0 {
+                    // The track's colour, lifted halfway to white so it reads on the dark row.
+                    ctx.setStrokeColor(light ? phraseDivisionColor : Self.lifted(phraseDivisionColor))
+                    ctx.setLineWidth(2)
+                    ctx.beginPath()
+                    ctx.move(to: CGPoint(x: x0, y: row.minY))
+                    ctx.addLine(to: CGPoint(x: x0, y: row.maxY))
+                    ctx.strokePath()
+                }
+                let text = "Phrase \(i + 1)"
+                let size = min(11, row.height * 0.55)
+                // Centred in the visible part of the phrase; left off when it does not fit.
+                let v0 = max(x0, r.minX), v1 = min(x1, r.maxX)
+                guard renderer.textWidth(text, size: size) + 8 <= v1 - v0 else { continue }
+                renderer.drawText(text, in: ctx, at: CGPoint(x: (v0 + v1) / 2, y: row.midY + size * 0.35),
+                                  size: size, color: gy(0.78), anchor: .centerBaseline)
+            }
+        }
+        for label in labels where viewport.containsTime(label.time) {
+            guard let text = label.text, !text.isEmpty else { continue }
+            renderer.drawText(text, in: ctx,
+                              at: CGPoint(x: viewport.x(forTime: label.time, in: r) + 3, y: r.maxY - 3),
+                              size: fontSize, color: gy(0.88), anchor: .leftBaseline)
+        }
+
+        // The playhead: a line through the ruler and a head on the tick row's floor.
+        if let t = playheadTime, viewport.containsTime(t) {
+            let x = viewport.x(forTime: t, in: r).rounded() + 0.5
+            let color = style.playheadColor
+            ctx.setStrokeColor(color)
+            ctx.setLineWidth(1)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x, y: ticks.minY))
+            ctx.addLine(to: CGPoint(x: x, y: r.maxY))
+            ctx.strokePath()
+            let y = ticks.maxY, h: CGFloat = 9, w: CGFloat = 5
+            ctx.setFillColor(color)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: x - w, y: y - h))
+            ctx.addLine(to: CGPoint(x: x + w, y: y - h))
+            ctx.addLine(to: CGPoint(x: x + w, y: y - 4))
+            ctx.addLine(to: CGPoint(x: x, y: y))
+            ctx.addLine(to: CGPoint(x: x - w, y: y - 4))
+            ctx.closePath()
+            ctx.fillPath()
+        }
+        ctx.setFillColor(light ? CGColor(gray: 0.62, alpha: 1) : CGColor(gray: 0.08, alpha: 1))
+        ctx.fill(CGRect(x: r.minX, y: r.maxY - 1, width: r.width, height: 1))
     }
 }
 
@@ -437,17 +663,19 @@ public final class PitchAxisView: TimelinePlatformView {
                 .filter { $0.logFreq >= viewport.logFreqMin && $0.logFreq <= viewport.logFreqMax }
                 .map { ($0.logFreq, $0.label, $0.rank) }
         }
-        // One label per row of the axis: where several degrees fall within a label's height,
-        // the strongest (sa, then pa) wins rather than whichever came first.
-        let cellHeight = style.axisFontSize + 2
-        var byCell: [Int: (Double, String, Int)] = [:]
-        for entry in entries {
+        // Labels never overlap: strongest first (sa, then pa, …), and a label closer than one
+        // label height to one already kept is dropped. (Fixed rows let two labels either side
+        // of a row boundary both through, which printed S over N and P over M.)
+        let minGap = style.axisFontSize + 1
+        var kept: [(Double, String, Int)] = []
+        var keptY: [CGFloat] = []
+        for entry in entries.sorted(by: { $0.2 != $1.2 ? $0.2 < $1.2 : $0.0 > $1.0 }) {
             let y = viewport.y(forLogFreq: entry.0, in: r)
-            let cell = Int((y / cellHeight).rounded(.down))
-            if let existing = byCell[cell], existing.2 <= entry.2 { continue }
-            byCell[cell] = entry
+            if keptY.contains(where: { abs($0 - y) < minGap }) { continue }
+            kept.append(entry)
+            keptY.append(y)
         }
-        for (lf, label, _) in byCell.values.sorted(by: { $0.0 > $1.0 }) {
+        for (lf, label, _) in kept.sorted(by: { $0.0 > $1.0 }) {
             let y = viewport.y(forLogFreq: lf, in: r)
             ctx.beginPath()
             ctx.move(to: CGPoint(x: r.maxX - 5, y: y.rounded() + 0.5))

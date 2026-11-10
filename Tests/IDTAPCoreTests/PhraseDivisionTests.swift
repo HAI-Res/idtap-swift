@@ -24,6 +24,23 @@ final class PhraseDivisionTests: XCTestCase {
         assertSettled(p)
     }
 
+    /// The editor's guide line shows `phraseDivisionTime` before the click; it must be exactly
+    /// where the click then puts the division.
+    func testPredictedDivisionTimeIsWhereTheDivisionLands() throws {
+        let base = EditFixtures.sitarPiece()
+        for t in stride(from: 0.05, to: 4.96, by: 0.1) {
+            var p = base
+            let predicted = try XCTUnwrap(p.phraseDivisionTime(track: 0, at: t), "t=\(t)")
+            let before = Set(p.phraseGrid[0].map { $0.startTime ?? 0 })
+            let pIdx = p.phraseIdxFromTime(t, track: 0)
+            try p.insertPhraseDivision(track: 0, phraseIdx: pIdx, at: t)
+            let added = p.phraseGrid[0].map { $0.startTime ?? 0 }.filter { s in !before.contains { abs($0 - s) < 1e-9 } }
+            // At an existing division nothing new appears; otherwise exactly the predicted one.
+            if added.isEmpty { XCTAssertTrue(before.contains { abs($0 - predicted) < 1e-9 }, "t=\(t)") }
+            else { XCTAssertEqual(added.first ?? -1, predicted, accuracy: 1e-9, "t=\(t)") }
+        }
+    }
+
     func testDivisionInsideASilenceSplitsItAtTheExactTime() throws {
         var p = EditFixtures.sitarPiece()
         try p.insertPhraseDivision(track: 0, phraseIdx: 0, at: 1.2)

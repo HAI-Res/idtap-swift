@@ -24,7 +24,7 @@ public struct Viewport: Equatable, Sendable {
 }
 
 /// A polyline in (seconds, log2 Hz), already sampled by Core from Trajectory.compute.
-public struct DisplayTrajectory: Equatable, Sendable {
+public struct DisplayTrajectory: Hashable, Sendable {
     public var id: String
     public var track: Int
     public var string: Int
@@ -37,13 +37,13 @@ public struct DisplayTrajectory: Equatable, Sendable {
     }
 }
 
-public struct SIMDPoint: Equatable, Sendable {
+public struct SIMDPoint: Hashable, Sendable {
     public var t: Double
     public var lf: Double
     public init(t: Double, lf: Double) { self.t = t; self.lf = lf }
 }
 
-public struct SargamLine: Equatable, Sendable {
+public struct SargamLine: Hashable, Sendable {
     public var logFreq: Double
     public var label: String
     /// 0 = sa, 1 = pa, 2 = other; drawn with decreasing emphasis.
@@ -51,7 +51,7 @@ public struct SargamLine: Equatable, Sendable {
     public init(logFreq: Double, label: String, rank: Int) { self.logFreq = logFreq; self.label = label; self.rank = rank }
 }
 
-public struct DisplayMarker: Equatable, Sendable {
+public struct DisplayMarker: Hashable, Sendable {
     public enum Kind: Sendable { case pluck, dampen, hammerOn, hammerOff, slide, krintin, chikari, phraseDivision, sectionStart, meterPulse, sargamLabel, vowel, consonant, bol }
     public var kind: Kind
     public var time: Double
@@ -74,12 +74,22 @@ public struct DisplayMarker: Equatable, Sendable {
 }
 
 public struct DisplayPiece: Equatable, Sendable {
-    public var duration: Double
-    public var trajectories: [DisplayTrajectory]
-    public var sargamLines: [SargamLine]
-    public var markers: [DisplayMarker]
+    public var duration: Double { didSet { rehash() } }
+    public var trajectories: [DisplayTrajectory] { didSet { rehash() } }
+    public var sargamLines: [SargamLine] { didSet { rehash() } }
+    public var markers: [DisplayMarker] { didSet { rehash() } }
+    /// A hash of everything drawn (every point of every line, every marker), kept current. The
+    /// view compares it to decide whether to take a new piece: a dot drag changes only points,
+    /// so anything coarser (counts, ids) misses it and the old picture stays up.
+    public private(set) var contentHash: Int = 0
     public init(duration: Double, trajectories: [DisplayTrajectory] = [], sargamLines: [SargamLine] = [], markers: [DisplayMarker] = []) {
         self.duration = duration; self.trajectories = trajectories; self.sargamLines = sargamLines; self.markers = markers
+        rehash()
+    }
+    private mutating func rehash() {
+        var h = Hasher()
+        h.combine(duration); h.combine(trajectories); h.combine(sargamLines); h.combine(markers)
+        contentHash = h.finalize()
     }
 }
 

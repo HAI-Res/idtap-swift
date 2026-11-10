@@ -33,7 +33,7 @@ public extension CGColor {
     func idtapWithAlpha(_ alpha: CGFloat) -> CGColor { copy(alpha: alpha) ?? self }
 }
 
-public struct CanvasStyle: @unchecked Sendable {
+public struct CanvasStyle: Equatable, @unchecked Sendable {
     /// EditorComponent.vue: `['#204580', '#802030', '#532080', '#428020']`.
     public var trackColors: [CGColor]
     /// `['#4089ff', '#ff4060', '#a640ff', '#83ff40']`.
@@ -57,6 +57,10 @@ public struct CanvasStyle: @unchecked Sendable {
     public var sectionStartColor: CGColor
     /// Section starts are heavier than phrase divisions and carry a name.
     public var sectionStartWidth: CGFloat = 3
+    /// Phrase and section divisions as a soft shaded band in the background's tones with a
+    /// faint line, so they read as structure rather than as one more curve. False keeps the
+    /// web's solid track-coloured rule.
+    public var softPhraseDivisions = false
     public var sectionLabelFontSize: CGFloat = 11
     public var meterPulseColor: CGColor
     public var playheadColor: CGColor

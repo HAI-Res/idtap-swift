@@ -97,6 +97,10 @@ public final class AudioEngine {
         idtap_engine_set_track_gain(handle, Int32(track), Int32(string ?? -1), gain)
     }
     public func setChikariGain(track: Int, gain: Float) { idtap_engine_set_chikari_gain(handle, Int32(track), gain) }
+    /// The vocal voice of a track (a voice preset; `.neutral` is the default voice).
+    public func setVoice(track: Int, _ v: VocalVoice) {
+        idtap_engine_set_voice(handle, Int32(track), Float(v.openPhase), Float(v.tiltDb), Float(v.tractScale), Float(v.bandwidthScale))
+    }
     public func setRecordingGain(_ gain: Float) { idtap_engine_set_recording_gain(handle, gain) }
     public func setMetronome(enabled: Bool) { idtap_engine_set_metronome_enabled(handle, enabled ? 1 : 0) }
     public func setMetronomeGain(_ gain: Float) { idtap_engine_set_metronome_gain(handle, gain) }

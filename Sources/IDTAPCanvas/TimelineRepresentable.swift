@@ -8,12 +8,11 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// A cheap stand-in for identity on the big value types: duration, counts and the endpoints.
-/// Two different pieces colliding here would have to agree on all of them.
+/// Whether the view must take a new piece: the hash of everything it draws.
 func idtapFingerprint(_ piece: DisplayPiece?) -> String? {
     guard let piece else { return nil }
-    return "\(piece.duration)|\(piece.trajectories.count)|\(piece.markers.count)|" +
-           "\(piece.sargamLines.count)|\(piece.trajectories.first?.id ?? "")|\(piece.trajectories.last?.id ?? "")"
+    // Content, not shape: a moved dot changes only points (see DisplayPiece.contentHash).
+    return "\(piece.contentHash)"
 }
 
 func idtapFingerprint(_ melograph: MelographData?) -> String? {
@@ -36,6 +35,8 @@ public struct TimelineConfiguration {
     public var selection: Set<String>
     public var limits: ViewportLimits?
     public var followsPlayhead: Bool
+    /// True while playback is paused: draw a line at the playhead's exact time.
+    public var showsPausedPlayheadLine: Bool = false
     public var dragHandles: [DragHandle] = []
     public var selectedHandleIndex: Int? = nil
     /// The loop / speed region in musical time, drawn as a translucent band.
@@ -51,6 +52,14 @@ public struct TimelineConfiguration {
     /// Whether the scroll wheel / trackpad moves the view. Off by default: the web app's
     /// accommodation suppresses wheel scrolling; the axes, keys and overview strip navigate.
     public var wheelScrollingEnabled: Bool = false
+    /// Flip wheel and trackpad scrolling (both axes) and pinch zoom.
+    public var reverseWheelDirection: Bool = false
+    /// Phrase and chikari modes: a dashed line follows the pointer to show where a click lands,
+    /// and clicks on curves count as clicks on the background (see `TimelineView.placesTimes`).
+    public var placesTimes: Bool = false
+    /// Where a click at a time would really place its thing (a division snaps to a trajectory
+    /// boundary); the guide line is drawn there. Nil result hides the guide.
+    public var timeGuideSnap: ((Double) -> Double?)? = nil
 
     public init(displayPiece: DisplayPiece? = nil,
                 spectrogram: SpectrogramData? = nil,
@@ -103,6 +112,7 @@ public struct TimelineRepresentable {
     public var onBackgroundClick: ((Double, Double) -> Void)?
     public var onHover: ((Double, Double, DisplayTrajectory?) -> Void)?
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
+    public var onHandleDragMove: ((DragHandle, Double, Double) -> Void)?
     public var onHandleClick: ((DragHandle) -> Void)?
     public var onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])?
     public var onSelectionRect: (([String], Bool) -> Void)?
@@ -116,6 +126,7 @@ public struct TimelineRepresentable {
                 onBackgroundClick: ((Double, Double) -> Void)? = nil,
                 onHover: ((Double, Double, DisplayTrajectory?) -> Void)? = nil,
                 onHandleDragEnd: ((DragHandle, Double, Double) -> Void)? = nil,
+                onHandleDragMove: ((DragHandle, Double, Double) -> Void)? = nil,
                 onHandleClick: ((DragHandle) -> Void)? = nil,
                 onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])? = nil,
                 onSelectionRect: (([String], Bool) -> Void)? = nil,
@@ -127,6 +138,7 @@ public struct TimelineRepresentable {
         self.onBackgroundClick = onBackgroundClick
         self.onHover = onHover
         self.onHandleDragEnd = onHandleDragEnd
+        self.onHandleDragMove = onHandleDragMove
         self.onHandleClick = onHandleClick
         self.onContextMenu = onContextMenu
         self.onSelectionRect = onSelectionRect
@@ -146,6 +158,7 @@ public struct TimelineRepresentable {
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
+        view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
@@ -182,7 +195,11 @@ public struct TimelineRepresentable {
         if view.legendText != c.legendText { view.legendText = c.legendText }
         if view.pendingPoints != c.pendingPoints { view.pendingPoints = c.pendingPoints }
         if view.wheelScrollingEnabled != c.wheelScrollingEnabled { view.wheelScrollingEnabled = c.wheelScrollingEnabled }
+        if view.reverseWheelDirection != c.reverseWheelDirection { view.reverseWheelDirection = c.reverseWheelDirection }
+        if view.placesTimes != c.placesTimes { view.placesTimes = c.placesTimes }
+        view.timeGuideSnap = c.timeGuideSnap
         view.onHandleDragEnd = onHandleDragEnd
+        view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
@@ -191,7 +208,10 @@ public struct TimelineRepresentable {
         if view.colormap != c.colormap { view.colormap = c.colormap }
         if view.intensityPower != c.intensityPower { view.intensityPower = c.intensityPower }
         if view.followsPlayhead != c.followsPlayhead { view.followsPlayhead = c.followsPlayhead }
-        view.style = c.style
+        if view.showsPausedPlayheadLine != c.showsPausedPlayheadLine { view.showsPausedPlayheadLine = c.showsPausedPlayheadLine }
+        // Setting the style redraws everything; the host builds a fresh (equal) value on every
+        // update, so compare first or each scroll step draws twice.
+        if view.style != c.style { view.style = c.style }
         if view.viewport != viewport { view.viewport = viewport }
         if view.playheadStyle != c.playheadStyle { view.playheadStyle = c.playheadStyle }
         if view.playheadTime != c.playheadTime { view.playheadTime = c.playheadTime }
@@ -208,6 +228,7 @@ extension TimelineRepresentable: NSViewRepresentable {
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
+        view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
@@ -228,6 +249,7 @@ extension TimelineRepresentable: UIViewRepresentable {
         view.onBackgroundClick = onBackgroundClick
         view.onHover = onHover
         view.onHandleDragEnd = onHandleDragEnd
+        view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
         view.onContextMenu = onContextMenu
         view.onSelectionRect = onSelectionRect
@@ -255,13 +277,29 @@ public struct TimeAxisRepresentable {
     public var phraseDivisionColor: CGColor?
     public var onScrub: ((Double) -> Void)?
     public var onRegionChange: (((Double, Double)?) -> Void)?
+    /// The Mac look's dark, Logic-style ruler (see `TimeAxisView.macRuler`).
+    public var macRuler: Bool
+    public var rulerLight: Bool
+    public var playheadTime: Double?
+    public var regionActive: Bool
+    public var onContextMenu: ((Double, Double) -> [ContextMenuItem])?
+    public var onPhraseRowClick: ((Double) -> Void)?
 
     public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(),
                 labels: [DisplayMarker] = [], timeOffset: Double = 0,
                 region: (Double, Double)? = nil,
                 phraseStarts: [Double]? = nil, phrasesEnd: Double = 0, phraseDivisionColor: CGColor? = nil,
+                macRuler: Bool = false, rulerLight: Bool = false, playheadTime: Double? = nil, regionActive: Bool = false,
                 onScrub: ((Double) -> Void)? = nil,
-                onRegionChange: (((Double, Double)?) -> Void)? = nil) {
+                onRegionChange: (((Double, Double)?) -> Void)? = nil,
+                onContextMenu: ((Double, Double) -> [ContextMenuItem])? = nil,
+                onPhraseRowClick: ((Double) -> Void)? = nil) {
+        self.onContextMenu = onContextMenu
+        self.onPhraseRowClick = onPhraseRowClick
+        self.macRuler = macRuler
+        self.rulerLight = rulerLight
+        self.playheadTime = playheadTime
+        self.regionActive = regionActive
         self.viewport = viewport
         self.style = style
         self.labels = labels
@@ -281,7 +319,13 @@ public struct TimeAxisRepresentable {
         v.phrasesEnd = phrasesEnd
         if let c = phraseDivisionColor { v.phraseDivisionColor = c }
         v.timeOffset = timeOffset
+        v.macRuler = macRuler
+        v.rulerLight = rulerLight
+        v.playheadTime = playheadTime
+        v.regionActive = regionActive
         v.onScrub = onScrub
+        v.onContextMenu = onContextMenu
+        v.onPhraseRowClick = onPhraseRowClick
         v.onRegionChange = onRegionChange
         if !idtapRegionsEqual(v.region, region) { v.region = region }
         v.viewport = viewport

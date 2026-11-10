@@ -32,6 +32,10 @@ targets:
       - path: IDTAP/Resources
         type: folder
         buildPhase: resources
+      # the transcription model helper (docs/model-integration.md), as Resources/model
+      - path: ../Tools/model
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: idtap-swift
         product: IDTAPScore
@@ -43,6 +47,8 @@ targets:
         product: IDTAPCanvas
       - package: idtap-swift
         product: IDTAPAPI
+      - package: idtap-swift
+        product: IDTAPAnalysis
     info:
       path: IDTAP/Info-macOS.plist
       properties:
@@ -56,6 +62,13 @@ targets:
             CFBundleURLSchemes: [idtap]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+    postBuildScripts:
+      # The commit the app was built from, for the model-output provenance (ModelOutputStore).
+      - name: App commit
+        basedOnDependencyAnalysis: false
+        script: |
+          git -C "$PROJECT_DIR/.." rev-parse --short HEAD > "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt" 2>/dev/null || echo unknown > "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt"
+          if ! git -C "$PROJECT_DIR/.." diff --quiet HEAD -- 2>/dev/null; then sed -i '' 's/$/-dirty/' "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt"; fi
     entitlements:
       path: IDTAP/IDTAP-macOS.entitlements
       properties:
@@ -88,6 +101,8 @@ targets:
         product: IDTAPCanvas
       - package: idtap-swift
         product: IDTAPAPI
+      - package: idtap-swift
+        product: IDTAPAnalysis
     info:
       path: IDTAP/Info-iOS.plist
       properties:

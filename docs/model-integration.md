@@ -1,0 +1,278 @@
+# Model integration: transcribing a recording inside the app (Mac)
+
+Status: first slice, 2026-11-09. Owner: the "idtap · 2nd claude" session. Raymond decided that
+the first in-app transcription runs on the Mac (`~/agents/STATE.md` §5).
+
+## What the user sees
+
+The New Transcription sheet (⌥⌘N) has a **Transcribe the recording with the model** box. It
+can be ticked once a recording is chosen and the instrument is Vocal (M) or Vocal (F).
+File ▸ Transcribe Recording… opens the sheet with the box already ticked. **Sa** can be typed
+or left to **Estimate from the recording**.
+
+**Create** runs the model on the recording and shows a phase and progress bar ("Finding Sa",
+"Cutting phrases", "Phrase 7 of 25") with **Cancel**. The result is a transcription on this Mac
+with the recording attached, and it opens like any other. The run works offline, and nothing is
+uploaded.
+
+## How it runs
+
+```
+IDTAP.app ──Process──▶ <home>/.venv/bin/python <app>/Resources/model/idtap_transcribe.py …
+                         │  imports the pinned copy of the model code in <home>/tree
+                         │  (transcribe_stem.phrases / decode_phrase, sing_to_idtap.estimate_sa / build_piece)
+                         └▶ stdout: one JSON event per line; writes the Piece JSON to --out
+```
+
+- **CPU by default.** On an M3 Max, a 60 s solo vocal (25 phrases) takes about 35 s warm on
+  either CPU or MPS. Cold, it takes 63 s on CPU and 57 s on MPS. About 60% of the time is the
+  two pyin passes (Sa estimate and voicing cutter), so the GPU barely helps.
+  - Peak memory is 1.5–2 GB; MPS also reserves 4.4 GB of GPU memory.
+  - CPU and MPS output are byte-identical.
+  - `--device mps` exists for testing.
+- **Model home**: `~/idtap-model`, or the `IDTAP_MODEL_HOME` environment variable. It holds:
+  - `.venv/`: Python 3.13 with exact versions (`Tools/model/requirements.txt`; about 900 MB).
+  - `tree/`: the pinned copy of the cluster code (`training/trajectory_transformer`,
+    `dataset/synthetic`, `sing_to_idtap.py`).
+  - `weights/rg_world_tx_weights.pt` (417 MB).
+  - `PINNED.json`: where `tree/` and the weights came from, with sha1s and decoding settings.
+- **Everyone in the lab runs the same model.** `Tools/model/PINNED.json` (in the repo, and in
+  the app as `Resources/model/PINNED.json`) names a frozen snapshot on the cluster:
+  `/data/hai-res/shared/raymond8/idtap-model/<tree sha1>-<weights sha1>/`, with `tree/`,
+  `weights/` and `PINNED.json`. It is read-only, readable by anyone who can read `traj_v2`, and
+  never changed once written.
+- **First-run setup** is one command, run once on a Mac that can `ssh` to
+  `slurm-login.csail.mit.edu` with a key (no `slurm` alias needed): `bash Tools/model/setup.sh`,
+  or the copy inside the app, which is the command the app shows when the model is missing.
+  - It needs `uv` (`brew install uv`). It makes the venv, then `model_pin.py fetch` copies the
+    snapshot the repo pin names and checks every file's sha1 against it. There are no questions.
+  - If your CSAIL username differs from the one your ssh config gives that address:
+    `IDTAP_SLURM_USER=<csail username> bash …/setup.sh`. `IDTAP_SLURM_HOST` overrides the address.
+  - The app doesn't download anything itself.
+- **The helper refuses a different model.** If the home's snapshot isn't the one the app was
+  built with, transcription stops with "This Mac has model X, but this copy of IDTAP was built
+  for Y. Run the setup again" (exit 4).
+- **The code is a pinned copy, not a fork.** The helper only calls the repo's functions. It
+  doesn't reimplement cutting, decoding or Piece building.
+- **Changing the model** (Raymond):
+  1. `model_pin.py update` copies the live cluster code into a staging folder and shows the diff
+     (files added, removed and changed, with a unified diff of each changed .py, and whether the
+     weights changed). It replaces `tree/` and rewrites the home's `PINNED.json` only after you
+     confirm it.
+  2. `model_pin.py snapshot` freezes the home as a new snapshot on the cluster, checks it file by
+     file, and writes `Tools/model/PINNED.json`. Commit that file and rebuild the app; labmates
+     then re-run setup.
+  - Until step 2, the helper refuses to run, because the home no longer matches the app's pin.
+- `model_pin.py verify` checks the home against its pin.
+
+## Decoding settings (pinned in the app)
+
+`TranscriptionSettings.pinned` in the app, sent to the helper as explicit flags on every run:
+
+| Setting | Value | Where it is enforced |
+|---|---|---|
+| model | `rg_world_tx` | weights sha1 in `PINNED.json` |
+| decoding | greedy, `--rerank 0` | flag |
+| phrase cutter | voicing, 50 dB gate | flag; helper asserts `transcribe_stem.V_GATE_DB == 50` |
+| overlap past each phrase | 0.5 s | flag |
+| octave check | margin 1.25, min 0.1 s, skip cosine | margin as a flag; min and skip are fixed inside `decode_phrase` and covered by its sha1 |
+| device | cpu | flag |
+| hum filter | auto | flag (`--hum-filter`); `Tools/model/hum_filter.py` |
+
+The helper also checks that the flags it was given match `PINNED.json`'s `settings`. If a
+cluster default changes, an app run is unaffected until someone re-pins and reviews the diff.
+
+## Helper contract (`Tools/model/idtap_transcribe.py`)
+
+```
+idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga NAME
+                    [--tonic HZ] --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
+                    [--device cpu] [--home DIR] [--allow-stale-pin]
+```
+
+- **stdout**: JSON lines, one event per line, each with an `event` key.
+  - `{"event":"start","audio_s":60.0,"model":"rg_world_tx","pin":"<tree sha1 prefix>"}`
+  - `{"event":"phase","phase":"load"|"tonic"|"cut"|"decode"}`
+  - `{"event":"hum","hz":[58.0,116.0,174.0],"removed_dbfs":-51.7}` (`hz` empty: no hum)
+  - `{"event":"tonic","hz":145.6,"estimated":true}`
+  - `{"event":"phrases","total":25}`
+  - `{"event":"progress","done":7,"total":25}`
+  - `{"event":"warning","message":"…"}`
+  - `{"event":"done","out":"…","phrases":25,"trajectories":317,"tonic_hz":145.6,"seconds":34.1,"phrase_divisions":[3.76,…]}`
+  - `{"event":"error","code":"…","message":"…"}`, then a nonzero exit.
+- stderr is free-form log text; the app keeps its tail for error reports.
+- **Exit codes**:
+  - 0: ok.
+  - 2: bad arguments.
+  - 3: environment (home, tree or weights missing, or an import failed).
+  - 4: stale pin.
+  - 5: audio unreadable or no singing found.
+  - 6: decoding failed.
+- **Output**: Piece JSON from `sing_to_idtap.build_piece`, with `audioID` null and private
+  permissions. It has one difference from `sing_to_idtap.py`'s output, on purpose:
+  - Each decoded phrase is clipped at its phrase end first. `decode_phrase` leaves that clip
+    to its caller, and `build_piece` doesn't do it: there, a phrase's last note runs through
+    the pause up to the next phrase, so the pauses vanish.
+  - `build_piece` still makes one phrase. The app divides it at `phrase_divisions` with the
+    editor's own phrase-division operation, before importing the file.
+    - There is a division at each pause: a gap of 0.02 s or more between the padded spans. The
+      cutter's splits of a long phrase leave no gap, so they stay together.
+    - Each division sits in the middle of its pause, so a phrase starts and ends with silence.
+      A sung dot on a division is locked in the editor (as on the web), so dividing where the
+      singing starts made the first notes immovable. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
+  never leaves a half-written file.
+- **Cancel**: the app sends SIGTERM, and Python's default handler exits at once.
+
+## Hum (`hum_filter.py`)
+
+Steady hum (mains, a fridge, a fan) breaks transcription. The phrase cutter decides where someone
+sings from pyin voicing and a gate 50 dB below the loud level. Hum 30 dB down passes both, so
+pauses count as singing, phrases are not cut, and the model writes notes for the hum.
+
+Example: "100 Memorial Dr 120", with a 58 Hz hum at −46 dBFS. Before the filter, almost the whole
+38 s was cut as singing, with a held Sa before most phrases. After it, 8 phrases at the real
+pauses and no stray notes.
+
+- **Detection.** The quietest 15% of 50 ms frames show the hum as a narrow peak (12 dB above its
+  neighbourhood, 40–130 Hz); its harmonics up to 500 Hz are included when they stand 6 dB out.
+- **Removal.** Each is removed with a 2 Hz wide zero-phase notch, before Sa, cutting and
+  decoding.
+- **Without hum** the audio is untouched. The Koyaliya take's output is identical with the filter
+  on.
+- **Tests:** `Tools/model/test_hum_filter.py`.
+- **Note:** this is app-side preprocessing; the evals and `sing_to_idtap.py` don't use it. The
+  real fix is a cutter that ignores steady noise, which is a shared-code question for the model
+  sessions.
+
+## Errors the user can see
+
+| Case | What the app says |
+|---|---|
+| no `<home>/.venv/bin/python` | "The transcription model isn't set up on this Mac. In Terminal: `bash ~/idtap-swift/Tools/model/setup.sh`" |
+| tree or weights missing (code 3) | the helper's message, plus the setup command |
+| stale pin (code 4) | which files differ from the pin, or that the Mac has a different model snapshot from the app's; "run the setup again" |
+| no singing found, or Sa can't be estimated (code 5) | "Couldn't find enough singing to estimate Sa. Type Sa and try again." |
+| anything else | the helper's message and the last lines of its log |
+
+## Later
+
+- **Higher quality**: reranking (`--rerank 4` at T 0.6, about 5× the decode time) becomes an
+  option in the sheet once its sealed check (job 3009444) is in. It needs a pin settings entry
+  and one flag; the event protocol doesn't change.
+- **Speed**: run pyin once and share it between the Sa estimate and the voicing cutter (about
+  10 s per minute of audio). This is a change to shared `transcribe_stem.py` code and isn't
+  assigned yet.
+- **Region re-transcription**: re-run a selected span and merge it into the open piece as one
+  undoable edit.
+- **Packaging**: bundle the venv, or move to Core ML so there's no Python to install. That
+  needs the CQT front end, decoder, grammar mask, pyin cutter and octave check in Swift,
+  checked against the Python output on the dev clips.
+
+## The voice of the recording (Klatt voice presets)
+
+The vocal synth is IDTAP's Klatt voice (`Sources/IDTAPDSP/src/voices/klatt.cpp`, a port of
+klatt-syn). One generic voice sings every piece. A **voice preset** from Jon Myers' two-pass Klatt
+predictor (HAI-Res/autotranscribe-synth-loss, `docs/VOICE_PRESET.md`) moves it toward the singer
+on a recording, with four numbers:
+
+- **open phase:** 0.7 by default;
+- **tilt:** dB at 3 kHz, 0 by default;
+- **tract scale:** multiplies F1–F6;
+- **bandwidth scale:** multiplies B1–B3.
+
+- **Engine.** `KlattVoice::setVoice`, `idtap_engine_set_voice`, `AudioEngine.setVoice(track:_:)`
+  and `VocalVoice`.
+  - The neutral voice renders sample for sample as before.
+  - Each parameter's effect matches atsl's own render (`klatt_kernel_v4`) to within the test
+    tolerances (`VocalVoiceTests`).
+- **Making a preset.** Recording ▸ **Make Voice** in the inspector. It runs
+  `Tools/model/idtap_voice_preset.py` with the pinned atsl copy in `<home>/atsl`:
+  - the code is `git archive` of `e8c1f59`, its environment comes from atsl's `uv.lock`, and the
+    tied two-pass checkpoint (run 2951084, sha1 `16231602…`) is pinned in `ATSL_PINNED.json`;
+  - check it with `Tools/model/atsl_pin.py verify`; `update` shows changes first;
+  - hum is removed first (`hum_filter.py`), then atsl's `scripts/singer_preset.py` runs on the
+    result: 4 s chunks that are at least half sung, at least two, up to 256;
+  - it needs about 8 s of singing and takes a few seconds;
+  - recordings libsndfile can't read (m4a) are decoded by macOS's `afconvert` first.
+- **Where it's kept.** The preset JSON is stored beside the recording, as
+  `Recordings/<recording>.voice.json`. It includes `made_by`: the atsl commit, the checkpoint
+  sha1 and the hum removed.
+- **Singers (pooled voices).** A transcription's **Singer**, its `soloist`, set in the Recording
+  section, groups the transcriptions on this Mac.
+  - With a singer, Make Voice pools the recordings of every transcription labelled with that
+    singer, plus this one, into one voice. Each recording gets its own hum filter, then
+    `singer_preset.py` runs with several `--audio`.
+  - The voice is kept as `Voices/<singer>.voice.json`, and every transcription of that singer
+    plays in it.
+  - Why: the "traj · synth voice" session measured Raymond's three 40 s takes from the same room.
+    Each take alone gives 9–13 chunks, and per-take tilt ranges 2.2–7.0 dB, more than the spread
+    between archive singers. Pooled, it's 34 chunks: open 0.72, tilt 5.3 dB, tract ×1.10,
+    bandwidth ×0.90.
+  - Under 30 chunks (about 2 minutes of singing), the app says tilt and bandwidth are rough.
+  - Pooling is right for one singer in one room and mic chain. Pooling different chains averages
+    them (atsl `TWO_PASS.md` §5).
+- **Locations (recording chains).** A recording's **Location** (room, mic or source) is kept with
+  the recording in `Recordings/.locations.json`.
+  - It's not `Piece.location`, which defaults to "Santa Cruz" on the web.
+  - Tilt and tract scale follow the recording chain rather than the singer (atsl `TWO_PASS.md`
+    §5; an AIR broadcast read 13.6 dB tilt against 4–6 dB for the same singer's archive
+    recordings).
+  - With a location, Make Voice also pools the singer's recordings at that location into
+    `Voices/<singer> @ <location>.voice.json`. If those are the same recordings as the singer's,
+    it copies the singer's voice instead of running again.
+  - The voice played is open phase and bandwidth from the singer (all locations), and tilt and
+    tract scale from the singer at this location. Without a singer, it's everyone's recordings
+    at the location.
+  - In the check, Memorial Dr ×3 plus Archive ×1: open phase and bandwidth pool all 4, tilt and
+    tract equal the 3 Memorial Dr takes' exactly, and the Archive take gets its own tilt and
+    tract.
+- **Using it.** **Voice of <singer> · <location>** or **Voice of the Recording** switches the vocal tracks between the preset and
+  IDTAP's default voice, and you can switch while it plays to compare.
+  - All four fields are used (atsl `trust="recording"`), which is right for playing against the
+    recording the preset came from.
+- **What to expect.**
+  - In the "traj · synth voice" session's tests, the per-recording preset did not improve
+    synthesis-vs-recording ranking over the default voice (log-mel distance to the stem dropped
+    on 93% of clips; spectral convergence and low-band cosine did not change). Judge it by ear.
+  - All its presets came from separated archive stems. Home recordings and hum are untested,
+    and tilt and tract scale follow the recording chain.
+- **Not bundled.** The checkpoint is Jon's file and stays in the model home. It is never
+  committed or put in the app (STATE.md §5, pending Raymond / Jon).
+- **Later.** Pass 2, the 70 controls every 10 ms, for per-frame vowels and loudness.
+
+## Training pairs: the model's original output is kept
+
+Goal 3 (STATE.md §1): fine-tune on Raymond's edits of model transcriptions. A model's original
+output can only be saved when the model runs, so every Transcribe Recording… now keeps it. The
+app looks the same.
+
+- **Where:** `Local Transcriptions/Model Outputs/<run id>/` (`ModelOutputStore.swift`). Each
+  folder holds three files, written once and made read-only:
+  - `model_output.json`: the piece as the app imported it, after the phrase division and the
+    swara.studio link. This is where the edits start.
+  - `decoded.json`: the model's own tokens per phrase, as `decode_phrase` returns them, before
+    `clip_to_span` and `build_piece` (helper `--decoded-out`). It also carries tonic, settings and
+    hashes.
+  - `provenance.json`:
+    - run id and time, and the app commit (`Resources/app_commit.txt`, written at build time;
+      `-dirty` if the tree had changes);
+    - model, weights sha1, pinned tree sha1 and copy date, and the decoding settings (rerank,
+      cutter, overlap, octave check, hum filter);
+    - Sa and whether it was estimated, hum removed, phrase divisions;
+    - the audio: name, sha1, bytes, length, source (this Mac or swara.studio) and `audio_id`;
+    - the transcription file it became, and that file's sha1 at import.
+- **Index:** `Model Outputs/index.jsonl` gets one line per run. `.model_outputs.json` maps a
+  transcription file to its run.
+- **The edited half** is the transcription file as last saved. A sha1 different from the one at
+  import means it was edited.
+- **Collecting:**
+  - `python3 Tools/model/model_pairs.py list` shows each run, whether it has been edited, and
+    whether its audio was found. Audio comes from `Recordings/`, the media cache for
+    swara.studio recordings, or the path at transcription.
+  - `export --out DIR [--all]` writes one folder per pair (`audio.*`, `model_output.json`,
+    `decoded.json`, `edited.json`, `provenance.json`) plus `pairs.jsonl`.
+- **Not covered:** transcriptions made before this, unless regenerated with the same pin (not
+  done). When region re-transcription lands, record which spans were model-made and which were
+  hand-edited.
+- **Eval hygiene:** each pair records its audio sha1 and swara.studio id, so these recordings can
+  be kept out of eval sets.

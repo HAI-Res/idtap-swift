@@ -105,22 +105,26 @@ extension Trajectory {
 
 public extension Piece {
 
-    /// Divides phrase `phraseIdx` of `track` at `time` (absolute seconds), returning the new
-    /// phrase's uniqueId. Snapping (all on the main string): inside a group → the group's nearer
-    /// end; inside a sounding trajectory → its nearer end; inside a silence → the exact time,
-    /// splitting the silence on both strings. When nothing sounds at all the division is at the
-    /// click time. The new phrase is never a section start.
-    @discardableResult
-    mutating func insertPhraseDivision(track: Int, phraseIdx: Int, at requestedTime: Double) throws -> String {
-        guard phraseGrid.indices.contains(track), phraseGrid[track].indices.contains(phraseIdx) else {
-            throw EditError.noSuchPhrase(track: track, phraseIdx: phraseIdx)
-        }
+    /// Where `insertPhraseDivision` would put a division asked for at `time` on `track`, without
+    /// making it (the editor's guide line shows this before the click). Nil when there is no
+    /// phrase there or nothing to divide.
+    func phraseDivisionTime(track: Int, at time: Double) -> Double? {
+        guard phraseGrid.indices.contains(track) else { return nil }
+        let pIdx = phraseIdxFromTime(time, track: track)
+        guard phraseGrid[track].indices.contains(pIdx) else { return nil }
+        let (snapped, inSilence) = divisionSnap(phrase: phraseGrid[track][pIdx], at: time)
+        if inSilence { return snapped }
+        let divs = possibleDivisions(track: track)
+        return divs.min { abs($0.time - snapped) < abs($1.time - snapped) }?.time
+    }
+
+    /// The first snapping step: inside a group → the group's nearer end; inside a sounding
+    /// trajectory → its nearer end; inside a silence the time stays (and `inSilence` is true).
+    private func divisionSnap(phrase: Phrase, at requestedTime: Double) -> (time: Double, inSilence: Bool) {
         var time = requestedTime
-        let phrase = phraseGrid[track][phraseIdx]
         let phraseStart = phrase.startTime ?? 0
         let tIdx = phrase.trajIdxFromTime(time, stringIdx: 0)
         let traj = tIdx.map { phrase.trajectories[$0] }
-
         if let traj, let gid = traj.groupId, let group = phrase.getGroupFromId(gid),
            let firstNum = group.trajectoryNums.min(), let lastNum = group.trajectoryNums.max(),
            phrase.trajectories.indices.contains(firstNum), phrase.trajectories.indices.contains(lastNum) {
@@ -132,12 +136,11 @@ public extension Piece {
             let end = start + traj.durTot
             time = abs(end - time) <= abs(time - start) ? end : start
         }
+        return (time, traj?.id == 12)
+    }
 
-        if let traj, traj.id == 12 {
-            return splitSilence(track: track, phraseIdx: phraseIdx, at: time)
-        }
-
-        // Snap to the closest trajectory boundary on the whole track (possibleTrajDivs).
+    /// Every trajectory boundary on the track (possibleTrajDivs): (time, phrase, trajectory before it).
+    private func possibleDivisions(track: Int) -> [(time: Double, phraseIdx: Int, trajIdx: Int)] {
         var divs: [(time: Double, phraseIdx: Int, trajIdx: Int)] = []
         for (p, ph) in phraseGrid[track].enumerated() {
             let st = ph.startTime ?? 0
@@ -145,7 +148,27 @@ public extension Piece {
                 divs.append((st + (t.startTime ?? 0), p, i - 1))
             }
         }
-        divs = divs.filter { $0.time.isFinite }
+        return divs.filter { $0.time.isFinite }
+    }
+
+    /// Divides phrase `phraseIdx` of `track` at `time` (absolute seconds), returning the new
+    /// phrase's uniqueId. Snapping (all on the main string): inside a group → the group's nearer
+    /// end; inside a sounding trajectory → its nearer end; inside a silence → the exact time,
+    /// splitting the silence on both strings. When nothing sounds at all the division is at the
+    /// click time. The new phrase is never a section start.
+    @discardableResult
+    mutating func insertPhraseDivision(track: Int, phraseIdx: Int, at requestedTime: Double) throws -> String {
+        guard phraseGrid.indices.contains(track), phraseGrid[track].indices.contains(phraseIdx) else {
+            throw EditError.noSuchPhrase(track: track, phraseIdx: phraseIdx)
+        }
+        let phrase = phraseGrid[track][phraseIdx]
+        let (time, inSilence) = divisionSnap(phrase: phrase, at: requestedTime)
+        if inSilence {
+            return splitSilence(track: track, phraseIdx: phraseIdx, at: time)
+        }
+
+        // Snap to the closest trajectory boundary on the whole track (possibleTrajDivs).
+        let divs = possibleDivisions(track: track)
         guard !divs.isEmpty else {
             let newPhrase = Phrase(trajectories: [], raga: phrase.raga ?? raga,
                                    instrumentation: instrumentation.map(\.rawValue))

@@ -226,6 +226,13 @@ public struct TimelineRenderer {
     public func drawMarkers(in ctx: CGContext, rect: CGRect, viewport: Viewport, cache: DisplayCache,
                             selection: Set<String> = []) {
         let indices = cache.markerIndices(from: viewport.timeStart, to: viewport.timeEnd)
+        // Where each text label goes this zoom level (cached; scrolling reuses it).
+        let layoutKey = DisplayCache.LabelLayoutKey(
+            pointsPerSecond: Double(rect.width) / max(viewport.timeSpan, 1e-9),
+            pointsPerOctave: Double(rect.height) / max(viewport.logFreqSpan, 1e-9),
+            sargam: options.sargamLabels, phonemes: options.phonemes,
+            sargamSize: style.sargamLabelFontSize, phonemeSize: style.phonemeFontSize)
+        let offsets = cache.labelOffsets(for: layoutKey) { text, size in textWidth(text, size: size) }
         for i in indices {
             let m = cache.markers[i]
             switch m.kind {
@@ -234,9 +241,14 @@ public struct TimelineRenderer {
                 // where a section starts; the piece's first phrase has none.
                 guard options.phraseDivisions, m.time > 0 else { continue }
                 let colors = m.isSelected(in: selection) ? style.selectedTrackColors : style.trackColors
-                drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time,
-                                 color: colors[max(m.layer, 0) % colors.count],
-                                 width: m.kind == .sectionStart ? 4 : 2, dash: [])
+                let color = colors[max(m.layer, 0) % colors.count]
+                if style.softPhraseDivisions {
+                    drawSoftDivision(in: ctx, rect: rect, viewport: viewport, time: m.time, color: color,
+                                     section: m.kind == .sectionStart, selected: m.isSelected(in: selection))
+                } else {
+                    drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time, color: color,
+                                     width: m.kind == .sectionStart ? 4 : 2, dash: [])
+                }
                 guard m.kind == .sectionStart else { continue }
                 if let text = m.text, !text.isEmpty {
                     let x = viewport.x(forTime: m.time, in: rect)
@@ -255,10 +267,10 @@ public struct TimelineRenderer {
                 guard options.sargamLabels, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
                 // renderSargam's six placements around the note, in SVG offsets (y downward):
                 // 0 below, 1 above, 2 above-left, 3 below-left, 4 above-right, 5 below-right.
-                let offsets: [CGPoint] = [CGPoint(x: 0, y: 15), CGPoint(x: 0, y: -15),
-                                          CGPoint(x: -5, y: -15), CGPoint(x: -5, y: 15),
-                                          CGPoint(x: 5, y: -15), CGPoint(x: 5, y: 15)]
-                let offset = offsets[min(max(m.position ?? 0, 0), offsets.count - 1)]
+                let places: [CGPoint] = [CGPoint(x: 0, y: 15), CGPoint(x: 0, y: -15),
+                                         CGPoint(x: -5, y: -15), CGPoint(x: -5, y: 15),
+                                         CGPoint(x: 5, y: -15), CGPoint(x: 5, y: 15)]
+                let offset = offsets[i] ?? places[min(max(m.position ?? 0, 0), places.count - 1)]
                 let p = viewport.point(time: m.time, logFreq: lf, in: rect)
                 drawText(text, in: ctx, at: CGPoint(x: p.x + offset.x, y: p.y + offset.y),
                          size: style.sargamLabelFontSize, color: style.labelColor, anchor: .centerMiddle)
@@ -266,7 +278,8 @@ public struct TimelineRenderer {
                 // renderBol: 14 pt, centred, 15 pt above the curve.
                 guard options.phonemes, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
                 let p = viewport.point(time: m.time, logFreq: lf, in: rect)
-                drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y - 15),
+                let o = offsets[i] ?? CGPoint(x: 0, y: -15)
+                drawText(text, in: ctx, at: CGPoint(x: p.x + o.x, y: p.y + o.y),
                          size: style.sargamLabelFontSize, color: style.labelColor, anchor: .centerMiddle)
             case .vowel, .consonant:
                 // renderVowel / renderEndingConsonant: 15 pt, centred, 14 pt above the curve.
@@ -283,7 +296,8 @@ public struct TimelineRenderer {
                 let stroke = isSelected ? style.color(track: m.layer, string: 0, selected: true)
                                         : style.phonemeStrokeColor
                 let strokeWidth = isSelected ? max(style.phonemeStrokeWidth, 1) : style.phonemeStrokeWidth
-                drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y - 14),
+                let o = offsets[i] ?? CGPoint(x: 0, y: -14)
+                drawText(text, in: ctx, at: CGPoint(x: p.x + o.x, y: p.y + o.y),
                          size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
                          strokeColor: stroke, strokeWidth: strokeWidth)
             default:
@@ -425,6 +439,34 @@ public struct TimelineRenderer {
         ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
         ctx.strokePath()
         ctx.setLineDash(phase: 0, lengths: [])
+    }
+
+    /// A division as a soft band: a shade of the track's colour that fades out to either side
+    /// over a few points, with a faint 1 pt line at its centre. Sections are wider and darker;
+    /// a selected division is stronger.
+    private func drawSoftDivision(in ctx: CGContext, rect: CGRect, viewport: Viewport, time: Double,
+                                  color: CGColor, section: Bool, selected: Bool) {
+        let x = (viewport.x(forTime: time, in: rect)).rounded() + 0.5
+        let half: CGFloat = section ? 9 : 6
+        let peak: CGFloat = (section ? 0.20 : 0.12) * (selected ? 2 : 1)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let c = color.converted(to: space, intent: .defaultIntent, options: nil)?.components, c.count >= 3,
+              let gradient = CGGradient(colorsSpace: space, colors: [
+                CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: 0),
+                CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: peak),
+                CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: 0),
+              ] as CFArray, locations: [0, 0.5, 1]) else { return }
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: x - half, y: rect.minY, width: half * 2, height: rect.height))
+        ctx.drawLinearGradient(gradient, start: CGPoint(x: x - half, y: rect.minY), end: CGPoint(x: x + half, y: rect.minY), options: [])
+        ctx.restoreGState()
+        ctx.setStrokeColor(CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: (section ? 0.55 : 0.35) * (selected ? 1.6 : 1)))
+        ctx.setLineWidth(section ? 1.5 : 1)
+        ctx.setLineDash(phase: 0, lengths: [])
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x, y: rect.minY))
+        ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
+        ctx.strokePath()
     }
 
     // MARK: - Playhead

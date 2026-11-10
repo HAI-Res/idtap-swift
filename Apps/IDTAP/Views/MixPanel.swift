@@ -117,6 +117,7 @@ struct VerticalSliderColumn: View {
 
 struct DisplayPanel: View {
     @Bindable var document: DocumentSession
+    @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
     private let colormaps = ["viridis", "magma", "inferno", "plasma", "cividis", "greys"]
 
     var body: some View {
@@ -140,8 +141,8 @@ struct DisplayPanel: View {
             Divider()
             Toggle("Spectrogram", isOn: $document.showSpectrogram)
             Toggle("Melograph", isOn: $document.showMelograph)
-            Toggle("Wheel scrolling", isOn: $document.wheelScrolling)
-                .help("Off by default: the view moves only in steps (arrow keys, axis buttons, overview strip)")
+            Toggle("Wheel scrolling", isOn: $wheelScrolling)
+                .tip("Wheel: through time, a quarter view per notch. Shift + wheel: pitch. The view jumps, never slides.")
             Toggle("Sargam lines", isOn: $document.showSargamLines)
             Toggle("Labels", isOn: $document.showLabels)
             Toggle("Phonemes and bols", isOn: $document.showPhonemes)
@@ -185,7 +186,7 @@ struct VibratoPanel: View {
                 if !on { document.setVibratoSelected(v.changed { $0.extentEnd = $0.extentStart }) }
             }))
                 .toggleStyle(.checkbox)
-                .help("Let the extent change linearly over the trajectory")
+                .tip("Let the extent change linearly over the trajectory")
             if ramp {
                 row("Extent end (c)", value: v.extentEnd * 1200, range: 0...200, step: 1, format: "%.0f") { cents in
                     document.setVibratoSelected(v.changed { $0.extentEnd = cents / 1200 })
@@ -199,7 +200,7 @@ struct VibratoPanel: View {
                 document.setVibratoSelected(v.changed { $0.phase = up ? .pi : 0 })
             }))
                 .toggleStyle(.checkbox)
-                .help("Phase π (up) or 0 (down); a continuous phase from a machine transcription is kept until this is changed")
+                .tip("Phase π (up) or 0 (down); a continuous phase from a machine transcription is kept until this is changed")
         }
     }
 
@@ -210,12 +211,7 @@ struct VibratoPanel: View {
     }
 
     private func row(_ label: String, value: Double, range: ClosedRange<Double>, step: Double, format: String, set: @escaping (Double) -> Void) -> some View {
-        HStack {
-            Text(label).frame(width: 110, alignment: .leading)
-            Stepper(value: Binding(get: { value }, set: set), in: range, step: step) {
-                Text(String(format: format, value)).font(.caption.monospaced()).frame(width: 60, alignment: .trailing)
-            }
-        }
+        NumberRow(label: label, value: value, range: range, step: step, format: format, set: set)
     }
 }
 
