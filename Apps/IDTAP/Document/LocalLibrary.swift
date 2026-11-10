@@ -150,14 +150,18 @@ final class LocalLibrary {
         return (items.filter { made.contains($0.url) }, errors)
     }
 
-    /// `name.json`, or `name 2.json`, `name 3.json`… so an import never overwrites a file.
+    /// `name.json`, or `name 2.json`, `name 3.json`… so an import never overwrites a file. In the
+    /// transcription folder a name is also skipped while anything is still kept under it (a
+    /// recording, a model run, a draft — left by a file trashed in the Finder, or before trashing
+    /// cleaned these up), so a new file never inherits them.
     private nonisolated static func freeName(for base: String, in dir: URL? = nil, ext: String = "json") -> URL {
         let dir = dir ?? folder
         let clean = base.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
         let stem = clean.isEmpty ? "Transcription" : clean
         var url = dir.appendingPathComponent(stem + "." + ext)
         var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
+        let checkLeftovers = dir.standardizedFileURL == folder.standardizedFileURL
+        while FileManager.default.fileExists(atPath: url.path) || (checkLeftovers && hasLeftovers(url.lastPathComponent)) {
             url = dir.appendingPathComponent("\(stem) \(n).\(ext)")
             n += 1
         }
@@ -196,6 +200,17 @@ final class LocalLibrary {
     }
 
     private nonisolated static var recordingsIndexURL: URL { folder.appendingPathComponent(".recordings.json") }
+
+    private nonisolated static func readRecordingsIndex() -> [String: String] {
+        (try? Data(contentsOf: recordingsIndexURL)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+    }
+
+    /// Something is still kept under this file name though the file is gone.
+    private nonisolated static func hasLeftovers(_ name: String) -> Bool {
+        readRecordingsIndex()[name] != nil
+            || ModelOutputStore.runID(for: folder.appendingPathComponent(name)) != nil
+            || DocumentSession.draftExists(forID: "local:" + name)
+    }
 
     /// The recording attached to a local transcription file, if it has one (and it is still there).
     nonisolated static func recordingURL(for file: URL) -> URL? {
@@ -308,22 +323,26 @@ final class LocalLibrary {
 
     /// Copy an audio file in as a local transcription's recording and return the copy. A
     /// transcription gets its recording once: its timings were made against that audio, so a
-    /// replacement is refused (make a new transcription instead).
+    /// replacement is refused (make a new transcription instead). The one exception is
+    /// `replacingUnplayable`: the attached file could not be played (the caller found it so),
+    /// and it goes to the Trash once the new copy is in.
     @discardableResult
-    nonisolated static func attachRecording(_ audio: URL, toFile file: URL) throws -> URL {
+    nonisolated static func attachRecording(_ audio: URL, toFile file: URL, replacingUnplayable: Bool = false) throws -> URL {
         let scoped = audio.startAccessingSecurityScopedResource()
         defer { if scoped { audio.stopAccessingSecurityScopedResource() } }
-        var index: [String: String] = (try? Data(contentsOf: recordingsIndexURL))
-            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
-        if let old = index[file.lastPathComponent],
-           FileManager.default.fileExists(atPath: recordingsFolder.appendingPathComponent(old).path) {
-            throw RecordingError.alreadyAttached(old)
+        var index = readRecordingsIndex()
+        let old = index[file.lastPathComponent].map { recordingsFolder.appendingPathComponent($0) }
+        if let old, FileManager.default.fileExists(atPath: old.path), !replacingUnplayable {
+            throw RecordingError.alreadyAttached(old.lastPathComponent)
         }
         let dest = freeName(for: file.deletingPathExtension().lastPathComponent, in: recordingsFolder,
                             ext: audio.pathExtension.isEmpty ? "audio" : audio.pathExtension.lowercased())
         try FileManager.default.copyItem(at: audio, to: dest)
         index[file.lastPathComponent] = dest.lastPathComponent
         try JSONEncoder().encode(index).write(to: recordingsIndexURL, options: .atomic)
+        if let old, old != dest, FileManager.default.fileExists(atPath: old.path) {
+            try? FileManager.default.trashItem(at: old, resultingItemURL: nil)
+        }
         return dest
     }
 
@@ -352,8 +371,7 @@ final class LocalLibrary {
     }
 
     private nonisolated static func trashRecording(ofFile name: String) {
-        var index: [String: String] = (try? Data(contentsOf: recordingsIndexURL))
-            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        var index = readRecordingsIndex()
         guard let rec = index.removeValue(forKey: name) else { return }
         let url = recordingsFolder.appendingPathComponent(rec)
         let fm = FileManager.default

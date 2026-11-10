@@ -108,7 +108,7 @@ def main():
     lines = 0
     with open(os.path.join(a.out, 'pairs.jsonl'), 'w') as index:
         for d, prov, piece, audio, status in rows:
-            if piece is None or audio is None or not (a.all or status.startswith('edited')):
+            if piece is None or audio is None or status.startswith('unknown') or not (a.all or status.startswith('edited')):
                 continue
             dst = os.path.join(a.out, prov['run_id'])
             os.makedirs(dst, exist_ok=True)

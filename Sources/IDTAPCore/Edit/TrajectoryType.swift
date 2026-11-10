@@ -161,6 +161,9 @@ public extension Piece {
     mutating func setPluck(at loc: TrajectoryLocation, _ pluck: Bool) throws {
         _ = try requireTrajectory(at: loc)
         let arts = phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx].articulations
+        if pluck, let other = arts["0.00"], other.name != "pluck" {
+            throw EditError.notEditable("it starts with a \(other.name), not a pluck")
+        }
         if pluck {
             if arts["0.00"] == nil {
                 phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx].articulations["0.00"] =

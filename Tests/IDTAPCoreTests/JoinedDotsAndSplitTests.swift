@@ -96,6 +96,17 @@ final class JoinedDotsAndSplitTests: XCTestCase {
         XCTAssertEqual(piece.trajectory(at: loc(1))!.logFreqs[0], piece.trajectory(at: loc(0))!.logFreqs[1], accuracy: 1e-9)
     }
 
+    /// A re-attack (a pluck at the start of the bend after the fixed note) stops the carry-on.
+    func testCarryingThroughAFixedNoteStopsAtAReattack() throws {
+        var piece = joinedPiece()
+        piece.phraseGrid[0][0].trajectoryGrid[0][2].articulations["0.00"] = Articulation(name: "pluck", stroke: "d", strokeNickname: "da")
+        let g = piece.trajectory(at: loc(0))!.logFreqs[1]
+        let t = piece.dragDotTimes(at: loc(0))[1]
+        try piece.moveDragDot(at: loc(0), dot: 1, time: t, logFreq: g + 0.02, options: joined)
+        XCTAssertEqual(piece.trajectory(at: loc(1))!.logFreqs[0], g + 0.02, accuracy: 1e-9)
+        XCTAssertEqual(piece.trajectory(at: loc(2))!.logFreqs[0], g, accuracy: 1e-9, "the plucked bend keeps its pitch")
+    }
+
     /// The Pluck checkbox: on adds a pluck at the start, off removes only a pluck.
     func testPluckOnAndOff() throws {
         var piece = joinedPiece()
@@ -104,6 +115,7 @@ final class JoinedDotsAndSplitTests: XCTestCase {
         try piece.setPluck(at: loc(0), false)
         XCTAssertNil(piece.trajectory(at: loc(0))!.articulations["0.00"])
         piece.phraseGrid[0][0].trajectoryGrid[0][0].articulations["0.00"] = Articulation(name: "slide")
+        XCTAssertThrowsError(try piece.setPluck(at: loc(0), true), "a slide is not replaced by a pluck")
         try piece.setPluck(at: loc(0), false)
         XCTAssertEqual(piece.trajectory(at: loc(0))!.articulations["0.00"]?.name, "slide", "a slide is not a pluck")
     }

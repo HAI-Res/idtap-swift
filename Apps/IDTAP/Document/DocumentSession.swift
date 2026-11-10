@@ -231,18 +231,19 @@ final class DocumentSession {
     // MARK: Drafts (crash safety): every edit writes the model to Application Support; opening a
     // document with a newer draft than the server copy offers to restore it.
 
-    private static var draftsDir: URL {
+    private nonisolated static var draftsDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = base.appendingPathComponent("studio.swara.idtap/drafts", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
-    private static func draftURL(forID id: String) -> URL {
+    private nonisolated static func draftURL(forID id: String) -> URL {
         draftsDir.appendingPathComponent(id.replacingOccurrences(of: "/", with: "_") + ".json")
     }
     private var draftURL: URL { Self.draftURL(forID: summary.id) }
     /// Drop the draft of a piece that is not open (its file went to the Trash, say).
     static func discardDraft(forID id: String) { try? FileManager.default.removeItem(at: draftURL(forID: id)) }
+    nonisolated static func draftExists(forID id: String) -> Bool { FileManager.default.fileExists(atPath: draftURL(forID: id).path) }
     /// True when a draft exists that is newer than the copy this document was loaded from.
     var hasDraft: Bool {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: draftURL.path),
@@ -1130,8 +1131,14 @@ final class DocumentSession {
 
     /// POST the current model back as the web's `updateTranscription` does, after checking
     /// that nobody else saved a newer copy in the meantime.
+    /// A save is under way (one at a time: a second would see the first's newer copy on the
+    /// server as a conflict).
+    @ObservationIgnored private var isSaving = false
+
     func save(force: Bool = false) async {
-        guard canSave, let model = piece?.model else { return }
+        guard canSave, !isSaving, let model = piece?.model else { return }
+        isSaving = true
+        defer { isSaving = false }
         let problems = newProblems(in: model)
         if !problems.isEmpty {
             lastEditMessage = "Not saved: \(problems.count) problem(s) — \(problems[0])"
@@ -1469,7 +1476,9 @@ final class DocumentSession {
             return
         }
         do {
-            let copy = try LocalLibrary.attachRecording(audio, toFile: file)
+            // Only reached with no playable recording: one in the index that failed to load
+            // is replaced (copy first, then the old one to the Trash).
+            let copy = try LocalLibrary.attachRecording(audio, toFile: file, replacingUnplayable: true)
             guard let engine else { return }
             try await engine.loadRecording(url: copy)
             recordingFileName = copy.lastPathComponent

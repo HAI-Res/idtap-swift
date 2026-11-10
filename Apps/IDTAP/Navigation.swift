@@ -137,10 +137,15 @@ final class WindowModel: Identifiable {
         guard deleteOpenPieceVerb != nil, let s = document?.summary else { return }
         let item = app.local.items.first { $0.id == s.id }
         closeDocument()
-        let isThis: (Page) -> Bool = { if case .piece(let p) = $0 { return p.id == s.id }; return false }
+        if let item { app.trashLocal(item) } else { await app.delete(s) }
+    }
+
+    /// A piece that is gone leaves this window's Back/Forward history, so Back never lands on
+    /// it (or on an unrelated file that later takes its name).
+    func forgetPiece(id: String) {
+        let isThis: (Page) -> Bool = { if case .piece(let p) = $0 { return p.id == id }; return false }
         backStack.removeAll(where: isThis)
         forwardStack.removeAll(where: isThis)
-        if let item { app.trashLocal(item) } else { await app.delete(s) }
     }
 
     /// Back to the library with no history (after signing out).

@@ -322,15 +322,23 @@ public extension Piece {
     /// A fixed note or a vibrato has one pitch for the whole note, so either of its dots moves
     /// it whole, and both of its joined neighbours follow. That carries on through it: a fixed
     /// note that follows brings its own joined neighbour on the far side along, so bend → fixed
-    /// → bend stays one line when the first bend's end is dragged.
+    /// → bend stays one line when the first bend's end is dragged. It stops at a re-attack (the
+    /// later trajectory of a joint has an articulation at its start: a pluck, a consonant), so
+    /// a run of repeated plucked notes is not re-pitched as one, and it stays within the phrase
+    /// of the dragged dot and the phrases on either side, which the live redraw covers.
     func joinedNeighbours(at loc: TrajectoryLocation, dot idx: Int) -> [JoinedNeighbour] {
         var out = directlyJoinedNeighbours(at: loc, dot: idx)
         var seen = Set([loc] + out.map(\.loc))
         var i = 0
         while i < out.count {
-            if let n = trajectory(at: out[i].loc), n.id == 0 || n.id == 13 {
-                for far in directlyJoinedNeighbours(at: out[i].loc, dot: 0) where !seen.contains(far.loc) {
+            let via = out[i].loc
+            if let n = trajectory(at: via), n.id == 0 || n.id == 13 {
+                for far in directlyJoinedNeighbours(at: via, dot: 0) where !seen.contains(far.loc) {
                     seen.insert(far.loc)
+                    guard abs(far.loc.phraseIdx - loc.phraseIdx) <= 1 else { continue }
+                    // The joint between `via` and `far`: the later of the two starts there.
+                    let later = far.atItsEnd ? via : far.loc
+                    if trajectory(at: later)?.articulations["0.00"] != nil { continue }
                     out.append(far)
                 }
             }

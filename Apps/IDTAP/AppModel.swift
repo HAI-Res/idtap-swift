@@ -191,6 +191,7 @@ final class AppModel {
             _ = try await real.deleteTranscription(id: s.id)
             DocumentSession.discardDraft(forID: s.id)
             forgetRecent(s.id)
+            windows.forEach { $0.forgetPiece(id: s.id) }
             await refreshLibrary()
         } catch { lastError = "Delete failed: \(error)" }
     }
@@ -206,6 +207,7 @@ final class AppModel {
             return false
         }
         forgetRecent(item.id)
+        windows.forEach { $0.forgetPiece(id: item.id) }
         return true
     }
 
