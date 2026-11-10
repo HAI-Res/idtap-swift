@@ -241,9 +241,14 @@ public struct TimelineRenderer {
                 // where a section starts; the piece's first phrase has none.
                 guard options.phraseDivisions, m.time > 0 else { continue }
                 let colors = m.isSelected(in: selection) ? style.selectedTrackColors : style.trackColors
-                drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time,
-                                 color: colors[max(m.layer, 0) % colors.count],
-                                 width: m.kind == .sectionStart ? 4 : 2, dash: [])
+                let color = colors[max(m.layer, 0) % colors.count]
+                if style.softPhraseDivisions {
+                    drawSoftDivision(in: ctx, rect: rect, viewport: viewport, time: m.time, color: color,
+                                     section: m.kind == .sectionStart, selected: m.isSelected(in: selection))
+                } else {
+                    drawVerticalRule(in: ctx, rect: rect, viewport: viewport, time: m.time, color: color,
+                                     width: m.kind == .sectionStart ? 4 : 2, dash: [])
+                }
                 guard m.kind == .sectionStart else { continue }
                 if let text = m.text, !text.isEmpty {
                     let x = viewport.x(forTime: m.time, in: rect)
@@ -434,6 +439,34 @@ public struct TimelineRenderer {
         ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
         ctx.strokePath()
         ctx.setLineDash(phase: 0, lengths: [])
+    }
+
+    /// A division as a soft band: a shade of the track's colour that fades out to either side
+    /// over a few points, with a faint 1 pt line at its centre. Sections are wider and darker;
+    /// a selected division is stronger.
+    private func drawSoftDivision(in ctx: CGContext, rect: CGRect, viewport: Viewport, time: Double,
+                                  color: CGColor, section: Bool, selected: Bool) {
+        let x = (viewport.x(forTime: time, in: rect)).rounded() + 0.5
+        let half: CGFloat = section ? 9 : 6
+        let peak: CGFloat = (section ? 0.20 : 0.12) * (selected ? 2 : 1)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let c = color.converted(to: space, intent: .defaultIntent, options: nil)?.components, c.count >= 3,
+              let gradient = CGGradient(colorsSpace: space, colors: [
+                CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: 0),
+                CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: peak),
+                CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: 0),
+              ] as CFArray, locations: [0, 0.5, 1]) else { return }
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: x - half, y: rect.minY, width: half * 2, height: rect.height))
+        ctx.drawLinearGradient(gradient, start: CGPoint(x: x - half, y: rect.minY), end: CGPoint(x: x + half, y: rect.minY), options: [])
+        ctx.restoreGState()
+        ctx.setStrokeColor(CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: (section ? 0.55 : 0.35) * (selected ? 1.6 : 1)))
+        ctx.setLineWidth(section ? 1.5 : 1)
+        ctx.setLineDash(phase: 0, lengths: [])
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x, y: rect.minY))
+        ctx.addLine(to: CGPoint(x: x, y: rect.maxY))
+        ctx.strokePath()
     }
 
     // MARK: - Playhead
