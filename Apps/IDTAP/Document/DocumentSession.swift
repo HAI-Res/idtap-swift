@@ -1421,6 +1421,7 @@ final class DocumentSession {
                 engine.seek(to: r.0)
                 playheadTime = r.0
             }
+            pushLoop(force: true)
             playStartTime = engine.musicalTime
             engine.play()
         }
@@ -1440,8 +1441,20 @@ final class DocumentSession {
 
     func nudge(by seconds: Double) { seek(to: playheadTime + seconds) }
 
-    private func pushLoop() {
-        engine?.setLoop(enabled: loopEnabled && loopEnd > loopStart, start: loopStart, end: loopEnd)
+    /// True while a loop made or changed during playback waits for the next Play.
+    private(set) var loopPending = false
+
+    /// Hands the loop to the engine. A loop made or changed while playing waits for the next
+    /// Play, so it never pulls the playhead away mid-listen; switching the loop off takes
+    /// effect at once.
+    private func pushLoop(force: Bool = false) {
+        let on = loopEnabled && loopEnd > loopStart
+        if !force, on, engine?.isPlaying == true {
+            if !loopPending { loopPending = true }
+            return
+        }
+        if loopPending { loopPending = false }
+        engine?.setLoop(enabled: on, start: loopStart, end: loopEnd)
     }
 
     func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; pushTrackGains(track) }

@@ -1197,7 +1197,20 @@ struct RootView: View {
                 check("loop on, playhead before it: play starts at 2.5 (\(b))", abs(b - 2.5) < 0.05)
                 let c = await play(from: 4)
                 check("loop on, paused inside it: play carries on from 4 (\(c))", abs(c - 4) < 0.05)
+                // A loop made while playing waits for the next Play.
                 doc.loopEnabled = false
+                doc.seek(to: 8); doc.togglePlay()
+                try? await Task.sleep(for: .milliseconds(100))
+                doc.loopStart = 2.5; doc.loopEnd = 6.2; doc.loopEnabled = true
+                try? await Task.sleep(for: .milliseconds(300))
+                check("a loop made while playing does not move the playhead (\(doc.playheadTime)) and waits (\(doc.loopPending))", doc.playheadTime > 8 && doc.loopPending)
+                doc.togglePlay()
+                let e = await play(from: doc.playheadTime)
+                check("the next Play starts at the loop (\(e)) and the loop is live (\(!doc.loopPending))", abs(e - 2.5) < 0.05 && !doc.loopPending)
+                doc.seek(to: 8); doc.togglePlay()
+                doc.loopEnabled = false
+                check("switching the loop off while playing takes effect at once", !doc.loopPending)
+                doc.togglePlay()
                 let d = await play(from: 10)
                 check("loop off: play starts where the playhead is (\(d))", abs(d - 10) < 0.05)
                 exit(ok ? 0 : 1)

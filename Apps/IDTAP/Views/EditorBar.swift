@@ -271,7 +271,9 @@ struct EditorBar: View {
                     .tip(msg)
             }
             if let r = document.loopRegion {
-                Text(String(format: "Loop %.2f–%.2f s", r.0, r.1)).foregroundStyle(theme.secondary).lineLimit(1)
+                Text(String(format: "Loop %.2f–%.2f s", r.0, r.1) + (document.loopPending ? " (from next Play)" : ""))
+                    .foregroundStyle(theme.secondary).lineLimit(1)
+                    .tip(document.loopPending ? "This loop was made while playing; it starts with the next Play." : "The loop: Play starts at its start and repeats it.")
             }
             if document.isDirty {
                 HStack(spacing: 4) {
