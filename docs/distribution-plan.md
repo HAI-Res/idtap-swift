@@ -7,7 +7,7 @@ How it works today: `docs/model-integration.md`.
 ## Done first: the lab, over ssh (2026-11-10)
 
 Raymond's first target is narrower: labmates who can install the app and reach slurm. That
-works now, with no signing, no Developer ID and nothing from Jon:
+works now on `main` (merged at e8b185a; follow README steps 1–4), with no signing, no Developer ID and nothing from Jon:
 
 - **A frozen snapshot** of the pinned model is on the cluster at
   `/data/hai-res/shared/raymond8/idtap-model/64aaa9447958-1c417e2031c5/` (read-only, readable by
