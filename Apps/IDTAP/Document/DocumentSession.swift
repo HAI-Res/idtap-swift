@@ -1144,17 +1144,20 @@ final class DocumentSession {
     var recordingFileName: String?
     @ObservationIgnored private var localRecordingToAnalyse: URL?
 
-    // MARK: Voice (Klatt voice preset): the singer's, or the recording's
+    // MARK: Voice (Klatt voice preset): singer, location, or the recording alone
 
     /// The singer of this transcription (its `soloist`). Transcriptions on this Mac with the same
-    /// singer share one voice, made from all their recordings together.
+    /// singer share open phase and bandwidth, the voice fields, made from all their recordings.
     var singer: String { piece?.model?.soloist?.trimmingCharacters(in: .whitespaces) ?? "" }
+    /// Where this transcription's recording was made (room, mic, source). Recordings of the
+    /// singer at the same location share tilt and tract scale, which follow the recording chain
+    /// rather than the singer (atsl TWO_PASS.md §5).
+    private(set) var location = ""
 
     /// Where the voice playing now came from.
-    enum VoiceSource: Equatable { case none, recording, singer(String) }
+    enum VoiceSource: Equatable { case none, recording, pooled(singer: String, location: String) }
     private(set) var voiceSource: VoiceSource = .none
-    /// The voice preset for this transcription: its singer's pooled voice, else one made from its
-    /// recording alone, else nil (IDTAP's default voice).
+    /// The voice for this transcription, or nil (IDTAP's default voice).
     private(set) var recordingVoice: VocalVoice?
     /// Play the vocal tracks in that voice, or in IDTAP's default voice (for comparing).
     var useRecordingVoice = true { didSet { applyVoice() } }
@@ -1174,14 +1177,22 @@ final class DocumentSession {
 
     private func loadRecordingVoice(for rec: URL) {
         voiceRecording = rec
+        location = LocalLibrary.location(ofRecording: rec) ?? ""
         reloadVoice()
     }
 
-    /// The singer's voice if one was made, else the recording's.
+    /// Open phase and bandwidth from the singer's pooled voice; tilt and tract scale from the
+    /// singer's voice at this location (or everyone's there, without a singer). A missing part
+    /// falls back to the other pooled voice; with neither, the recording's own voice.
     func reloadVoice() {
         let read: (URL) -> VocalVoice? = { url in (try? Data(contentsOf: url)).flatMap { try? VocalVoice.fromPreset($0) } }
-        if !singer.isEmpty, let v = read(LocalLibrary.singerVoiceURL(singer)) {
-            recordingVoice = v; voiceSource = .singer(singer)
+        let singerV = singer.isEmpty ? nil : read(LocalLibrary.singerVoiceURL(singer))
+        let placeV = location.isEmpty ? nil : read(LocalLibrary.locationVoiceURL(singer: singer, location: location))
+        if let base = singerV ?? placeV {
+            let chain = placeV ?? base
+            recordingVoice = VocalVoice(openPhase: base.openPhase, tiltDb: chain.tiltDb,
+                                        tractScale: chain.tractScale, bandwidthScale: base.bandwidthScale)
+            voiceSource = .pooled(singer: singerV == nil ? "" : singer, location: placeV == nil ? "" : location)
         } else if let rec = voiceRecording, let v = read(LocalLibrary.voicePresetURL(for: rec)) {
             recordingVoice = v; voiceSource = .recording
         } else {
@@ -1190,8 +1201,7 @@ final class DocumentSession {
         applyVoice()
     }
 
-    /// Label this transcription with its singer (an undoable edit; ⌘S saves it) and switch to that
-    /// singer's voice, if there is one.
+    /// Label this transcription with its singer (an undoable edit; ⌘S saves it).
     func setSinger(_ name: String) {
         let clean = name.trimmingCharacters(in: .whitespaces)
         guard clean != singer else { return }
@@ -1199,38 +1209,73 @@ final class DocumentSession {
         reloadVoice()
     }
 
-    #if os(macOS)
-    /// The recordings Make Voice would use: every saved transcription on this Mac labelled with
-    /// this singer, plus this one's (whose label may not be saved yet).
-    var voiceRecordings: [URL] {
-        var recs = singer.isEmpty ? [] : LocalLibrary.recordings(ofSinger: singer)
-        if let rec = voiceRecording, !recs.contains(where: { $0.standardizedFileURL == rec.standardizedFileURL }) { recs.append(rec) }
-        return recs
+    /// Label where the recording was made (kept with the recording at once; not an edit).
+    func setLocation(_ name: String) {
+        guard let rec = voiceRecording else { return }
+        let clean = name.trimmingCharacters(in: .whitespaces)
+        guard clean != location else { return }
+        LocalLibrary.setLocation(clean, ofRecording: rec)
+        location = clean
+        reloadVoice()
     }
 
-    /// Make the voice (two-pass Klatt predictor, pass 1, after hum removal): with a singer, from
-    /// all their recordings pooled, kept as the singer's voice; without, from this recording alone.
+    #if os(macOS)
+    private func withThis(_ recs: [URL]) -> [URL] {
+        var out = recs
+        if let rec = voiceRecording, !out.contains(where: { $0.standardizedFileURL == rec.standardizedFileURL }) { out.append(rec) }
+        return out
+    }
+    /// The recordings the singer's voice is made from: every saved transcription labelled with
+    /// this singer, plus this one (whose label may not be saved yet).
+    var voiceRecordings: [URL] { singer.isEmpty ? withThis([]) : withThis(LocalLibrary.recordings(ofSinger: singer)) }
+    /// The recordings the location's voice is made from (this singer's, at this location).
+    var locationRecordings: [URL] {
+        location.isEmpty ? [] : withThis(LocalLibrary.recordings(atLocation: location, singer: singer.isEmpty ? nil : singer))
+    }
+
+    /// Make the voice (two-pass Klatt predictor, pass 1, after hum removal). With a singer: their
+    /// voice from all their recordings; with a location: the singer's voice there, from their
+    /// recordings at that location (one run when both would use the same recordings). With
+    /// neither: this recording's own voice.
     func makeRecordingVoice() async {
-        guard voiceRecording != nil else {
+        guard let thisRec = voiceRecording else {
             lastEditMessage = "A voice is made from the recordings of transcriptions on this Mac."
             return
         }
-        let recs = voiceRecordings
-        let out = singer.isEmpty ? LocalLibrary.voicePresetURL(for: voiceRecording!) : LocalLibrary.singerVoiceURL(singer)
-        voiceMaker.start(recordings: recs, name: singer.isEmpty ? summary.title : singer, out: out)
-        while voiceMaker.isRunning { try? await Task.sleep(for: .milliseconds(150)) }
-        switch voiceMaker.state {
-        case .finished(let v):
-            useRecordingVoice = true
-            reloadVoice()
-            let whose = singer.isEmpty ? "this recording" : "\(singer) (\(recs.count) recording\(recs.count == 1 ? "" : "s"))"
-            lastEditMessage = String(format: "Voice of %@: open phase %.2f, tilt %.1f dB, tract ×%.2f, bandwidth ×%.2f, from %d stretches of singing",
-                                     whose, v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale, voiceMaker.chunks)
-                + (voiceMaker.tooLittleSinging ? ". Under ~2 minutes of singing: tilt and bandwidth are rough; label more recordings with this singer." : "")
-        case .failed(let msg):
-            lastEditMessage = msg
-        default:
-            break
+        var notes: [String] = []
+        func run(_ recs: [URL], name: String, out: URL) async -> Bool {
+            voiceMaker.start(recordings: recs, name: name, out: out)
+            while voiceMaker.isRunning { try? await Task.sleep(for: .milliseconds(150)) }
+            if case .failed(let msg) = voiceMaker.state { lastEditMessage = msg; return false }
+            notes.append("\(name): \(recs.count) recording\(recs.count == 1 ? "" : "s"), \(voiceMaker.chunks) stretches"
+                         + (voiceMaker.tooLittleSinging ? " (under ~2 min of singing: rough)" : ""))
+            return true
+        }
+        if singer.isEmpty && location.isEmpty {
+            guard await run([thisRec], name: summary.title, out: LocalLibrary.voicePresetURL(for: thisRec)) else { return }
+        } else {
+            let singerRecs = voiceRecordings, placeRecs = locationRecordings
+            if !singer.isEmpty {
+                guard await run(singerRecs, name: singer, out: LocalLibrary.singerVoiceURL(singer)) else { return }
+            }
+            if !location.isEmpty {
+                let out = LocalLibrary.locationVoiceURL(singer: singer, location: location)
+                let same = Set(placeRecs.map(\.standardizedFileURL)) == Set(singerRecs.map(\.standardizedFileURL)) && !singer.isEmpty
+                if same {
+                    try? FileManager.default.removeItem(at: out)
+                    try? FileManager.default.copyItem(at: LocalLibrary.singerVoiceURL(singer), to: out)
+                    notes.append("\(location): the same recordings")
+                } else {
+                    let name = singer.isEmpty ? location : "\(singer) @ \(location)"
+                    guard await run(placeRecs, name: name, out: out) else { return }
+                }
+            }
+        }
+        useRecordingVoice = true
+        reloadVoice()
+        if let v = recordingVoice {
+            lastEditMessage = String(format: "Voice: open phase %.2f, tilt %.1f dB, tract ×%.2f, bandwidth ×%.2f. ", v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale)
+                + notes.joined(separator: "; ")
         }
     }
     #endif

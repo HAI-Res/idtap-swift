@@ -207,6 +207,56 @@ final class LocalLibrary {
         return singerLabels().filter { $0.1.lowercased() == key }.compactMap { recordingURL(for: $0.0) }
     }
 
+    // MARK: Locations (the recording chain: room, mic, source)
+
+    private nonisolated static var locationsIndexURL: URL { recordingsFolder.appendingPathComponent(".locations.json") }
+
+    private nonisolated static func readLocations() -> [String: String] {
+        (try? Data(contentsOf: locationsIndexURL)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+    }
+
+    /// Where a recording on this Mac was made (room, mic, source), as labelled, or nil. Kept with
+    /// the recording, not the transcription (Piece.location defaults to "Santa Cruz" on the web).
+    nonisolated static func location(ofRecording rec: URL) -> String? {
+        readLocations()[rec.lastPathComponent]
+    }
+
+    nonisolated static func setLocation(_ name: String?, ofRecording rec: URL) {
+        var index = readLocations()
+        let clean = name?.trimmingCharacters(in: .whitespaces) ?? ""
+        index[rec.lastPathComponent] = clean.isEmpty ? nil : clean
+        if let data = try? JSONEncoder().encode(index) { try? data.write(to: locationsIndexURL, options: .atomic) }
+    }
+
+    /// The locations named on this Mac, for the Location menu.
+    nonisolated static func locations() -> [String] {
+        Array(Set(readLocations().values)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// Recordings on this Mac at `location` (case ignored); of `singer` too when one is given.
+    nonisolated static func recordings(atLocation location: String, singer: String?) -> [URL] {
+        let key = location.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !key.isEmpty else { return [] }
+        let index = readLocations()
+        let pool: [URL]
+        if let singer, !singer.trimmingCharacters(in: .whitespaces).isEmpty {
+            pool = recordings(ofSinger: singer)
+        } else {
+            pool = ((try? FileManager.default.contentsOfDirectory(at: recordingsFolder, includingPropertiesForKeys: nil,
+                                                                  options: [.skipsHiddenFiles])) ?? [])
+                .filter { !$0.lastPathComponent.hasSuffix(".voice.json") }
+        }
+        return pool.filter { index[$0.lastPathComponent]?.lowercased() == key }
+    }
+
+    /// The voice of `singer` (may be empty) at `location`: tilt and tract scale, which follow the
+    /// recording chain. "Voices/<singer> @ <location>.voice.json".
+    nonisolated static func locationVoiceURL(singer: String, location: String) -> URL {
+        let name = (singer.trimmingCharacters(in: .whitespaces) + " @ " + location.trimmingCharacters(in: .whitespaces))
+            .trimmingCharacters(in: .whitespaces)
+        return singerVoiceURL(name)
+    }
+
     /// Where the voice preset of a recording on this Mac is kept: beside it, as
     /// "<recording file name>.voice.json" (atsl's preset JSON, from VoicePresetMaker).
     nonisolated static func voicePresetURL(for recording: URL) -> URL {

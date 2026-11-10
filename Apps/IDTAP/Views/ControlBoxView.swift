@@ -109,10 +109,18 @@ struct ControlBoxView: View {
     /// predictor, HAI-Res/autotranscribe-synth-loss), made on this Mac — from all recordings of
     /// the transcription's Singer pooled, or from this recording alone when it has no singer.
     @ViewBuilder private var voiceRows: some View {
-        SingerField(document: document)
+        LabelField(title: "Singer", value: document.singer, known: LocalLibrary.singers(),
+                   help: "Who sings in this recording. Transcriptions with the same singer share open phase and bandwidth, made from all their recordings together.") {
+            document.setSinger($0)
+        }
+        LabelField(title: "Location", value: document.location, known: LocalLibrary.locations(),
+                   help: "Where this recording was made: room, mic or source (e.g. \"Memorial Dr\", \"AIR broadcast\"). Tilt and vocal-tract scale follow the recording chain more than the singer, so they are made from the singer's recordings at this location only.") {
+            document.setLocation($0)
+        }
         let whose: String = {
             switch document.voiceSource {
-            case .singer(let name): return "Voice of \(name)"
+            case .pooled(let singer, let location):
+                return "Voice of " + [singer, location].filter { !$0.isEmpty }.joined(separator: " · ")
             default: return "Voice of the Recording"
             }
         }()
@@ -130,13 +138,13 @@ struct ControlBoxView: View {
                     .font(WebTheme.font(10)).foregroundStyle(WebTheme.secondaryText).lineLimit(1)
             }
             Spacer()
-            let n = document.voiceRecordings.count
+            let n = document.voiceRecordings.count, m = document.locationRecordings.count
             Button(document.recordingVoice == nil ? "Make Voice" : "Remake") { Task { await document.makeRecordingVoice() } }
                 .buttonStyle(WebButtonStyle())
                 .disabled(document.voiceMaker.isRunning)
-                .help(document.singer.isEmpty
-                      ? "Makes a voice from this recording alone (after removing hum). Give the transcription a Singer to pool all their recordings on this Mac: a short take alone gives a rough voice. Uses Jon Myers' two-pass Klatt predictor."
-                      : "Makes \(document.singer)'s voice from all \(n) recording\(n == 1 ? "" : "s") on this Mac labelled \(document.singer) (after removing hum), used by all their transcriptions. About 2 minutes of singing or more gives a steady voice. Uses Jon Myers' two-pass Klatt predictor.")
+                .help(document.singer.isEmpty && document.location.isEmpty
+                      ? "Makes a voice from this recording alone (after removing hum). Give the transcription a Singer (and Location) to pool their recordings on this Mac: a short take alone gives a rough voice. Uses Jon Myers' two-pass Klatt predictor."
+                      : "Makes the voice from recordings on this Mac (after removing hum): open phase and bandwidth from \(document.singer.isEmpty ? "-" : "all \(n) of \(document.singer)'s"), tilt and tract from \(document.location.isEmpty ? "the same" : "the \(m) at \(document.location)"). About 2 minutes of singing or more each gives a steady voice. Uses Jon Myers' two-pass Klatt predictor.")
         }
         .padding(.trailing, 4)
     }
@@ -302,34 +310,37 @@ struct InstructionsView: View {
 }
 
 #if os(macOS)
-/// The transcription's Singer (its soloist): typed, or chosen from the singers already named on
-/// this Mac. Return or leaving the field applies it.
-private struct SingerField: View {
-    @Bindable var document: DocumentSession
+/// A label typed or picked from those already used on this Mac (Singer, Location). Return or
+/// leaving the field applies it.
+private struct LabelField: View {
+    let title: String
+    let value: String
+    let known: [String]
+    let help: String
+    let apply: (String) -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            Text("Singer").font(WebTheme.font(11)).foregroundStyle(WebTheme.text)
+            Text(title).font(WebTheme.font(11)).foregroundStyle(WebTheme.text).frame(width: 52, alignment: .leading)
             TextField("Name", text: $text)
                 .textFieldStyle(.roundedBorder).font(WebTheme.font(11))
                 .focused($focused)
-                .onSubmit { document.setSinger(text) }
-                .onChange(of: focused) { _, f in if !f { document.setSinger(text) } }
-            let known = LocalLibrary.singers()
+                .onSubmit { apply(text) }
+                .onChange(of: focused) { _, f in if !f { apply(text) } }
             if !known.isEmpty {
                 Menu {
-                    ForEach(known, id: \.self) { name in Button(name) { text = name; document.setSinger(name) } }
+                    ForEach(known, id: \.self) { name in Button(name) { text = name; apply(name) } }
                 } label: { Image(systemName: "chevron.down") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("A singer already named on a transcription on this Mac")
+                .help("One already used on this Mac")
             }
         }
         .padding(.trailing, 4)
-        .help("Who sings in this recording. Transcriptions with the same singer share one voice, made from all their recordings together.")
-        .onAppear { text = document.singer }
-        .onChange(of: document.singer) { _, s in if !focused { text = s } }
+        .help(help)
+        .onAppear { text = value }
+        .onChange(of: value) { _, v in if !focused { text = v } }
     }
 }
 #endif

@@ -194,7 +194,22 @@ on a recording, with four numbers:
   - Under 30 chunks (about 2 minutes of singing), the app says tilt and bandwidth are rough.
   - Pooling is right for one singer in one room and mic chain. Pooling different chains averages
     them (atsl `TWO_PASS.md` §5).
-- **Using it.** **Voice of <singer>** or **Voice of the Recording** switches the vocal tracks between the preset and
+- **Locations (recording chains).** A recording's **Location** (room, mic or source) is kept with
+  the recording in `Recordings/.locations.json`.
+  - It's not `Piece.location`, which defaults to "Santa Cruz" on the web.
+  - Tilt and tract scale follow the recording chain rather than the singer (atsl `TWO_PASS.md`
+    §5; an AIR broadcast read 13.6 dB tilt against 4–6 dB for the same singer's archive
+    recordings).
+  - With a location, Make Voice also pools the singer's recordings at that location into
+    `Voices/<singer> @ <location>.voice.json`. If those are the same recordings as the singer's,
+    it copies the singer's voice instead of running again.
+  - The voice played is open phase and bandwidth from the singer (all locations), and tilt and
+    tract scale from the singer at this location. Without a singer, it's everyone's recordings
+    at the location.
+  - In the check, Memorial Dr ×3 plus Archive ×1: open phase and bandwidth pool all 4, tilt and
+    tract equal the 3 Memorial Dr takes' exactly, and the Archive take gets its own tilt and
+    tract.
+- **Using it.** **Voice of <singer> · <location>** or **Voice of the Recording** switches the vocal tracks between the preset and
   IDTAP's default voice, and you can switch while it plays to compare.
   - All four fields are used (atsl `trust="recording"`), which is right for playing against the
     recording the preset came from.

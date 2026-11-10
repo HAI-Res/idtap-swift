@@ -512,7 +512,7 @@ struct RootView: View {
             await d2.makeRecordingVoice()
             let pooled = d2.recordingVoice
             check("pooled into the singer's voice from \(d2.voiceMaker.chunks) stretches (\(d2.lastEditMessage ?? "-"))",
-                  d2.voiceSource == .singer(name) && pooled != nil && pooled != v && d2.voiceMaker.chunks > 0)
+                  d2.voiceSource == .pooled(singer: name, location: "") && pooled != nil && pooled != v && d2.voiceMaker.chunks > 0)
             let made = (try? Data(contentsOf: LocalLibrary.singerVoiceURL(name))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let used = (made?["made_by"] as? [String: Any])?["recordings"] as? [String]
             check("kept as \(LocalLibrary.singerVoiceURL(name).lastPathComponent), made from \(used?.count ?? 0) recordings", used?.count == recs.count)
@@ -520,7 +520,47 @@ struct RootView: View {
                 await window.showLibrary()
                 await window.open(other.summary)
                 for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
-                check("another transcription of \(name) plays in the singer's voice", window.document?.recordingVoice == pooled && window.document?.voiceSource == .singer(name))
+                check("another transcription of \(name) plays in the singer's voice", window.document?.recordingVoice == pooled && window.document?.voiceSource == .pooled(singer: name, location: ""))
+                // IDTAP_VOICE_OTHER=<audio>: one more recording of the singer, somewhere else. With
+                // locations, open phase and bandwidth pool all four; tilt and tract come from the
+                // recordings at the same location only.
+                if let otherAudio = ProcessInfo.processInfo.environment["IDTAP_VOICE_OTHER"].map({ URL(fileURLWithPath: $0) }),
+                   let pooled, let d3 = window.document {
+                    for it in [item] + others { if let r = LocalLibrary.recordingURL(for: it.url) { LocalLibrary.setLocation("Memorial Dr", ofRecording: r) } }
+                    guard let archive = try? app.local.createTranscription(title: "Archive take", ragaName: "Bilawal", fundamental: 146,
+                                                                           instrument: .vocalM, duration: 10, recording: otherAudio),
+                          let archiveRec = LocalLibrary.recordingURL(for: archive.url) else { check("archive take", false); exit(1) }
+                    if let data = try? Data(contentsOf: archive.url), var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                        obj["soloist"] = name
+                        try? JSONSerialization.data(withJSONObject: obj).write(to: archive.url, options: .atomic)
+                    }
+                    LocalLibrary.setLocation("Archive", ofRecording: archiveRec)
+                    app.local.reload()
+                    await window.showLibrary()
+                    await window.open(others[0].summary)
+                    for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                    guard let d4 = window.document else { exit(1) }
+                    check("Location is read from the recording (\(d4.location)); \(d4.voiceRecordings.count) recordings of \(name), \(d4.locationRecordings.count) at Memorial Dr",
+                          d4.location == "Memorial Dr" && d4.voiceRecordings.count == 4 && d4.locationRecordings.count == 3)
+                    await d4.makeRecordingVoice()
+                    guard let both = d4.recordingVoice else { check("made (\(d4.lastEditMessage ?? "-"))", false); exit(1) }
+                    check(String(format: "tilt and tract from the 3 Memorial Dr recordings (%.2f dB, ×%.3f = %.2f dB, ×%.3f)", both.tiltDb, both.tractScale, pooled.tiltDb, pooled.tractScale),
+                          abs(both.tiltDb - pooled.tiltDb) < 1e-6 && abs(both.tractScale - pooled.tractScale) < 1e-6
+                          && d4.voiceSource == .pooled(singer: name, location: "Memorial Dr"))
+                    check(String(format: "open phase and bandwidth from all 4 (%.3f, ×%.3f; the 3 alone gave %.3f, ×%.3f)", both.openPhase, both.bandwidthScale, pooled.openPhase, pooled.bandwidthScale),
+                          both.openPhase != pooled.openPhase || both.bandwidthScale != pooled.bandwidthScale)
+                    await window.showLibrary()
+                    app.local.reload()
+                    if let a = app.local.items.first(where: { $0.url == archive.url }) { await window.open(a.summary) }
+                    for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                    guard let d5 = window.document else { exit(1) }
+                    await d5.makeRecordingVoice()
+                    let av = d5.recordingVoice
+                    check(String(format: "the Archive take: the singer's open phase and bandwidth, its own tilt and tract (%.2f dB, ×%.3f)", av?.tiltDb ?? -1, av?.tractScale ?? -1),
+                          av?.openPhase == both.openPhase && av?.bandwidthScale == both.bandwidthScale
+                          && (av?.tiltDb != both.tiltDb || av?.tractScale != both.tractScale))
+                    _ = d3
+                }
                 if let shot = ProcessInfo.processInfo.environment["IDTAP_VOICE_SNAPSHOT"] {
                     try? await Task.sleep(for: .seconds(1.5))
                     writeWindowSnapshot(to: shot)
