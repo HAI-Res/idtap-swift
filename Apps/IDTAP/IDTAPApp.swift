@@ -570,6 +570,69 @@ struct RootView: View {
         exit(ok ? 0 : 1)
     }
 
+    /// IDTAP_SERVER_REC_TEST=1 (+ IDTAP_LOCAL_LIBRARY_DIR): New Transcription with a recording
+    /// already on swara.studio (read-only server calls): the recordings this session can open are
+    /// listed; a short vocal one makes a transcription on this Mac that names it (audioID) and
+    /// opens with the server's recording and spectrogram; with the model, its audio is downloaded
+    /// to the media cache, transcribed, and the result names the same recording. Exit 0 if held.
+    @MainActor static func serverRecordingTest(app: AppModel, window: WindowModel) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("serverrec: \(cond ? "ok  " : "FAIL") \(step)") }
+        let recs: [RecordingSummary]
+        do { recs = try await app.viewableRecordings() } catch { check("list the recordings (\(error))", false); exit(1) }
+        let vocal = recs.filter { ($0.soloInstrument ?? "").hasPrefix("Vocal") && ($0.duration ?? 0) > 20 && ($0.duration ?? 0) < 240 }
+        if let shot = ProcessInfo.processInfo.environment["IDTAP_PICKER_SNAPSHOT"] {   // the picker, drawn off screen
+            let host = NSHostingView(rootView: ServerRecordingPicker { _ in }.environment(app))
+            host.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+            let win = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            win.contentView = host
+            win.orderFront(nil)
+            try? await Task.sleep(for: .seconds(4))
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: shot))
+            }
+            win.orderOut(nil)
+        }
+        check("\(recs.count) recordings this session can open, \(vocal.count) short vocal ones", !recs.isEmpty && !vocal.isEmpty)
+        guard let r = vocal.min(by: { ($0.duration ?? 0) < ($1.duration ?? 0) }) else { exit(1) }
+        log("serverrec: using \(r.id) “\(r.title)” \(r.soloist ?? "-") \(Int(r.duration ?? 0)) s, Sa \(r.saEstimate ?? -1) verified \(r.saVerified)")
+        // 1. Without the model.
+        guard let item = try? app.local.createTranscription(title: "Server rec test", ragaName: r.raagNames.first ?? "Yaman",
+                                                            fundamental: r.saEstimate ?? 220, instrument: .vocalM,
+                                                            duration: r.duration ?? 60, audioID: r.id) else { check("created", false); exit(1) }
+        check("the transcription on this Mac names the recording (\(item.summary.audioID ?? "-"))", item.summary.audioID == r.id)
+        await window.open(item.summary)
+        for _ in 0..<300 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        let doc = window.document
+        check("it opens with the server's recording (\(String(format: "%.1f", doc?.recordingDuration ?? -1)) s) and spectrogram (\(doc?.spectrogram.map { "\($0.rows)×\($0.cols)" } ?? "none"))",
+              doc?.isReady == true && abs((doc?.recordingDuration ?? 0) - (r.duration ?? 0)) < 1.5 && doc?.spectrogram != nil)
+        // 2. With the model.
+        guard ModelSetup.problem() == nil else { log("serverrec: model not set up; skipping the model part"); exit(ok ? 0 : 1) }
+        let audio: URL
+        do { audio = try await app.recordingAudio(id: r.id) } catch { check("download (\(error))", false); exit(1) }
+        check("downloaded to the media cache (\(audio.lastPathComponent))", FileManager.default.fileExists(atPath: audio.path))
+        let t = ModelTranscriber()
+        t.start(audio: audio, title: "Server rec model test", raga: r.raagNames.first ?? "Yaman", female: r.soloInstrument == "Vocal (F)", tonic: nil)
+        while t.isRunning { try? await Task.sleep(for: .milliseconds(200)) }
+        guard case .finished(let out) = t.state else { check("transcribed (\(t.state))", false); exit(1) }
+        _ = try? ModelTranscriber.dividePhrases(file: out, at: t.phraseDivisions)
+        if let data = try? Data(contentsOf: out), var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            obj["audioID"] = r.id
+            try? JSONSerialization.data(withJSONObject: obj).write(to: out, options: .atomic)
+        }
+        guard let m = app.local.importFiles([out]).imported.first else { check("imported", false); exit(1) }
+        await window.showLibrary()
+        await window.open(m.summary)
+        for _ in 0..<300 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        let d2 = window.document
+        let sung = d2?.piece?.display.trajectories.filter { !$0.isSilent }.count ?? 0
+        check("the model's transcription names the recording and opens with it: \(sung) sung trajectories, \(t.total) phrases, Sa \(t.tonicHz ?? -1)",
+              m.summary.audioID == r.id && d2?.isReady == true && sung > 0 && d2?.spectrogram != nil)
+        exit(ok ? 0 : 1)
+    }
+
     /// IDTAP_TRANSCRIBE_TEST: File ▸ Transcribe Recording… brings up the sheet with the model
     /// box ticked; the model helper runs on the recording with the pinned settings, reports
     /// progress, and its transcription opens as a file on this Mac with the recording attached
@@ -1144,6 +1207,7 @@ struct RootView: View {
             if let piece = env["IDTAP_LOCAL_MEDIA_TEST"], let audio = env["IDTAP_LOCAL_MEDIA_AUDIO"] {
                 await Self.localMediaTest(app: app, window: window, piece: URL(fileURLWithPath: piece), audio: URL(fileURLWithPath: audio))
             }
+            if env["IDTAP_SERVER_REC_TEST"] != nil { await Self.serverRecordingTest(app: app, window: window) }
             if let piece = env["IDTAP_VOICE_TEST"], let audio = env["IDTAP_VOICE_AUDIO"] {
                 await Self.voiceTest(app: app, window: window, piece: URL(fileURLWithPath: piece), audio: URL(fileURLWithPath: audio))
             }

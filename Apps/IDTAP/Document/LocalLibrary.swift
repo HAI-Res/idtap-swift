@@ -140,10 +140,13 @@ final class LocalLibrary {
     /// it. With `recording`, that audio file is copied in as its recording, and the transcription
     /// is as long as the recording.
     func createTranscription(title: String, ragaName: String, fundamental: Double, instrument: Instrument,
-                             duration: Double, recording: URL? = nil) throws -> Item {
+                             duration: Double, recording: URL? = nil, audioID: String? = nil) throws -> Item {
         let length = recording.flatMap { MediaLoaders.recordingDuration(of: $0) } ?? duration
-        let piece = Piece.newTranscription(title: title, ragaName: ragaName, fundamental: fundamental,
+        var piece = Piece.newTranscription(title: title, ragaName: ragaName, fundamental: fundamental,
                                            instrument: instrument, duration: length)
+        // A recording on swara.studio: the transcription names it, and opens with the server's
+        // recording, spectrogram and melograph.
+        piece.audioID = audioID
         let url = Self.freeName(for: title)
         try piece.toJSON().serializedData().write(to: url, options: .atomic)
         if let recording { try attachRecording(recording, to: url) }

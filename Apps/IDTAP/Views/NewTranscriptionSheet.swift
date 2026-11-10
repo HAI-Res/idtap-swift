@@ -23,6 +23,12 @@ struct NewTranscriptionSheet: View {
     @State private var minutes: Double = 1
     @State private var recording: URL?
     @State private var recordingSeconds: Double?
+    /// A recording already on swara.studio, instead of a file from this Mac: the transcription
+    /// names it (audioID) and opens with the server's recording, spectrogram and melograph.
+    @State private var serverRecording: RecordingSummary?
+    @State private var showServerPicker = false
+    @State private var downloading = false
+    @State private var downloadProgress = 0.0
     @State private var error: String?
     #if os(macOS)
     @State private var transcribe = false
@@ -32,7 +38,8 @@ struct NewTranscriptionSheet: View {
 
     private var isVocal: Bool { instrument == .vocalM || instrument == .vocalF }
     #if os(macOS)
-    private var willTranscribe: Bool { transcribe && recording != nil && isVocal }
+    private var hasRecording: Bool { recording != nil || serverRecording != nil }
+    private var willTranscribe: Bool { transcribe && hasRecording && isVocal }
     #else
     private var willTranscribe: Bool { false }
     #endif
@@ -70,13 +77,20 @@ struct NewTranscriptionSheet: View {
                             Text(recording.lastPathComponent).lineLimit(1).truncationMode(.middle)
                             if let s = recordingSeconds { Text(clock(s)).foregroundStyle(.secondary).monospacedDigit() }
                             Button("Remove") { self.recording = nil; recordingSeconds = nil }
+                        } else if let r = serverRecording {
+                            Label(r.title, systemImage: "cloud").lineLimit(1).truncationMode(.middle)
+                                .help("On swara.studio: \(r.title)" + (r.soloist.map { ", \($0)" } ?? ""))
+                            if let s = r.duration { Text(clock(s)).foregroundStyle(.secondary).monospacedDigit() }
+                            Button("Remove") { serverRecording = nil; recordingSeconds = nil }
                         } else {
                             Text("None").foregroundStyle(.secondary)
                         }
                         Button(recording == nil ? "Choose Audio File…" : "Change…") { chooseRecording() }
+                        Button("From swara.studio…") { showServerPicker = true }
+                            .help("A recording already on swara.studio (sign in first)")
                     }
                 }
-                if recording == nil {
+                if !hasRecording {
                     #if os(macOS)
                     LabeledContent("Length (minutes)") { number(minutes, 0.1...240, 0.5, "%.1f") { minutes = $0 } }
                     #endif
@@ -93,12 +107,18 @@ struct NewTranscriptionSheet: View {
             }
             .formStyle(.grouped)
             .disabled(isBusy)
-            Text(recording == nil
+            Text(!hasRecording
                  ? "Without a recording it is as long as you say; add one later from the inspector (Recording ▸ Add Recording…)."
                  : "The transcription is as long as the recording.")
                 .font(.caption).foregroundStyle(.secondary)
             if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
             #if os(macOS)
+            if downloading {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: downloadProgress)
+                    Text("Downloading the recording from swara.studio…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if transcriber.isRunning {
                 VStack(alignment: .leading, spacing: 4) {
                     if transcriber.total > 0 {
@@ -141,15 +161,16 @@ struct NewTranscriptionSheet: View {
             guard on else { return }
             if !isVocal { instrument = .vocalM }
             // (not under IDTAP_TRANSCRIBE_TEST: a modal panel would wait for a person)
-            if recording == nil && ProcessInfo.processInfo.environment["IDTAP_TRANSCRIBE_TEST"] == nil {
+            if !hasRecording && ProcessInfo.processInfo.environment["IDTAP_TRANSCRIBE_TEST"] == nil {
                 DispatchQueue.main.async {
                     chooseRecording()
-                    if recording == nil { transcribe = false }
+                    if !hasRecording { transcribe = false }
                 }
             }
         }
         // Off again when what it needs goes: the recording removed, or a non-vocal instrument.
-        .onChange(of: recording) { _, rec in if rec == nil { transcribe = false } }
+        .onChange(of: hasRecording) { _, has in if !has { transcribe = false } }
+        .sheet(isPresented: $showServerPicker) { ServerRecordingPicker { chooseServer($0) } }
         .onChange(of: instrument) { _, _ in if !isVocal { transcribe = false } }
         .onChange(of: transcriber.state) { _, state in transcriberChanged(state) }
         .onDisappear { transcriber.cancel() }
@@ -158,7 +179,7 @@ struct NewTranscriptionSheet: View {
 
     private var isBusy: Bool {
         #if os(macOS)
-        transcriber.isRunning
+        transcriber.isRunning || downloading
         #else
         false
         #endif
@@ -166,7 +187,7 @@ struct NewTranscriptionSheet: View {
 
     #if os(macOS)
     private var transcribeHint: String {
-        if recording == nil { return "Turn it on to choose a vocal recording." }
+        if !hasRecording { return "Turn it on to choose a vocal recording." }
         if !isVocal { return "For Vocal (M) or Vocal (F) recordings." }
         if let s = recordingSeconds { return "About \(max(1, Int((s * 0.6 / 60).rounded(.up)))) min on this Mac. Solo voice works best." }
         return "About half a minute per minute of singing. Solo voice works best."
@@ -178,6 +199,11 @@ struct NewTranscriptionSheet: View {
             defer { try? FileManager.default.removeItem(at: out.deletingLastPathComponent()) }
             do { _ = try ModelTranscriber.dividePhrases(file: out, at: transcriber.phraseDivisions) }
             catch { self.error = "Transcribed, but it could not be divided into phrases: \(error.localizedDescription)" }
+            if let r = serverRecording,                   // name the swara.studio recording it was made from
+               let data = try? Data(contentsOf: out), var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                obj["audioID"] = r.id
+                try? JSONSerialization.data(withJSONObject: obj).write(to: out, options: .atomic)
+            }
             let result = model.local.importFiles([out])
             guard let item = result.imported.first else {
                 error = "The model's transcription could not be added: " + result.errors.joined(separator: "; ")
@@ -211,15 +237,57 @@ struct NewTranscriptionSheet: View {
     private func chooseRecording() {
         #if os(macOS)
         guard let url = RecordingPicker.choose() else { return }
+        // The title follows the recording while it is still the previous one's name (or empty), so
+        // changing the file can't leave a transcription named after a different recording.
+        let previous = recording?.deletingPathExtension().lastPathComponent ?? serverRecording?.title
+        let current = title.trimmingCharacters(in: .whitespaces)
+        if current.isEmpty || current == previous { title = url.deletingPathExtension().lastPathComponent }
         recording = url
+        serverRecording = nil
         recordingSeconds = MediaLoaders.recordingDuration(of: url)
-        if title.trimmingCharacters(in: .whitespaces).isEmpty { title = url.deletingPathExtension().lastPathComponent }
         #endif
+    }
+
+    /// A recording on swara.studio: it fills in what its metadata knows (title, raga, Sa when a
+    /// person verified it, a vocal instrument).
+    private func chooseServer(_ r: RecordingSummary) {
+        let previous = recording?.deletingPathExtension().lastPathComponent ?? serverRecording?.title
+        let current = title.trimmingCharacters(in: .whitespaces)
+        if current.isEmpty || current == previous { title = r.title }
+        recording = nil
+        serverRecording = r
+        recordingSeconds = r.duration
+        if let name = r.raagNames.first, !name.isEmpty { raga = name }
+        if let hz = r.saEstimate, hz > 0 {
+            sa = hz
+            #if os(macOS)
+            if r.saVerified { estimateSa = false }
+            #endif
+        }
+        if let inst = r.soloInstrument, let i = Instrument(rawValue: inst) { instrument = i }
     }
 
     private func create() {
         error = nil
         #if os(macOS)
+        if willTranscribe, let r = serverRecording {
+            // The model needs the audio on this Mac: the media cache keeps it (as the editor does).
+            downloading = true
+            downloadProgress = 0
+            Task {
+                do {
+                    let url = try await model.recordingAudio(id: r.id) { p in Task { @MainActor in downloadProgress = p } }
+                    downloading = false
+                    transcriber.start(audio: url, title: title.trimmingCharacters(in: .whitespaces),
+                                      raga: raga.trimmingCharacters(in: .whitespaces), female: instrument == .vocalF,
+                                      tonic: estimateSa ? nil : sa)
+                } catch {
+                    downloading = false
+                    self.error = "Could not download the recording: \(error.localizedDescription)"
+                }
+            }
+            return
+        }
         if willTranscribe, let recording {
             transcriber.start(audio: recording, title: title.trimmingCharacters(in: .whitespaces),
                               raga: raga.trimmingCharacters(in: .whitespaces), female: instrument == .vocalF,
@@ -230,7 +298,8 @@ struct NewTranscriptionSheet: View {
         do {
             let item = try model.local.createTranscription(
                 title: title.trimmingCharacters(in: .whitespaces), ragaName: raga.trimmingCharacters(in: .whitespaces),
-                fundamental: sa, instrument: instrument, duration: minutes * 60, recording: recording)
+                fundamental: sa, instrument: instrument, duration: serverRecording?.duration ?? minutes * 60,
+                recording: recording, audioID: serverRecording?.id)
             model.librarySource = .local
             dismiss()
             Task { await window.open(item.summary) }
