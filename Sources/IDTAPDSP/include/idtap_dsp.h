@@ -150,6 +150,11 @@ double idtap_engine_musical_time(const idtap_engine* e);              // atomic 
 // string_index -1 addresses the whole track. Gains are linear 0..1 (may exceed 1).
 void idtap_engine_set_track_gain(idtap_engine* e, int32_t track, int32_t string_index, float gain);
 void idtap_engine_set_chikari_gain(idtap_engine* e, int32_t track, float gain);
+// The vocal voice of a track, as a voice preset from the two-pass Klatt predictor
+// (autotranscribe-synth-loss atsl.preset): open phase (0.7 neutral), spectral tilt in dB at
+// 3 kHz (0 = off), tract scale (×F1–F6, 1 neutral), bandwidth scale (×B1–B3, 1 neutral).
+void idtap_engine_set_voice(idtap_engine* e, int32_t track, float open_phase, float tilt_db,
+                            float tract_scale, float bandwidth_scale);
 void idtap_engine_set_recording_gain(idtap_engine* e, float gain);
 void idtap_engine_set_metronome_enabled(idtap_engine* e, int32_t enabled);
 void idtap_engine_set_metronome_gain(idtap_engine* e, float gain);

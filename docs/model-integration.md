@@ -60,6 +60,7 @@ IDTAP.app ──Process──▶ <home>/.venv/bin/python <app>/Resources/model/i
 | overlap past each phrase | 0.5 s | flag |
 | octave check | margin 1.25, min 0.1 s, skip cosine | margin as a flag; min and skip are fixed inside `decode_phrase` and covered by its sha1 |
 | device | cpu | flag |
+| hum filter | auto | flag (`--hum-filter`); `Tools/model/hum_filter.py` |
 
 The helper also checks that the flags it was given match `PINNED.json`'s `settings`. If a
 cluster default changes, an app run is unaffected until someone re-pins and reviews the diff.
@@ -68,18 +69,19 @@ cluster default changes, an app run is unaffected until someone re-pins and revi
 
 ```
 idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga NAME
-                    [--tonic HZ] --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25
+                    [--tonic HZ] --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
                     [--device cpu] [--home DIR] [--allow-stale-pin]
 ```
 
 - **stdout**: JSON lines, one event per line, each with an `event` key.
   - `{"event":"start","audio_s":60.0,"model":"rg_world_tx","pin":"<tree sha1 prefix>"}`
   - `{"event":"phase","phase":"load"|"tonic"|"cut"|"decode"}`
+  - `{"event":"hum","hz":[58.0,116.0,174.0],"removed_dbfs":-51.7}` (`hz` empty: no hum)
   - `{"event":"tonic","hz":145.6,"estimated":true}`
   - `{"event":"phrases","total":25}`
   - `{"event":"progress","done":7,"total":25}`
   - `{"event":"warning","message":"…"}`
-  - `{"event":"done","out":"…","phrases":25,"trajectories":317,"tonic_hz":145.6,"seconds":34.1}`
+  - `{"event":"done","out":"…","phrases":25,"trajectories":317,"tonic_hz":145.6,"seconds":34.1,"phrase_divisions":[3.76,…]}`
   - `{"event":"error","code":"…","message":"…"}`, then a nonzero exit.
 - stderr is free-form log text; the app keeps its tail for error reports.
 - **Exit codes**:
@@ -90,9 +92,40 @@ idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga N
   - 5: audio unreadable or no singing found.
   - 6: decoding failed.
 - **Output**: Piece JSON from `sing_to_idtap.build_piece`, with `audioID` null and private
-  permissions. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
+  permissions. It has one difference from `sing_to_idtap.py`'s output, on purpose:
+  - Each decoded phrase is clipped at its phrase end first. `decode_phrase` leaves that clip
+    to its caller, and `build_piece` doesn't do it: there, a phrase's last note runs through
+    the pause up to the next phrase, so the pauses vanish.
+  - `build_piece` still makes one phrase. The app divides it at `phrase_divisions` with the
+    editor's own phrase-division operation, before importing the file.
+    - There is a division at each pause: a gap of 0.02 s or more between the padded spans. The
+      cutter's splits of a long phrase leave no gap, so they stay together.
+    - Each division sits in the middle of its pause, so a phrase starts and ends with silence.
+      A sung dot on a division is locked in the editor (as on the web), so dividing where the
+      singing starts made the first notes immovable. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
   never leaves a half-written file.
 - **Cancel**: the app sends SIGTERM, and Python's default handler exits at once.
+
+## Hum (`hum_filter.py`)
+
+Steady hum (mains, a fridge, a fan) breaks transcription. The phrase cutter decides where someone
+sings from pyin voicing and a gate 50 dB below the loud level. Hum 30 dB down passes both, so
+pauses count as singing, phrases are not cut, and the model writes notes for the hum.
+
+Example: "100 Memorial Dr 120", with a 58 Hz hum at −46 dBFS. Before the filter, almost the whole
+38 s was cut as singing, with a held Sa before most phrases. After it, 8 phrases at the real
+pauses and no stray notes.
+
+- **Detection.** The quietest 15% of 50 ms frames show the hum as a narrow peak (12 dB above its
+  neighbourhood, 40–130 Hz); its harmonics up to 500 Hz are included when they stand 6 dB out.
+- **Removal.** Each is removed with a 2 Hz wide zero-phase notch, before Sa, cutting and
+  decoding.
+- **Without hum** the audio is untouched. The Koyaliya take's output is identical with the filter
+  on.
+- **Tests:** `Tools/model/test_hum_filter.py`.
+- **Note:** this is app-side preprocessing; the evals and `sing_to_idtap.py` don't use it. The
+  real fix is a cutter that ignores steady noise, which is a shared-code question for the model
+  sessions.
 
 ## Errors the user can see
 
@@ -117,3 +150,75 @@ idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga N
 - **Packaging**: bundle the venv, or move to Core ML so there's no Python to install. That
   needs the CQT front end, decoder, grammar mask, pyin cutter and octave check in Swift,
   checked against the Python output on the dev clips.
+
+## The voice of the recording (Klatt voice presets)
+
+The vocal synth is IDTAP's Klatt voice (`Sources/IDTAPDSP/src/voices/klatt.cpp`, a port of
+klatt-syn). One generic voice sings every piece. A **voice preset** from Jon Myers' two-pass Klatt
+predictor (HAI-Res/autotranscribe-synth-loss, `docs/VOICE_PRESET.md`) moves it toward the singer
+on a recording, with four numbers:
+
+- **open phase:** 0.7 by default;
+- **tilt:** dB at 3 kHz, 0 by default;
+- **tract scale:** multiplies F1–F6;
+- **bandwidth scale:** multiplies B1–B3.
+
+- **Engine.** `KlattVoice::setVoice`, `idtap_engine_set_voice`, `AudioEngine.setVoice(track:_:)`
+  and `VocalVoice`.
+  - The neutral voice renders sample for sample as before.
+  - Each parameter's effect matches atsl's own render (`klatt_kernel_v4`) to within the test
+    tolerances (`VocalVoiceTests`).
+- **Making a preset.** Recording ▸ **Make Voice** in the inspector. It runs
+  `Tools/model/idtap_voice_preset.py` with the pinned atsl copy in `<home>/atsl`:
+  - the code is `git archive` of `e8c1f59`, its environment comes from atsl's `uv.lock`, and the
+    tied two-pass checkpoint (run 2951084, sha1 `16231602…`) is pinned in `ATSL_PINNED.json`;
+  - check it with `Tools/model/atsl_pin.py verify`; `update` shows changes first;
+  - hum is removed first (`hum_filter.py`), then atsl's `scripts/singer_preset.py` runs on the
+    result: 4 s chunks that are at least half sung, at least two, up to 256;
+  - it needs about 8 s of singing and takes a few seconds;
+  - recordings libsndfile can't read (m4a) are decoded by macOS's `afconvert` first.
+- **Where it's kept.** The preset JSON is stored beside the recording, as
+  `Recordings/<recording>.voice.json`. It includes `made_by`: the atsl commit, the checkpoint
+  sha1 and the hum removed.
+- **Singers (pooled voices).** A transcription's **Singer**, its `soloist`, set in the Recording
+  section, groups the transcriptions on this Mac.
+  - With a singer, Make Voice pools the recordings of every transcription labelled with that
+    singer, plus this one, into one voice. Each recording gets its own hum filter, then
+    `singer_preset.py` runs with several `--audio`.
+  - The voice is kept as `Voices/<singer>.voice.json`, and every transcription of that singer
+    plays in it.
+  - Why: the "traj · synth voice" session measured Raymond's three 40 s takes from the same room.
+    Each take alone gives 9–13 chunks, and per-take tilt ranges 2.2–7.0 dB, more than the spread
+    between archive singers. Pooled, it's 34 chunks: open 0.72, tilt 5.3 dB, tract ×1.10,
+    bandwidth ×0.90.
+  - Under 30 chunks (about 2 minutes of singing), the app says tilt and bandwidth are rough.
+  - Pooling is right for one singer in one room and mic chain. Pooling different chains averages
+    them (atsl `TWO_PASS.md` §5).
+- **Locations (recording chains).** A recording's **Location** (room, mic or source) is kept with
+  the recording in `Recordings/.locations.json`.
+  - It's not `Piece.location`, which defaults to "Santa Cruz" on the web.
+  - Tilt and tract scale follow the recording chain rather than the singer (atsl `TWO_PASS.md`
+    §5; an AIR broadcast read 13.6 dB tilt against 4–6 dB for the same singer's archive
+    recordings).
+  - With a location, Make Voice also pools the singer's recordings at that location into
+    `Voices/<singer> @ <location>.voice.json`. If those are the same recordings as the singer's,
+    it copies the singer's voice instead of running again.
+  - The voice played is open phase and bandwidth from the singer (all locations), and tilt and
+    tract scale from the singer at this location. Without a singer, it's everyone's recordings
+    at the location.
+  - In the check, Memorial Dr ×3 plus Archive ×1: open phase and bandwidth pool all 4, tilt and
+    tract equal the 3 Memorial Dr takes' exactly, and the Archive take gets its own tilt and
+    tract.
+- **Using it.** **Voice of <singer> · <location>** or **Voice of the Recording** switches the vocal tracks between the preset and
+  IDTAP's default voice, and you can switch while it plays to compare.
+  - All four fields are used (atsl `trust="recording"`), which is right for playing against the
+    recording the preset came from.
+- **What to expect.**
+  - In the "traj · synth voice" session's tests, the per-recording preset did not improve
+    synthesis-vs-recording ranking over the default voice (log-mel distance to the stem dropped
+    on 93% of clips; spectral convergence and low-band cosine did not change). Judge it by ear.
+  - All its presets came from separated archive stems. Home recordings and hum are untested,
+    and tilt and tract scale follow the recording chain.
+- **Not bundled.** The checkpoint is Jon's file and stays in the model home. It is never
+  committed or put in the app (STATE.md §5, pending Raymond / Jon).
+- **Later.** Pass 2, the 70 controls every 10 ms, for per-frame vowels and loudness.

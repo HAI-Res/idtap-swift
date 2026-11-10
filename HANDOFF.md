@@ -18,8 +18,8 @@ audit is `docs/reviews/2026-09-08-audit.md`. Who is working on what across Raymo
 
 ## State of raymond8
 
-- `arch -arm64 swift test --build-system native`: **631 tests, 0 failures, 2 skipped** (the
-  drawing benchmarks). The shell here runs under Rosetta; a plain `swift test` builds arm64 test
+- `arch -arm64 swift test --build-system native`: **642 tests, 0 failures, 3 skipped** (the
+  drawing benchmarks and the opt-in server comparison). The shell here runs under Rosetta; a plain `swift test` builds arm64 test
   bundles that an x86_64 runner can't load.
 - The macOS app builds (Debug and Release). `bash scripts/typecheck-ios.sh` is clean; it checks
   the packages, and the iPad target is still a player only.
@@ -68,8 +68,16 @@ audit is `docs/reviews/2026-09-08-audit.md`. Who is working on what across Raymo
 
 ## Known gaps
 
-- Local recordings play but have no spectrogram or melograph; those come from server
-  processing.
+- Recordings on this Mac get a spectrogram and melograph made on the Mac
+  (`Sources/IDTAPAnalysis`). This happens in the background when the piece opens or a recording
+  is added: about 1 s per 10 minutes in Release, cached in `~/Library/Caches/studio.swara.idtap/Local Media/`.
+  - The spectrogram follows the server's recipe (essentia NSGConstantQ: 75–2400 Hz, 72 bins
+    per octave, 361 rows, 15.1 ms columns). The bin width was fitted to the server's own
+    pictures: correlation 0.90–0.94 on two recordings.
+  - The melograph is YIN, not the server's Melodia. It has pitch at 70–79% of the server's
+    points, and 78–80% of those are within 50 cents; most of the rest are octave slips.
+  - Opt-in comparison against a cached server recording:
+    `IDTAP_COMPARE_MEDIA=<media cache folder> swift test -c release --filter ServerComparisonTests`.
 - Uploading audio to swara.studio isn't implemented. The API call exists but needs the
   recording-metadata form.
 - Model transcription:
@@ -99,6 +107,7 @@ library with `IDTAP_LOCAL_LIBRARY_DIR` given as a resolved path (`/private/tmp/.
 | Variable | Checks |
 |---|---|
 | `IDTAP_TRANSCRIBE_TEST=<vocal audio>` | model transcription end to end, plus Cancel (11 steps) |
+| `IDTAP_LOCAL_MEDIA_TEST=<piece JSON>` + `IDTAP_LOCAL_MEDIA_AUDIO=<audio>` | spectrogram and melograph made for a recording on this Mac, then from the cache; `IDTAP_LOCAL_MEDIA_SERVER=<media cache folder>` adds the server's picture of the same view |
 | `IDTAP_NEW_TEST=<audio>` | New Transcription, with and without a recording |
 | `IDTAP_LIBRARY_TEST`, `IDTAP_LIBRARY_DELETE_TEST` | library search, sort, import, save, upload body; delete |
 | `IDTAP_DRAG_TEST`, `IDTAP_DOT_SWEEP`, `IDTAP_NUMBER_TEST` | dot drags against the model; every shape's dots; number boxes |

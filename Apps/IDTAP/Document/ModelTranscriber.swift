@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import Observation
+import IDTAPCore
 
 /// The decoding the app transcribes with, sent to the helper as explicit flags on every run.
 /// Pinned on purpose (docs/model-integration.md): the helper refuses settings that differ from
@@ -11,14 +12,18 @@ struct TranscriptionSettings: Equatable, Sendable {
     var overlapSeconds: Double
     var octaveMargin: Double
     var device: String
+    /// "auto": steady hum (mains, fridge…) found in the pauses is notched out first (hum_filter.py).
+    var humFilter: String
 
     /// rg_world_tx, greedy, voicing cutter (50 dB gate, in the pinned code), 0.5 s overlap,
-    /// octave check margin 1.25 (min 0.1 s, skip cosine: fixed in the pinned decode_phrase), CPU.
-    static let pinned = TranscriptionSettings(rerank: 0, cutter: "voicing", overlapSeconds: 0.5, octaveMargin: 1.25, device: "cpu")
+    /// octave check margin 1.25 (min 0.1 s, skip cosine: fixed in the pinned decode_phrase), CPU,
+    /// hum filter auto.
+    static let pinned = TranscriptionSettings(rerank: 0, cutter: "voicing", overlapSeconds: 0.5, octaveMargin: 1.25, device: "cpu",
+                                              humFilter: "auto")
 
     var arguments: [String] {
         ["--rerank", String(rerank), "--cutter", cutter, "--overlap", String(overlapSeconds),
-         "--octave-margin", String(octaveMargin), "--device", device]
+         "--octave-margin", String(octaveMargin), "--device", device, "--hum-filter", humFilter]
     }
 }
 
@@ -72,8 +77,26 @@ final class ModelTranscriber {
     private(set) var total = 0
     private(set) var tonicHz: Double?
     private(set) var tonicEstimated = false
+    /// The hum removed before transcribing (Hz, fundamental first); empty when there was none.
+    private(set) var humHz: [Double] = []
     /// What the helper reported about the model and settings of the finished run.
     private(set) var provenance: [String: Any] = [:]
+    /// The middle of each pause between sung phrases (s): the app divides the transcription there,
+    /// so each phrase starts and ends with silence and its first and last sung dots can be dragged.
+    private(set) var phraseDivisions: [Double] = []
+
+    /// Divide the helper's transcription (one phrase) at each given time, with the editor's own
+    /// phrase-division operation (inside a silence it divides at exactly that time).
+    static func dividePhrases(file: URL, at times: [Double]) throws -> Int {
+        var piece = Piece.fromJSON(try JSONValue.parse(Data(contentsOf: file)))
+        for t in times.sorted() {
+            let i = piece.phraseIdxFromTime(t, track: 0)
+            guard i >= 0 else { continue }
+            try piece.insertPhraseDivision(track: 0, phraseIdx: i, at: t)
+        }
+        try piece.toJSON().serializedData().write(to: file, options: .atomic)
+        return piece.phraseGrid.first?.count ?? 0
+    }
 
     @ObservationIgnored private var process: Process?
     @ObservationIgnored private var stdoutBuffer = Data()
@@ -127,7 +150,7 @@ final class ModelTranscriber {
                 self?.finish(status: status, signalled: reason == .uncaughtSignal, out: out)
             }
         }
-        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]
+        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]; phraseDivisions = []; humHz = []
         stdoutBuffer = Data(); stderrTail = Data(); errorMessage = nil; sawDone = false; cancelRequested = false
         do {
             try p.run()
@@ -165,6 +188,7 @@ final class ModelTranscriber {
         case "phase":
             switch e["phase"] as? String {
             case "load": phase = "Reading the recording…"
+            case "hum": phase = "Checking for hum…"
             case "tonic": phase = "Finding Sa…"
             case "cut": phase = "Cutting phrases…"
             case "decode": phase = total > 0 ? "Phrase 1 of \(total)…" : "Transcribing…"
@@ -173,6 +197,8 @@ final class ModelTranscriber {
         case "tonic":
             tonicHz = e["hz"] as? Double
             tonicEstimated = e["estimated"] as? Bool ?? false
+        case "hum":
+            humHz = (e["hz"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
         case "phrases":
             total = e["total"] as? Int ?? 0
         case "progress":
@@ -182,6 +208,7 @@ final class ModelTranscriber {
         case "done":
             sawDone = true
             provenance = e["provenance"] as? [String: Any] ?? [:]
+            phraseDivisions = (e["phrase_divisions"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
         case "error":
             errorMessage = e["message"] as? String
         default:
@@ -204,6 +231,122 @@ final class ModelTranscriber {
         } else {
             let tail = String(decoding: stderrTail, as: UTF8.self).split(separator: "\n").suffix(6).joined(separator: "\n")
             state = .failed("The model stopped (\(signalled ? "signal" : "exit") \(status)).\n\(tail)")
+        }
+    }
+}
+#endif
+
+#if os(macOS)
+import IDTAPAudio
+
+extension ModelSetup {
+    /// The voice model (two-pass Klatt predictor, atsl_pin.py): its own environment, as atsl's
+    /// locked versions differ from the transcription model's.
+    static var voicePython: URL { home.appendingPathComponent("atsl/.venv/bin/python") }
+    static var voiceHelper: URL? {
+        if let h = ProcessInfo.processInfo.environment["IDTAP_VOICE_HELPER"] { return URL(fileURLWithPath: h) }
+        return Bundle.main.url(forResource: "idtap_voice_preset", withExtension: "py", subdirectory: "model")
+    }
+    static func voiceProblem() -> String? {
+        let fm = FileManager.default
+        guard voiceHelper.map({ fm.fileExists(atPath: $0.path) }) == true else { return "This copy of IDTAP has no voice helper (Resources/model)." }
+        guard fm.isExecutableFile(atPath: voicePython.path),
+              fm.fileExists(atPath: home.appendingPathComponent("atsl/ATSL_PINNED.json").path) else {
+            return "The voice model isn't set up on this Mac. In Terminal (needs ssh access to the cluster):\npython3 ~/idtap-swift/Tools/model/atsl_pin.py update"
+        }
+        return nil
+    }
+}
+
+/// Makes a voice preset from a recording with the voice helper (idtap_voice_preset.py): the
+/// two-pass Klatt predictor's pass 1, after hum removal. Same event protocol as the transcriber.
+@Observable
+@MainActor
+final class VoicePresetMaker {
+    enum State: Equatable { case idle, running, finished(VocalVoice), failed(String) }
+    private(set) var state: State = .idle
+    private(set) var phase = ""
+    /// 4 s stretches of singing the voice was made from, and whether that is too few for tilt and
+    /// bandwidth to mean much (under ~2 minutes of singing; idtap_voice_preset.LOW_CHUNKS).
+    private(set) var chunks = 0
+    private(set) var tooLittleSinging = false
+    var isRunning: Bool { state == .running }
+
+    @ObservationIgnored private var process: Process?
+    @ObservationIgnored private var buffer = Data()
+    @ObservationIgnored private var stderrTail = Data()
+    @ObservationIgnored private var errorMessage: String?
+
+    /// Make the preset of `recordings` (pooled: one singer), written to `out` (atsl's preset JSON).
+    func start(recordings: [URL], name: String, out: URL) {
+        guard !isRunning else { return }
+        if let problem = ModelSetup.voiceProblem() { state = .failed(problem); return }
+        let p = Process()
+        p.executableURL = ModelSetup.voicePython
+        p.arguments = [ModelSetup.voiceHelper!.path, "--audio"] + recordings.map(\.path)
+            + ["--out", out.path, "--name", name, "--hum-filter", TranscriptionSettings.pinned.humFilter, "--home", ModelSetup.home.path]
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONUNBUFFERED"] = "1"; env["PYTHONDONTWRITEBYTECODE"] = "1"
+        p.environment = env
+        let outPipe = Pipe(), errPipe = Pipe()
+        p.standardOutput = outPipe; p.standardError = errPipe; p.standardInput = FileHandle.nullDevice
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            Task { @MainActor in self?.receive(d) }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            Task { @MainActor in
+                guard let self, !d.isEmpty else { return }
+                self.stderrTail.append(d)
+                if self.stderrTail.count > 4096 { self.stderrTail.removeFirst(self.stderrTail.count - 4096) }
+            }
+        }
+        p.terminationHandler = { [weak self] proc in
+            let status = proc.terminationStatus
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            let rest = outPipe.fileHandleForReading.readDataToEndOfFile()
+            Task { @MainActor in
+                guard let self else { return }
+                self.receive(rest)
+                self.process = nil
+                if status == 0, let data = try? Data(contentsOf: out), let v = try? VocalVoice.fromPreset(data) {
+                    self.state = .finished(v)
+                } else {
+                    let tail = String(decoding: self.stderrTail, as: UTF8.self).split(separator: "\n").suffix(3).joined(separator: "\n")
+                    self.state = .failed(self.errorMessage ?? "Making the voice stopped (exit \(status)).\n\(tail)")
+                }
+            }
+        }
+        phase = "Starting…"; buffer = Data(); stderrTail = Data(); errorMessage = nil; chunks = 0; tooLittleSinging = false
+        do { try p.run(); process = p; state = .running }
+        catch { state = .failed("Could not start Python (\(ModelSetup.voicePython.path)): \(error.localizedDescription)") }
+    }
+
+    func cancel() { process?.terminate() }
+
+    private func receive(_ data: Data) {
+        guard !data.isEmpty else { return }
+        buffer.append(data)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer[buffer.startIndex..<nl]
+            buffer.removeSubrange(buffer.startIndex...nl)
+            guard let e = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { continue }
+            switch e["event"] as? String {
+            case "phase":
+                switch e["phase"] as? String {
+                case "load": phase = "Reading the recording…"
+                case "hum": phase = "Checking for hum…"
+                case "preset": phase = "Listening to the voice…"
+                default: break
+                }
+            case "error": errorMessage = e["message"] as? String
+            case "done":
+                chunks = e["chunks"] as? Int ?? 0
+                tooLittleSinging = e["low"] as? Bool ?? false
+            default: break
+            }
         }
     }
 }

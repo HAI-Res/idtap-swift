@@ -7,7 +7,7 @@ build_piece for Sa and the Piece. stdout carries one JSON event per line; everyt
 goes to stderr.
 
     python idtap_transcribe.py --audio take.wav --out take.json --voice M --title "Take 2" \
-        --raga Yaman --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25
+        --raga Yaman --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
 
 Exit codes: 0 ok, 2 bad arguments, 3 environment, 4 stale pin, 5 audio/no singing, 6 decoding failed.
 """
@@ -21,9 +21,34 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model_pin  # noqa: E402
+import hum_filter  # noqa: E402
 
 EVENTS = sys.stdout
 sys.stdout = sys.stderr       # library prints go to the log, not the event stream
+
+
+# A pause between two cut phrases at least this long (s, between the padded spans) starts a new
+# IDTAP phrase. The cutter's own splits of a long phrase leave no gap; a real pause (an unvoiced
+# run of 0.2 s or more) leaves at least 0.04 s once both spans are padded by 0.08 s.
+PHRASE_GAP_S = 0.02
+
+
+def clip_to_span(segs, span):
+    """decode_phrase keeps the segment crossing the phrase end whole and leaves clipping at the end
+    to the caller (its docstring). sing_to_idtap.build_piece clips only at the next phrase's start,
+    so the last note ran on through the pause and the pause was lost. Clip here: durations cut at
+    `span`, then a 10 ms silence at the last pitch."""
+    out, t = [], 0.0
+    for seg in segs:
+        room = span - t
+        if room <= 1e-3:
+            break
+        d = min(seg['duration_s'], room)
+        out.append(dict(seg, duration_s=d))
+        t += d
+    if out and out[-1]['type'] != 'silence':
+        out.append(dict(type='silence', pitch_steps=out[-1]['pitch_steps'], duration_s=0.01, slope=None))
+    return out
 
 
 def emit(event, **kw):
@@ -50,6 +75,8 @@ def main():
     ap.add_argument('--cutter', choices=('voicing', 'rms'), required=True)
     ap.add_argument('--overlap', type=float, required=True)
     ap.add_argument('--octave-margin', type=float, required=True)
+    ap.add_argument('--hum-filter', choices=('auto', 'off'), required=True,
+                    help='auto: find steady hum in the pauses and notch it out before transcribing (hum_filter.py)')
     ap.add_argument('--device', default='cpu')
     ap.add_argument('--home')
     ap.add_argument('--allow-stale-pin', action='store_true', help='run even if the code differs from its pin (warns)')
@@ -71,7 +98,7 @@ def main():
                  + '. Check with model_pin.py verify, re-pin with model_pin.py update.')
         emit('warning', message='running with a stale pin: ' + '; '.join(problems))
     want = pin['settings']
-    asked = dict(rerank=a.rerank, cutter=a.cutter, overlap_s=a.overlap, octave_margin=a.octave_margin)
+    asked = dict(rerank=a.rerank, cutter=a.cutter, overlap_s=a.overlap, octave_margin=a.octave_margin, hum_filter=a.hum_filter)
     differ = [f'{k} {asked[k]!r} (pin {want.get(k)!r})' for k in asked if asked[k] != want.get(k)]
     if differ:
         fail('settings', 2, 'Decoding settings differ from PINNED.json: ' + ', '.join(differ))
@@ -106,6 +133,17 @@ def main():
     if dur < 0.5:
         fail('audio', 5, 'The recording is too short to transcribe.')
 
+    hum = []
+    if a.hum_filter == 'auto':
+        emit('phase', phase='hum')
+        hum = hum_filter.detect(y, F.SR)
+        if hum:
+            filtered = hum_filter.remove(y, F.SR, hum)
+            emit('hum', hz=[round(h, 1) for h in hum], removed_dbfs=round(hum_filter.removed_dbfs(y, filtered), 1))
+            y = filtered
+        else:
+            emit('hum', hz=[], removed_dbfs=None)
+
     if a.tonic:
         tonic, estimated = float(a.tonic), False
     else:
@@ -132,7 +170,7 @@ def main():
         phr = []
         for i, (s0, s1) in enumerate(spans):
             segs, _ = TS.decode_phrase(model, y, F.SR, s0, s1, tonic, a.device, a.octave_margin, a.overlap, a.rerank)
-            phr.append(dict(start_s=round(s0, 3), end_s=round(s1, 3), segments=segs))
+            phr.append(dict(start_s=round(s0, 3), end_s=round(s1, 3), segments=clip_to_span(segs, s1 - s0)))
             emit('progress', done=i + 1, total=len(spans))
         inst = Instrument('Vocal (M)' if a.voice == 'M' else 'Vocal (F)')
         js, n_sung = build_piece(phr, tonic, dur, inst, a.title, None, False, a.singer, a.raga)
@@ -144,10 +182,16 @@ def main():
     with open(tmp, 'w') as f:
         json.dump(js, f, default=str)
     os.replace(tmp, a.out)
-    emit('done', out=a.out, phrases=len(spans), trajectories=n_sung, tonic_hz=round(tonic, 2),
+    # where the app divides the one phrase build_piece makes: in the middle of each pause, so every
+    # phrase starts and ends with silence (a sung dot ON a division is locked in the editor,
+    # Piece.constrainDragDotTime, as on the web)
+    divisions = [round((prev['end_s'] + p['start_s']) / 2, 3) for prev, p in zip(phr, phr[1:])
+                 if p['start_s'] - prev['end_s'] >= PHRASE_GAP_S]
+    emit('done', out=a.out, phrases=len(spans), trajectories=n_sung, tonic_hz=round(tonic, 2), phrase_divisions=divisions,
          seconds=round(time.perf_counter() - t_start, 1),
          provenance=dict(model=pin['model'], tree_sha1=pin['tree_sha1'], weights_sha1=pin['weights']['sha1'],
-                         copied_at=pin['copied_at'], settings=want, tonic_estimated=estimated))
+                         copied_at=pin['copied_at'], settings=want, tonic_estimated=estimated,
+                         hum_hz=[round(h, 1) for h in hum]))
 
 
 if __name__ == '__main__':

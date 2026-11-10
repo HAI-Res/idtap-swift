@@ -33,7 +33,7 @@ final class DocumentSession {
     var playheadTime: Double = 0
     var colormap = "viridis" { didSet { savePrefs() } }
     var intensity: Double = 1 { didSet { savePrefs() } }
-    var showSpectrogram = false { didSet { savePrefs() } }   // the web opens without it
+    var showSpectrogram = true { didSet { savePrefs() } }    // on at every open (Raymond, 2026-11-09; the web opens without it)
     var showMelograph = true { didSet { savePrefs() } }
     var showSargamLines = true { didSet { savePrefs() } }
     var showLabels = true { didSet { savePrefs() } }
@@ -163,7 +163,7 @@ final class DocumentSession {
               let p = try? JSONDecoder().decode(DisplayPrefs.self, from: data) else { return }
         playheadStyle = p.playhead == "dotted" ? .dotted : (p.playhead == "none" ? .none : .block)
         colormap = p.colormap; intensity = p.intensity
-        showSpectrogram = p.spectrogram; showMelograph = p.melograph; showSargamLines = p.sargamLines
+        showMelograph = p.melograph; showSargamLines = p.sargamLines   // (the spectrogram is on at every open)
         showLabels = p.labels; showPhonemes = p.phonemes; showMeter = p.meter; followPlayhead = p.follow
     }
 
@@ -1176,6 +1176,8 @@ final class DocumentSession {
                 do {
                     try await engine.loadRecording(url: rec)
                     recordingFileName = rec.lastPathComponent
+                    localRecordingToAnalyse = rec
+                    loadRecordingVoice(for: rec)
                     if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
                 } catch {
                     mediaUnavailable = "The recording “\(rec.lastPathComponent)” could not be opened; synths only."
@@ -1185,6 +1187,7 @@ final class DocumentSession {
             isReady = true
             status = mediaUnavailable ?? "Ready"
             startTimer()
+            if let rec = localRecordingToAnalyse { Task { await loadLocalMedia(for: rec) } }
         } catch {
             loadError = "Could not open “\(summary.title)”: \(error.localizedDescription)"
         }
@@ -1192,6 +1195,167 @@ final class DocumentSession {
 
     /// The file name of the recording a transcription on this Mac plays, if it has one.
     var recordingFileName: String?
+    @ObservationIgnored private var localRecordingToAnalyse: URL?
+
+    // MARK: Voice (Klatt voice preset): singer, location, or the recording alone
+
+    /// The singer of this transcription (its `soloist`). Transcriptions on this Mac with the same
+    /// singer share open phase and bandwidth, the voice fields, made from all their recordings.
+    var singer: String { piece?.model?.soloist?.trimmingCharacters(in: .whitespaces) ?? "" }
+    /// Where this transcription's recording was made (room, mic, source). Recordings of the
+    /// singer at the same location share tilt and tract scale, which follow the recording chain
+    /// rather than the singer (atsl TWO_PASS.md §5).
+    private(set) var location = ""
+
+    /// Where the voice playing now came from.
+    enum VoiceSource: Equatable { case none, recording, pooled(singer: String, location: String) }
+    private(set) var voiceSource: VoiceSource = .none
+    /// The voice for this transcription, or nil (IDTAP's default voice).
+    private(set) var recordingVoice: VocalVoice?
+    /// Play the vocal tracks in that voice, or in IDTAP's default voice (for comparing).
+    var useRecordingVoice = true { didSet { applyVoice() } }
+    @ObservationIgnored private var voiceRecording: URL?
+    #if os(macOS)
+    let voiceMaker = VoicePresetMaker()
+    #endif
+
+    /// The vocal tracks get the voice or the default one.
+    func applyVoice() {
+        guard let engine, let tracks = piece?.score.tracks else { return }
+        let v = (useRecordingVoice ? recordingVoice : nil) ?? .neutral
+        for (i, t) in tracks.enumerated() where t.instrument == .vocalMale || t.instrument == .vocalFemale {
+            engine.setVoice(track: i, v)
+        }
+    }
+
+    private func loadRecordingVoice(for rec: URL) {
+        voiceRecording = rec
+        location = LocalLibrary.location(ofRecording: rec) ?? ""
+        reloadVoice()
+    }
+
+    /// Open phase and bandwidth from the singer's pooled voice; tilt and tract scale from the
+    /// singer's voice at this location (or everyone's there, without a singer). A missing part
+    /// falls back to the other pooled voice; with neither, the recording's own voice.
+    func reloadVoice() {
+        let read: (URL) -> VocalVoice? = { url in (try? Data(contentsOf: url)).flatMap { try? VocalVoice.fromPreset($0) } }
+        let singerV = singer.isEmpty ? nil : read(LocalLibrary.singerVoiceURL(singer))
+        let placeV = location.isEmpty ? nil : read(LocalLibrary.locationVoiceURL(singer: singer, location: location))
+        if let base = singerV ?? placeV {
+            let chain = placeV ?? base
+            recordingVoice = VocalVoice(openPhase: base.openPhase, tiltDb: chain.tiltDb,
+                                        tractScale: chain.tractScale, bandwidthScale: base.bandwidthScale)
+            voiceSource = .pooled(singer: singerV == nil ? "" : singer, location: placeV == nil ? "" : location)
+        } else if let rec = voiceRecording, let v = read(LocalLibrary.voicePresetURL(for: rec)) {
+            recordingVoice = v; voiceSource = .recording
+        } else {
+            recordingVoice = nil; voiceSource = .none
+        }
+        applyVoice()
+    }
+
+    /// Label this transcription with its singer (an undoable edit; ⌘S saves it).
+    func setSinger(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespaces)
+        guard clean != singer else { return }
+        applyEdit("Singer") { $0.soloist = clean.isEmpty ? nil : clean }
+        reloadVoice()
+    }
+
+    /// Label where the recording was made (kept with the recording at once; not an edit).
+    func setLocation(_ name: String) {
+        guard let rec = voiceRecording else { return }
+        let clean = name.trimmingCharacters(in: .whitespaces)
+        guard clean != location else { return }
+        LocalLibrary.setLocation(clean, ofRecording: rec)
+        location = clean
+        reloadVoice()
+    }
+
+    #if os(macOS)
+    private func withThis(_ recs: [URL]) -> [URL] {
+        var out = recs
+        if let rec = voiceRecording, !out.contains(where: { $0.standardizedFileURL == rec.standardizedFileURL }) { out.append(rec) }
+        return out
+    }
+    /// The recordings the singer's voice is made from: every saved transcription labelled with
+    /// this singer, plus this one (whose label may not be saved yet).
+    var voiceRecordings: [URL] { singer.isEmpty ? withThis([]) : withThis(LocalLibrary.recordings(ofSinger: singer)) }
+    /// The recordings the location's voice is made from (this singer's, at this location).
+    var locationRecordings: [URL] {
+        location.isEmpty ? [] : withThis(LocalLibrary.recordings(atLocation: location, singer: singer.isEmpty ? nil : singer))
+    }
+
+    /// Make the voice (two-pass Klatt predictor, pass 1, after hum removal). With a singer: their
+    /// voice from all their recordings; with a location: the singer's voice there, from their
+    /// recordings at that location (one run when both would use the same recordings). With
+    /// neither: this recording's own voice.
+    func makeRecordingVoice() async {
+        guard let thisRec = voiceRecording else {
+            lastEditMessage = "A voice is made from the recordings of transcriptions on this Mac."
+            return
+        }
+        var notes: [String] = []
+        func run(_ recs: [URL], name: String, out: URL) async -> Bool {
+            voiceMaker.start(recordings: recs, name: name, out: out)
+            while voiceMaker.isRunning { try? await Task.sleep(for: .milliseconds(150)) }
+            if case .failed(let msg) = voiceMaker.state { lastEditMessage = msg; return false }
+            notes.append("\(name): \(recs.count) recording\(recs.count == 1 ? "" : "s"), \(voiceMaker.chunks) stretches"
+                         + (voiceMaker.tooLittleSinging ? " (under ~2 min of singing: rough)" : ""))
+            return true
+        }
+        if singer.isEmpty && location.isEmpty {
+            guard await run([thisRec], name: summary.title, out: LocalLibrary.voicePresetURL(for: thisRec)) else { return }
+        } else {
+            let singerRecs = voiceRecordings, placeRecs = locationRecordings
+            if !singer.isEmpty {
+                guard await run(singerRecs, name: singer, out: LocalLibrary.singerVoiceURL(singer)) else { return }
+            }
+            if !location.isEmpty {
+                let out = LocalLibrary.locationVoiceURL(singer: singer, location: location)
+                let same = Set(placeRecs.map(\.standardizedFileURL)) == Set(singerRecs.map(\.standardizedFileURL)) && !singer.isEmpty
+                if same {
+                    try? FileManager.default.removeItem(at: out)
+                    try? FileManager.default.copyItem(at: LocalLibrary.singerVoiceURL(singer), to: out)
+                    notes.append("\(location): the same recordings")
+                } else {
+                    let name = singer.isEmpty ? location : "\(singer) @ \(location)"
+                    guard await run(placeRecs, name: name, out: out) else { return }
+                }
+            }
+        }
+        useRecordingVoice = true
+        reloadVoice()
+        if let v = recordingVoice {
+            lastEditMessage = String(format: "Voice: open phase %.2f, tilt %.1f dB, tract ×%.2f, bandwidth ×%.2f. ", v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale)
+                + notes.joined(separator: "; ")
+        }
+    }
+    #endif
+    /// The spectrogram and melograph of a recording on this Mac are being made.
+    private(set) var isAnalysingRecording = false
+
+    /// Spectrogram and melograph for a recording on this Mac: from the cache, or made in the
+    /// background (swara.studio makes them only for its own recordings; see LocalMedia).
+    func loadLocalMedia(for rec: URL) async {
+        if let c = LocalMedia.cached(for: rec) {
+            spectrogram = c.spectrogram
+            melograph = c.melograph
+            return
+        }
+        isAnalysingRecording = true
+        lastEditMessage = "Making the spectrogram and pitch trace of the recording…"
+        defer { isAnalysingRecording = false }
+        do {
+            let r = try await LocalMedia.analyse(rec)
+            guard recordingFileName == rec.lastPathComponent else { return }      // replaced meanwhile
+            spectrogram = r.spectrogram
+            melograph = r.melograph
+            lastEditMessage = "Spectrogram and pitch trace made on this Mac"
+        } catch {
+            lastEditMessage = "No spectrogram for the recording: \(error.localizedDescription)"
+        }
+    }
 
     /// Add (or replace) the recording of a transcription on this Mac: the audio file is copied
     /// in beside it, plays at once, and the transcription grows to the recording's length if it
@@ -1206,6 +1370,10 @@ final class DocumentSession {
             guard let engine else { return }
             try await engine.loadRecording(url: copy)
             recordingFileName = copy.lastPathComponent
+            spectrogram = nil
+            melograph = nil
+            Task { await loadLocalMedia(for: copy) }
+            loadRecordingVoice(for: copy)
             if let d = engine.recordingDuration {
                 if (piece?.model?.durTot ?? 0) < d - 1e-3 {
                     applyEdit("Fit to recording") { $0.extend(toDuration: d) }

@@ -1,5 +1,7 @@
 import IDTAPAPI
 import SwiftUI
+import AVFoundation
+import IDTAPAudio
 import IDTAPCore
 import IDTAPCanvas
 
@@ -338,6 +340,236 @@ struct RootView: View {
         exit(ok ? 0 : 1)
     }
 
+    /// A PNG of the front window, with each timeline's Metal picture pasted in (cacheDisplay
+    /// paints a CAMetalLayer black). False if there is no window.
+    @MainActor @discardableResult static func writeWindowSnapshot(to out: String) -> Bool {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
+              let view = nsw.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            log("snapshot: no window"); return false
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        if let g = NSGraphicsContext(bitmapImageRep: rep) {
+            func timelines(_ v: NSView) -> [IDTAPCanvas.TimelineView] {
+                (v as? IDTAPCanvas.TimelineView).map { [$0] } ?? v.subviews.flatMap(timelines)
+            }
+            let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+            for tv in timelines(view) {
+                guard let img = tv.snapshotImage(scale: scale) else { continue }
+                let r = tv.convert(tv.bounds, to: view)
+                // The rep's context is in points with a bottom-left origin.
+                let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
+                g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
+            }
+            g.flushGraphics()
+        }
+        guard let data = rep.representation(using: .png, properties: [:]) else { log("snapshot: no png"); return false }
+        try? data.write(to: URL(fileURLWithPath: out))
+        log("snapshot: wrote \(out) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+        return true
+    }
+
+    /// IDTAP_LOCAL_MEDIA_TEST=<transcription JSON>, IDTAP_LOCAL_MEDIA_AUDIO=<its recording>
+    /// (+ IDTAP_LOCAL_LIBRARY_DIR): a transcription on this Mac with a recording gets a
+    /// spectrogram (the server's 361 rows, ~15 ms columns) and a melograph made here, in the
+    /// background; reopened, both come from the cache at once. IDTAP_LOCAL_MEDIA_SNAPSHOT=<png>
+    /// pictures it with the spectrogram on. Exit 0 if every step held.
+    @MainActor static func localMediaTest(app: AppModel, window: WindowModel, piece: URL, audio: URL) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("media: \(cond ? "ok  " : "FAIL") \(step)") }
+        guard let item = app.local.importFiles([piece]).imported.first else { check("imported", false); exit(1) }
+        try? app.local.attachRecording(audio, to: item.url)
+        if let rec = LocalLibrary.recordingURL(for: item.url), let key = LocalMedia.key(for: rec) {   // start uncached
+            for ext in ["spec", "melo"] { try? FileManager.default.removeItem(at: LocalMedia.cacheFolder.appendingPathComponent(key + "." + ext)) }
+        }
+        let t0 = Date()
+        await window.open(item.summary)
+        for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let doc = window.document, doc.isReady else { check("it opens", false); exit(1) }
+        for _ in 0..<600 where doc.spectrogram == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        let made: Double = Date().timeIntervalSince(t0)
+        let dur: Double = doc.recordingDuration ?? 0
+        guard let sp = doc.spectrogram, let me = doc.melograph else { check("a spectrogram and melograph are made", false); exit(1) }
+        let shapeOK: Bool = sp.rows == 361 && abs(Double(sp.cols) * 0.015102 - dur) < 0.01 * dur && abs(sp.duration - dur) < 0.05 && me.chunks.count > 5
+        check("made in \(String(format: "%.1f", made)) s: spectrogram \(sp.rows)×\(sp.cols) for \(String(format: "%.1f", dur)) s, melograph \(me.chunks.count) lines", shapeOK)
+        let sa: Double = log2(doc.piece?.model?.raga.fundamental ?? 1)
+        let pts: [SIMDPoint] = me.chunks.flatMap { $0 }
+        let inRange: Int = pts.filter { $0.lf > sa - 1.2 && $0.lf < sa + 2.2 }.count
+        check("the pitch trace sits around the piece's Sa (\(inRange) of \(pts.count) points within Sa−1.2…+2.2 oct)",
+              Double(inRange) > 0.9 * Double(pts.count))
+        check("it says so (\(doc.lastEditMessage ?? "-"))", doc.lastEditMessage?.contains("made on this Mac") == true)
+        if let out = ProcessInfo.processInfo.environment["IDTAP_LOCAL_MEDIA_SNAPSHOT"] {
+            doc.showSpectrogram = true
+            try? await Task.sleep(for: .seconds(1.5))
+            writeWindowSnapshot(to: out)
+            // IDTAP_LOCAL_MEDIA_SERVER=<media-cache folder of the same recording>: the server's
+            // spectrogram in the same view, for comparison (<out>-server.png).
+            if let dir = ProcessInfo.processInfo.environment["IDTAP_LOCAL_MEDIA_SERVER"].map({ URL(fileURLWithPath: $0) }),
+               let shape = (try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("spec_shape.json")))) as? [String: Any],
+               let rc = shape["shape"] as? [Int], let bytes = try? Data(contentsOf: dir.appendingPathComponent("spec_data.u8")) {
+                let ours = doc.spectrogram
+                doc.spectrogram = SpectrogramData(rows: rc[0], cols: rc[1], bytes: bytes, logFreqMin: log2(75), logFreqMax: log2(2400), duration: sp.duration)
+                try? await Task.sleep(for: .seconds(1.5))
+                writeWindowSnapshot(to: out.replacingOccurrences(of: ".png", with: "-server.png"))
+                doc.spectrogram = ours
+            }
+            doc.showSpectrogram = false
+        }
+        // Reopen: from the cache.
+        await window.showLibrary()
+        let t1 = Date()
+        await window.open(item.summary)
+        for _ in 0..<100 where window.document?.isReady != true || window.document?.spectrogram == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        let again: Double = Date().timeIntervalSince(t1)
+        let same: Bool = window.document?.spectrogram?.cols == sp.cols && window.document?.melograph == me
+        check("reopened, it comes from the cache (\(String(format: "%.2f", again)) s, same size)", same && again < 3)
+        exit(ok ? 0 : 1)
+    }
+
+    /// IDTAP_VOICE_TEST=<transcription JSON>, IDTAP_VOICE_AUDIO=<its recording> (+ IDTAP_LOCAL_LIBRARY_DIR):
+    /// a transcription on this Mac with a recording has no voice of its own; Make Voice runs the
+    /// voice helper (hum removal, then atsl pass 1) and plays the vocal track in it; the switch
+    /// goes back to the default voice and returns; reopened, the voice comes back from beside the
+    /// recording. Exit 0 if every step held.
+    @MainActor static func voiceTest(app: AppModel, window: WindowModel, piece: URL, audio: URL) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("voice: \(cond ? "ok  " : "FAIL") \(step)") }
+        check("the voice model is set up (\(ModelSetup.voiceProblem() ?? "yes"))", ModelSetup.voiceProblem() == nil)
+        guard let item = app.local.importFiles([piece]).imported.first else { check("imported", false); exit(1) }
+        try? app.local.attachRecording(audio, to: item.url)
+        await window.open(item.summary)
+        for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let doc = window.document, doc.isReady, let rec = LocalLibrary.recordingURL(for: item.url) else { check("it opens with its recording", false); exit(1) }
+        check("no voice of its own yet", doc.recordingVoice == nil)
+        let t0 = Date()
+        await doc.makeRecordingVoice()
+        guard let v = doc.recordingVoice else { check("Make Voice makes one (\(doc.lastEditMessage ?? "-"))", false); exit(1) }
+        let sane = (0.2...0.95).contains(v.openPhase) && (0...40).contains(v.tiltDb) && (0.6...1.6).contains(v.tractScale) && (0.3...3).contains(v.bandwidthScale)
+        check(String(format: "Make Voice in %.0f s: open %.2f, tilt %.1f dB, tract ×%.2f, bw ×%.2f", Date().timeIntervalSince(t0), v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale), sane)
+        let presetURL = LocalLibrary.voicePresetURL(for: rec)
+        let preset = (try? Data(contentsOf: presetURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let madeBy = preset?["made_by"] as? [String: Any]
+        check("kept beside the recording, with what made it (\(presetURL.lastPathComponent); atsl \((madeBy?["atsl_commit"] as? String)?.prefix(7) ?? "-"), hum \(madeBy?["hum_removed_hz"] ?? "-"))",
+              preset != nil && madeBy?["checkpoint_sha1"] as? String == "16231602d532dda5b7ba796b5537126f0e55d11a")
+        check("the vocal track sings in it", doc.useRecordingVoice)
+        // IDTAP_VOICE_RENDER=<folder>: the transcription's vocal synth in the default voice and in
+        // the recording's voice, offline, as default.wav / recording-voice.wav, for listening.
+        if let dir = ProcessInfo.processInfo.environment["IDTAP_VOICE_RENDER"], let score = doc.piece?.score {
+            var rms: [Double] = []
+            let voices: [(String, VocalVoice)] = [("default", VocalVoice.neutral), ("recording-voice", v)]
+            for (name, voice) in voices {
+                guard let e = try? AudioEngine(sampleRate: 44_100) else { continue }
+                for (i, t) in score.tracks.enumerated() where t.instrument == .vocalMale || t.instrument == .vocalFemale { e.setVoice(track: i, voice) }
+                e.load(score: score)
+                let dur = doc.piece?.duration ?? 10
+                let mono = e.renderOffline(duration: dur)   // (the left channel; the voice is centred)
+                var energy = 0.0
+                for x in mono { energy += Double(x) * Double(x) }
+                rms.append((energy / Double(max(mono.count, 1))).squareRoot())
+                let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".wav")
+                if let fmt = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
+                   let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(mono.count)) {
+                    buf.frameLength = AVAudioFrameCount(mono.count)
+                    mono.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: mono.count) }
+                    try? AVAudioFile(forWriting: url, settings: fmt.settings).write(from: buf)
+                }
+            }
+            check("rendered both voices to \(dir) (RMS \(rms.map { String(format: "%.4f", $0) }))", rms.count == 2 && rms.allSatisfy { $0 > 0 })
+        }
+        doc.useRecordingVoice = false
+        check("the switch goes back to the default voice", !doc.useRecordingVoice && doc.recordingVoice == v)
+        doc.useRecordingVoice = true
+        await window.showLibrary()
+        await window.open(item.summary)
+        for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        check("reopened, the voice comes back from beside the recording", window.document?.recordingVoice == v)
+        // IDTAP_VOICE_POOL=<audio>,<audio>…: more recordings of the same singer. The transcription
+        // gets a Singer; Make Voice pools every recording labelled with it into the singer's voice,
+        // which another transcription of that singer then plays in.
+        if let more = ProcessInfo.processInfo.environment["IDTAP_VOICE_POOL"]?.split(separator: ",").map({ URL(fileURLWithPath: String($0)) }),
+           let d2 = window.document {
+            let name = "Test Singer"
+            d2.setSinger(name)
+            await d2.save()
+            check("the Singer label is saved (\(d2.singer)); no singer voice yet, so still the recording's", d2.singer == name && d2.voiceSource == .recording)
+            var others: [LocalLibrary.Item] = []
+            for (k, audio) in more.enumerated() {
+                guard var it = try? app.local.createTranscription(title: "Pool take \(k + 2)", ragaName: "Bilawal", fundamental: 146,
+                                                                   instrument: .vocalM, duration: 10, recording: audio) else { continue }
+                if let data = try? Data(contentsOf: it.url), var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    obj["soloist"] = name
+                    try? JSONSerialization.data(withJSONObject: obj).write(to: it.url, options: .atomic)
+                }
+                app.local.reload()
+                it = app.local.items.first { $0.url == it.url } ?? it
+                others.append(it)
+            }
+            let recs = d2.voiceRecordings
+            check("Make Voice will pool \(recs.count) recordings of \(name)", recs.count == 1 + more.count)
+            await d2.makeRecordingVoice()
+            let pooled = d2.recordingVoice
+            check("pooled into the singer's voice from \(d2.voiceMaker.chunks) stretches (\(d2.lastEditMessage ?? "-"))",
+                  d2.voiceSource == .pooled(singer: name, location: "") && pooled != nil && pooled != v && d2.voiceMaker.chunks > 0)
+            let made = (try? Data(contentsOf: LocalLibrary.singerVoiceURL(name))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let used = (made?["made_by"] as? [String: Any])?["recordings"] as? [String]
+            check("kept as \(LocalLibrary.singerVoiceURL(name).lastPathComponent), made from \(used?.count ?? 0) recordings", used?.count == recs.count)
+            if let other = others.first {
+                await window.showLibrary()
+                await window.open(other.summary)
+                for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                check("another transcription of \(name) plays in the singer's voice", window.document?.recordingVoice == pooled && window.document?.voiceSource == .pooled(singer: name, location: ""))
+                // IDTAP_VOICE_OTHER=<audio>: one more recording of the singer, somewhere else. With
+                // locations, open phase and bandwidth pool all four; tilt and tract come from the
+                // recordings at the same location only.
+                if let otherAudio = ProcessInfo.processInfo.environment["IDTAP_VOICE_OTHER"].map({ URL(fileURLWithPath: $0) }),
+                   let pooled, let d3 = window.document {
+                    for it in [item] + others { if let r = LocalLibrary.recordingURL(for: it.url) { LocalLibrary.setLocation("Memorial Dr", ofRecording: r) } }
+                    guard let archive = try? app.local.createTranscription(title: "Archive take", ragaName: "Bilawal", fundamental: 146,
+                                                                           instrument: .vocalM, duration: 10, recording: otherAudio),
+                          let archiveRec = LocalLibrary.recordingURL(for: archive.url) else { check("archive take", false); exit(1) }
+                    if let data = try? Data(contentsOf: archive.url), var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                        obj["soloist"] = name
+                        try? JSONSerialization.data(withJSONObject: obj).write(to: archive.url, options: .atomic)
+                    }
+                    LocalLibrary.setLocation("Archive", ofRecording: archiveRec)
+                    app.local.reload()
+                    await window.showLibrary()
+                    await window.open(others[0].summary)
+                    for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                    guard let d4 = window.document else { exit(1) }
+                    check("Location is read from the recording (\(d4.location)); \(d4.voiceRecordings.count) recordings of \(name), \(d4.locationRecordings.count) at Memorial Dr",
+                          d4.location == "Memorial Dr" && d4.voiceRecordings.count == 4 && d4.locationRecordings.count == 3)
+                    await d4.makeRecordingVoice()
+                    guard let both = d4.recordingVoice else { check("made (\(d4.lastEditMessage ?? "-"))", false); exit(1) }
+                    check(String(format: "tilt and tract from the 3 Memorial Dr recordings (%.2f dB, ×%.3f = %.2f dB, ×%.3f)", both.tiltDb, both.tractScale, pooled.tiltDb, pooled.tractScale),
+                          abs(both.tiltDb - pooled.tiltDb) < 1e-6 && abs(both.tractScale - pooled.tractScale) < 1e-6
+                          && d4.voiceSource == .pooled(singer: name, location: "Memorial Dr"))
+                    check(String(format: "open phase and bandwidth from all 4 (%.3f, ×%.3f; the 3 alone gave %.3f, ×%.3f)", both.openPhase, both.bandwidthScale, pooled.openPhase, pooled.bandwidthScale),
+                          both.openPhase != pooled.openPhase || both.bandwidthScale != pooled.bandwidthScale)
+                    await window.showLibrary()
+                    app.local.reload()
+                    if let a = app.local.items.first(where: { $0.url == archive.url }) { await window.open(a.summary) }
+                    for _ in 0..<100 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                    guard let d5 = window.document else { exit(1) }
+                    await d5.makeRecordingVoice()
+                    let av = d5.recordingVoice
+                    check(String(format: "the Archive take: the singer's open phase and bandwidth, its own tilt and tract (%.2f dB, ×%.3f)", av?.tiltDb ?? -1, av?.tractScale ?? -1),
+                          av?.openPhase == both.openPhase && av?.bandwidthScale == both.bandwidthScale
+                          && (av?.tiltDb != both.tiltDb || av?.tractScale != both.tractScale))
+                    _ = d3
+                }
+                if let shot = ProcessInfo.processInfo.environment["IDTAP_VOICE_SNAPSHOT"] {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    writeWindowSnapshot(to: shot)
+                }
+            }
+        }
+        exit(ok ? 0 : 1)
+    }
+
     /// IDTAP_TRANSCRIBE_TEST: File ▸ Transcribe Recording… brings up the sheet with the model
     /// box ticked; the model helper runs on the recording with the pinned settings, reports
     /// progress, and its transcription opens as a file on this Mac with the recording attached
@@ -355,6 +587,11 @@ struct RootView: View {
         window.showNewTranscription = true
         try? await Task.sleep(for: .milliseconds(800))
         check("Transcribe Recording… shows its sheet", window.nsWindow?.attachedSheet != nil && !window.newTranscriptionWithModel)
+        if let out = ProcessInfo.processInfo.environment["IDTAP_SHEET_SNAPSHOT"], let v = window.nsWindow?.attachedSheet?.contentView,
+           let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+        }
         window.showNewTranscription = false
         try? await Task.sleep(for: .milliseconds(500))
         // A full run, as the sheet does it.
@@ -368,10 +605,14 @@ struct RootView: View {
         check("it finishes in \(Int(Date().timeIntervalSince(start))) s, Sa \(t.tonicHz ?? -1) (estimated \(t.tonicEstimated)), \(t.total) phrases",
               t.total > 0 && t.tonicEstimated)
         check("progress came in phrase by phrase (\(t.done)/\(t.total))", sawProgress && t.done == t.total)
+        log("transcribe: hum removed: \(t.humHz.isEmpty ? "none" : t.humHz.map { String(format: "%.0f", $0) }.joined(separator: ", ") + " Hz")")
         let prov = t.provenance
         let settings = prov["settings"] as? [String: Any] ?? [:]
         check("pinned model and settings (\(prov["model"] ?? "-"), rerank \(settings["rerank"] ?? "-"), \(settings["cutter"] ?? "-"))",
               prov["model"] as? String == "rg_world_tx" && settings["rerank"] as? Int == 0 && settings["cutter"] as? String == "voicing")
+        let phrases = (try? ModelTranscriber.dividePhrases(file: out, at: t.phraseDivisions)) ?? 0
+        check("divided into a phrase per sung phrase (\(phrases) phrases at \(t.phraseDivisions.count) pauses)",
+              t.phraseDivisions.count > 0 && phrases == t.phraseDivisions.count + 1)
         guard let item = app.local.importFiles([out]).imported.first else { check("it imports", false); exit(1) }
         try? FileManager.default.removeItem(at: out.deletingLastPathComponent())
         try? app.local.attachRecording(audio, to: item.url)
@@ -382,6 +623,28 @@ struct RootView: View {
         let sung = doc?.piece?.display.trajectories.filter { !$0.isSilent }.count ?? 0
         check("it opens editable with \(sung) sung trajectories, playing its recording (\(doc?.recordingFileName ?? "-"))",
               doc?.isEditable == true && sung > 10 && doc?.recordingFileName != nil)
+        if let shot = ProcessInfo.processInfo.environment["IDTAP_TRANSCRIBE_SNAPSHOT"] {
+            check("the spectrogram is on at open", doc?.showSpectrogram == true)
+            for _ in 0..<100 where doc?.spectrogram == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            try? await Task.sleep(for: .seconds(1))
+            writeWindowSnapshot(to: shot)
+        }
+        // The pauses stay silent: every phrase starts with singing, after a silence.
+        if let m = doc?.piece?.model {
+            let ph = m.phraseGrid[0]
+            let silentBefore = ph.dropFirst().indices.filter { i in ph[i - 1].trajectories.last?.id == 12 }.count
+            let silentStart = ph.dropFirst().filter { $0.trajectories.first?.id == 12 }.count
+            check("each division is inside a pause: silence on both sides (\(silentBefore), \(silentStart) of \(ph.count - 1))",
+                  silentBefore == ph.count - 1 && silentStart == ph.count - 1)
+            // A phrase's first sung dot is not on the division, so it drags: earlier, into the silence.
+            if ph.count > 1, let i = ph[1].trajectories.firstIndex(where: { $0.id != 12 }), i > 0 {
+                let loc = TrajectoryLocation(track: 0, phraseIdx: 1, stringIdx: 0, trajIdx: i)
+                let t0 = (ph[1].startTime ?? 0) + (ph[1].trajectories[i].startTime ?? 0)
+                let moved = m.constrainDragDotTime(at: loc, dot: 0, time: t0 - 0.05)
+                check("phrase 2's first sung dot drags into the pause (\(String(format: "%.3f", t0)) → \(String(format: "%.3f", moved)))",
+                      abs(moved - (t0 - 0.05)) < 1e-6)
+            }
+        }
         check("Sa is the estimate (\(doc?.piece?.model?.raga.fundamental ?? -1))",
               abs((doc?.piece?.model?.raga.fundamental ?? 0) - (t.tonicHz ?? -1)) < 0.05)
         // Cancel partway.
@@ -877,6 +1140,12 @@ struct RootView: View {
             // IDTAP_NEW_TEST=<audio file> (+ IDTAP_LOCAL_LIBRARY_DIR=<scratch folder>): see newTranscriptionTest.
             if let audio = env["IDTAP_NEW_TEST"] {
                 await Self.newTranscriptionTest(app: app, window: window, audio: URL(fileURLWithPath: audio))
+            }
+            if let piece = env["IDTAP_LOCAL_MEDIA_TEST"], let audio = env["IDTAP_LOCAL_MEDIA_AUDIO"] {
+                await Self.localMediaTest(app: app, window: window, piece: URL(fileURLWithPath: piece), audio: URL(fileURLWithPath: audio))
+            }
+            if let piece = env["IDTAP_VOICE_TEST"], let audio = env["IDTAP_VOICE_AUDIO"] {
+                await Self.voiceTest(app: app, window: window, piece: URL(fileURLWithPath: piece), audio: URL(fileURLWithPath: audio))
             }
             // IDTAP_TRANSCRIBE_TEST=<vocal audio> (+ IDTAP_LOCAL_LIBRARY_DIR, IDTAP_MODEL_HOME): see transcribeTest.
             if let audio = env["IDTAP_TRANSCRIBE_TEST"] {
@@ -1670,30 +1939,7 @@ struct RootView: View {
                 }
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
                 await MainActor.run {
-                    guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }),
-                          let view = nsw.contentView,
-                          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-                        log("snapshot: no window"); exit(2)
-                    }
-                    view.cacheDisplay(in: view.bounds, to: rep)
-                    // cacheDisplay paints a CAMetalLayer black; paste each timeline's own picture.
-                    if let g = NSGraphicsContext(bitmapImageRep: rep) {
-                        func timelines(_ v: NSView) -> [IDTAPCanvas.TimelineView] {
-                            (v as? IDTAPCanvas.TimelineView).map { [$0] } ?? v.subviews.flatMap(timelines)
-                        }
-                        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
-                        for tv in timelines(view) {
-                            guard let img = tv.snapshotImage(scale: scale) else { continue }
-                            let r = tv.convert(tv.bounds, to: view)
-                            // The rep's context is in points with a bottom-left origin.
-                            let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
-                            g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
-                        }
-                        g.flushGraphics()
-                    }
-                    guard let data = rep.representation(using: .png, properties: [:]) else { log("snapshot: no png"); exit(2) }
-                    try? data.write(to: URL(fileURLWithPath: out))
-                    log("snapshot: wrote \(out) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+                    guard Self.writeWindowSnapshot(to: out) else { exit(2) }
                 }
                 exit(0)
                 #endif

@@ -135,6 +135,8 @@ struct idtap_engine {
 
     // Mix, written by the control thread and read by the audio thread.
     std::atomic<float> trackGain[kMaxTracks];
+    // Voice preset per track (KlattVoice::setVoice): open phase, tilt dB, tract and bandwidth scale.
+    std::atomic<float> voiceOpenPhase[kMaxTracks], voiceTiltDb[kMaxTracks], voiceTract[kMaxTracks], voiceBandwidth[kMaxTracks];
     std::atomic<float> stringGain[kMaxTracks][kMaxStrings];
     std::atomic<float> chikariGain[kMaxTracks];
     std::atomic<float> recordingGain{1.0f};
@@ -658,6 +660,10 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         const double tm = tCellMid;
                         const double f = sounding ? log2ToHz(seg.logFreqAt(tm)) * ratio : 0.0;
                         const float gain = sounding ? seg.gainAt(tm) * edgeEnvelope(seg, tm) : 0.0f;
+                        sv.klatt.setVoice(voiceOpenPhase[ti].load(std::memory_order_relaxed),
+                                          voiceTiltDb[ti].load(std::memory_order_relaxed),
+                                          voiceTract[ti].load(std::memory_order_relaxed),
+                                          voiceBandwidth[ti].load(std::memory_order_relaxed));
                         sv.klatt.beginSubBlock(f, gain, frames);
                         for (int32_t i = 0; i < frames; ++i) {
                             const float y = sv.klatt.process(noiseBase + i) * kVocalTrim * sGain;
@@ -846,6 +852,10 @@ idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames) 
     e->maxBlock = max_block_frames;
     for (int i = 0; i < kMaxTracks; ++i) {
         e->trackGain[i].store(1.0f, std::memory_order_relaxed);
+        e->voiceOpenPhase[i].store(0.7f, std::memory_order_relaxed);
+        e->voiceTiltDb[i].store(0.0f, std::memory_order_relaxed);
+        e->voiceTract[i].store(1.0f, std::memory_order_relaxed);
+        e->voiceBandwidth[i].store(1.0f, std::memory_order_relaxed);
         e->chikariGain[i].store(1.0f, std::memory_order_relaxed);
         for (int s = 0; s < kMaxStrings; ++s)
             e->stringGain[i][s].store(1.0f, std::memory_order_relaxed);
@@ -999,6 +1009,15 @@ void idtap_engine_set_track_gain(idtap_engine* e, int32_t track, int32_t string_
     if (!e || track < 0 || track >= kMaxTracks) return;
     if (string_index < 0) e->trackGain[track].store(gain, std::memory_order_relaxed);
     else if (string_index < kMaxStrings) e->stringGain[track][string_index].store(gain, std::memory_order_relaxed);
+}
+
+void idtap_engine_set_voice(idtap_engine* e, int32_t track, float open_phase, float tilt_db,
+                            float tract_scale, float bandwidth_scale) {
+    if (!e || track < 0 || track >= kMaxTracks) return;
+    e->voiceOpenPhase[track].store(open_phase, std::memory_order_relaxed);
+    e->voiceTiltDb[track].store(tilt_db, std::memory_order_relaxed);
+    e->voiceTract[track].store(tract_scale, std::memory_order_relaxed);
+    e->voiceBandwidth[track].store(bandwidth_scale, std::memory_order_relaxed);
 }
 
 void idtap_engine_set_chikari_gain(idtap_engine* e, int32_t track, float gain) {

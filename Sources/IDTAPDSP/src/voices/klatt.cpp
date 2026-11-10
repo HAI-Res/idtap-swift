@@ -45,6 +45,7 @@ void KlattVoice::reset() {
     aspirationState_ = 0;
     for (int i = 0; i < 6; ++i) formant_[i].resetState();
     outputLp_.resetState();
+    tiltY1_ = 0;
     onglidePos_ = onglideLen_;
     updateFormants();
 }
@@ -58,12 +59,42 @@ void KlattVoice::startNote(int32_t vowelIndex) {
 void KlattVoice::updateFormants() {
     double x = onglideLen_ > 0 ? static_cast<double>(onglidePos_) / static_cast<double>(onglideLen_) : 1.0;
     if (x > 1.0) x = 1.0;
+    const double fMax = 0.45 * sr_;
     for (int i = 0; i < 3; ++i) {
-        const double f = startSet_[i] + (endSet_[i] - startSet_[i]) * x;
-        const double bw = startSet_[i + 3] + (endSet_[i + 3] - startSet_[i + 3]) * x;
-        formant_[i].set(f, bw, sr_);
+        const double f = (startSet_[i] + (endSet_[i] - startSet_[i]) * x) * tractScale_;
+        const double bw = (startSet_[i + 3] + (endSet_[i + 3] - startSet_[i + 3]) * x) * bandwidthScale_;
+        formant_[i].set(std::min(f, fMax), bw, sr_);
     }
-    for (int i = 0; i < 3; ++i) formant_[i + 3].set(kUpperF[i], kUpperB[i], sr_);
+    for (int i = 0; i < 3; ++i) formant_[i + 3].set(std::min(kUpperF[i] * tractScale_, fMax), kUpperB[i], sr_);
+}
+
+void KlattVoice::setVoice(double openPhase, double tiltDb, double tractScale, double bandwidthScale) {
+    openPhase = std::clamp(openPhase, 0.2, 0.95);
+    tiltDb = std::clamp(tiltDb, 0.0, 40.0);
+    tractScale = std::clamp(tractScale, 0.6, 1.6);
+    bandwidthScale = std::clamp(bandwidthScale, 0.3, 3.0);
+    if (openPhase == openPhase_ && tiltDb == tiltDb_ && tractScale == tractScale_ && bandwidthScale == bandwidthScale_)
+        return;
+    openPhase_ = openPhase;
+    if (tiltDb != tiltDb_) {
+        tiltDb_ = tiltDb;
+        // klatt-syn LpFilter1.set(3000, dbToLin(-tiltDb)); tilt 0 is a passthrough.
+        tiltOn_ = tiltDb_ > 0;
+        if (tiltOn_) {
+            const double g = dbToLin(-tiltDb_);
+            const double w = 2.0 * M_PI * 3000.0 / sr_;
+            const double q = (1.0 - g * g * std::cos(w)) / (1.0 - g * g);
+            tiltB_ = q - std::sqrt(q * q - 1.0);
+            tiltA_ = 1.0 - tiltB_;
+        } else {
+            tiltY1_ = 0;
+        }
+    }
+    if (tractScale != tractScale_ || bandwidthScale != bandwidthScale_) {
+        tractScale_ = tractScale;
+        bandwidthScale_ = bandwidthScale;
+        updateFormants();
+    }
 }
 
 void KlattVoice::beginSubBlock(double f0Hz, float gain, int32_t advanceFrames) {
@@ -97,16 +128,21 @@ float KlattVoice::process(int64_t index) {
 
     // KLGLOTT88 as a function of phase (see the header).
     double voice = 0;
-    if (frac < kOpenPhaseRatio) {
-        const double openLen = std::max(1.0, kOpenPhaseRatio * sr_ / f0eff);
-        const double x = frac / kOpenPhaseRatio;
+    if (frac < openPhase_) {
+        const double openLen = std::max(1.0, openPhase_ * sr_ / f0eff);
+        const double x = frac / openPhase_;
         voice = (5.0 / 3.0) * x - 2.5 * x * x - 2.5 * x / openLen;
+    }
+    // Spectral tilt on the glottal source, before breathiness (klatt-syn order).
+    if (tiltOn_) {
+        tiltY1_ = tiltA_ * voice + tiltB_ * tiltY1_;
+        voice = tiltY1_;
     }
 
     // Breathiness rides inside the open phase; aspiration is attenuated over the second half of
     // the period.
     double source = voice;   // cascadeVoicingDb 0 → unity
-    if (frac < kOpenPhaseRatio)
+    if (frac < openPhase_)
         source += hashNoise(index, 0x6B6C617474627221ull) * dbToLin(kBreathinessDb);
     const double white = hashNoise(index, 0x6B6C61747461737Full);
     aspirationState_ = aspirationA_ * white + aspirationB_ * aspirationState_;

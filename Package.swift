@@ -10,6 +10,7 @@ import PackageDescription
 //   IDTAPAudio   Swift facade over IDTAPDSP: AVAudioEngine host, command queue, offline render.
 //   IDTAPCanvas  Timeline drawing (CoreGraphics + Metal spectrogram) in a view that owns its viewport.
 //   IDTAPAPI     swara.studio client: sign-in, transcriptions, recordings, media cache.
+//   IDTAPAnalysis  spectrogram + melograph of a recording on this Mac (the server's, made locally).
 //
 // Swift 5 language mode on purpose: strict concurrency checking is a later cleanup, not a
 // day-one tax on four parallel workers.
@@ -24,6 +25,7 @@ let package = Package(
         .library(name: "IDTAPAudio", targets: ["IDTAPAudio"]),
         .library(name: "IDTAPCanvas", targets: ["IDTAPCanvas"]),
         .library(name: "IDTAPAPI", targets: ["IDTAPAPI"]),
+        .library(name: "IDTAPAnalysis", targets: ["IDTAPAnalysis"]),
     ],
     targets: [
         .target(name: "IDTAPScore"),
@@ -38,6 +40,7 @@ let package = Package(
         .target(name: "IDTAPAudio", dependencies: ["IDTAPDSP", "IDTAPScore"], exclude: ["HANDOFF.md"]),
         .target(name: "IDTAPCanvas", dependencies: ["IDTAPScore"], exclude: ["HANDOFF.md"]),
         .target(name: "IDTAPAPI", exclude: ["HANDOFF.md"], linkerSettings: [.linkedLibrary("z")]),
+        .target(name: "IDTAPAnalysis", dependencies: ["IDTAPCanvas"]),
         // Manual smoke against the real swara.studio (needs a human at the browser).
         // Deliberately NOT a package product: nothing depends on it and nothing ships it.
         .executableTarget(name: "IDTAPAPISmoke", dependencies: ["IDTAPAPI"]),
@@ -46,6 +49,7 @@ let package = Package(
         .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore", "IDTAPCore"]),
         .testTarget(name: "IDTAPCanvasTests", dependencies: ["IDTAPCanvas"]),
         .testTarget(name: "IDTAPAPITests", dependencies: ["IDTAPAPI"]),
+        .testTarget(name: "IDTAPAnalysisTests", dependencies: ["IDTAPAnalysis", "IDTAPCanvas"]),
     ],
     swiftLanguageModes: [.v5],
     cxxLanguageStandard: .cxx17

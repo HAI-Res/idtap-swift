@@ -87,7 +87,8 @@ prompt; your edits are still kept as a draft, but saving first is safer.)
   `bash Tools/model/setup.sh`. See `docs/model-integration.md`.
 - **On this Mac** (the library's second tab): transcription files kept on your Mac, edited
   offline. Import JSON files with File ▸ Import Transcription… (⇧⌘I) or by dropping them on the
-  library; ⌘S saves back to the file; right-click ▸ **Upload to swara.studio…** makes a new
+  library; ⌘S saves back to the file; a recording on this Mac gets its spectrogram and pitch
+  trace made on this Mac (a few seconds, once); right-click ▸ **Upload to swara.studio…** makes a new
   private online copy. The folder is
   `~/Library/Application Support/studio.swara.idtap/Local Transcriptions/`.
 - **Look**: Mac (the default, modelled on Logic Pro) or swara.studio (the web editor's), in
