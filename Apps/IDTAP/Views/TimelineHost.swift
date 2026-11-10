@@ -49,7 +49,7 @@ struct TimelineHost: View {
             dragHandles: document.dragHandles,
             selectedHandleIndex: document.selectedDot,
             region: document.loopRegion,
-            regionMode: document.editMode == .region,
+            regionMode: false,   // the loop is set by dragging on the ruler
             tooltipText: document.tooltipText,
             legendText: nil,   // shown in the mode row instead, off the plot
             pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },

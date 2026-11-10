@@ -83,7 +83,7 @@ struct EditorScreen: View {
 }
 
 /// The edit-mode row: labelled tiles (icon + name) instead of the web's bare initials, so a
-/// mode can be found without hovering. ⌘1…⌘6 choose them from the Mode menu.
+/// mode can be found without hovering. ⌘1…⌘5 choose them from the Mode menu.
 struct ModeRow: View {
     @Bindable var document: DocumentSession
 
@@ -100,7 +100,6 @@ struct ModeRow: View {
         ModeInfo(mode: .phraseDivisions, name: "Phrases", symbol: "rectangle.split.3x1", help: "A dashed line follows the pointer: click to start a new phrase there (on the plot or in the phrase row). Click a division to remove it. Any time: right-click the ruler"),
         ModeInfo(mode: .meter, name: "Meter", symbol: "metronome", help: "Drag meter pulses"),
         ModeInfo(mode: .chikaris, name: "Chikari", symbol: "xmark", help: "Click to add a chikari stroke; click one to remove it"),
-        ModeInfo(mode: .region, name: "Loop", symbol: "arrow.left.and.right", help: "Drag to set the loop region"),
     ]
 
     var body: some View {

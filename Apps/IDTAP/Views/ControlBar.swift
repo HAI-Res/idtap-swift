@@ -96,8 +96,8 @@ struct ControlBar: View {
             BarButton(theme: theme, on: document.loopEnabled, action: { toggleLoop() }) {
                 Image(systemName: "repeat").font(.system(size: 13, weight: .semibold))
             }.tip(document.loopEnd > document.loopStart
-                   ? String(format: "Loop %.2f–%.2f s (drag in Loop mode to change it)", document.loopStart, document.loopEnd)
-                   : "Loop: drag across the timeline in Loop mode (⌘6) to choose what repeats")
+                   ? String(format: "Loop %.2f–%.2f s; play starts at its start (drag along the ruler to change it)", document.loopStart, document.loopEnd)
+                   : "Loop: drag along the ruler to choose what repeats (or right-click the ruler ▸ Loop Phrase)")
         }
         .disabled(!document.isReady)
     }

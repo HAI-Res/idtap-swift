@@ -48,7 +48,7 @@ final class DocumentSession {
     /// Tracks muted in the mix (the web's `track.sounding`).
     var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
 
-    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", region = "Loop region", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
+    enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
     /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
     var tooltipText: String?
     /// Pinned legend in the opposite corner: mode, selection, loop.
@@ -595,7 +595,7 @@ final class DocumentSession {
             insertPhraseDivision(at: time)
         case .chikaris:
             insertChikari(at: time)
-        case .region, .meter:
+        case .meter:
             break   // the canvas draws the region and reports it through onRegionChange
         case .draw:
             pendingPoints.append(TrajectoryPoint(time: time, logFreq: logFreq))
@@ -1415,6 +1415,12 @@ final class DocumentSession {
             if playheadReturn { engine.seek(to: playStartTime); playheadTime = playStartTime }
         } else {
             NotificationCenter.default.post(name: Self.willPlay, object: self)
+            // With a loop on, play starts at the loop's start, unless the playhead is already
+            // inside the loop (paused part-way through it), where it carries on.
+            if let r = loopRegion, !(playheadTime >= r.0 && playheadTime < r.1 - 1e-3) {
+                engine.seek(to: r.0)
+                playheadTime = r.0
+            }
             playStartTime = engine.musicalTime
             engine.play()
         }

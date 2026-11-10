@@ -16,7 +16,7 @@ struct ControlBoxView: View {
             VStack(alignment: .leading, spacing: 6) {
                 section("Playback")
                 row("Loop", isOn: $document.loopEnabled)
-                    .tip("Repeat the loop region while playing. Set the region in Loop mode.")
+                    .tip("Repeat the loop region while playing; play starts at its start. Drag along the ruler to set the region.")
                 row("Playhead Return", isOn: $document.playheadReturn)
                     .tip("When you pause, the playhead jumps back to where you pressed play.")
                 Button("Back to Start") { document.seek(to: 0) }
@@ -299,7 +299,7 @@ struct InstructionsView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Editor").font(.headline)
             Group {
-                Text("Mode tiles (⌘1–⌘6): Select, Draw a series of points (⏎ commits), Phrases (divisions), Meter, Chikari, Loop (region).")
+                Text("Mode tiles (⌘1–⌘5): Select, Draw a series of points (⏎ commits), Phrases (divisions), Meter, Chikari. Drag along the ruler to set the loop.")
                 Text("Click a trajectory to select it; shift-drag a box; drag its dots (applied on release); ←→ nudge the selected dot, ↑↓ pitch, ⇧ snaps to the raga, ⌥ ×5.")
                 Text("Right-click trajectories, divisions and chikaris for the full menus. ⌘Z undo, ⌘C/⌘V copy and paste at the playhead, ⌘S save.")
                 Text("Nothing on screen slides: while playing the playhead steps a second at a time, and the view jumps when it leaves. While paused, a line marks the playhead's exact time.")

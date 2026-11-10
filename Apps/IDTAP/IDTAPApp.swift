@@ -1175,6 +1175,33 @@ struct RootView: View {
                 log("num: could not open \(path)"); exit(2)
             }
             #endif
+            // IDTAP_LOOPPLAY_TEST=1 (with IDTAP_DEMO=1): with the loop on, Play starts at the loop's
+            // start, unless the playhead is already inside the loop; with it off, where it is.
+            if env["IDTAP_LOOPPLAY_TEST"] != nil {
+                var ok = true
+                func check(_ step: String, _ c: Bool) { ok = ok && c; log("loopplay: \(c ? "ok  " : "FAIL") \(step)") }
+                for _ in 0..<50 where !doc.isReady { try? await Task.sleep(for: .milliseconds(100)) }
+                @MainActor func play(from t: Double) async -> Double {
+                    doc.seek(to: t)
+                    doc.togglePlay()
+                    let at = doc.playheadTime
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if doc.isPlaying { doc.togglePlay() }
+                    return at
+                }
+                doc.playheadReturn = false
+                doc.loopStart = 2.5; doc.loopEnd = 6.2; doc.loopEnabled = true
+                let a = await play(from: 10)
+                check("loop on, playhead after it: play starts at 2.5 (\(a))", abs(a - 2.5) < 0.05)
+                let b = await play(from: 1)
+                check("loop on, playhead before it: play starts at 2.5 (\(b))", abs(b - 2.5) < 0.05)
+                let c = await play(from: 4)
+                check("loop on, paused inside it: play carries on from 4 (\(c))", abs(c - 4) < 0.05)
+                doc.loopEnabled = false
+                let d = await play(from: 10)
+                check("loop off: play starts where the playhead is (\(d))", abs(d - 10) < 0.05)
+                exit(ok ? 0 : 1)
+            }
             if env["IDTAP_EDIT_TEST"] != nil, let first = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
                 @MainActor func sounding() -> Int { doc.piece?.display.trajectories.filter { !$0.isSilent }.count ?? 0 }
                 let n0 = sounding()
