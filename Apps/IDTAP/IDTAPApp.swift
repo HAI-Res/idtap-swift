@@ -466,9 +466,9 @@ struct RootView: View {
         let settings = prov["settings"] as? [String: Any] ?? [:]
         check("pinned model and settings (\(prov["model"] ?? "-"), rerank \(settings["rerank"] ?? "-"), \(settings["cutter"] ?? "-"))",
               prov["model"] as? String == "rg_world_tx" && settings["rerank"] as? Int == 0 && settings["cutter"] as? String == "voicing")
-        let phrases = (try? ModelTranscriber.dividePhrases(file: out, at: t.phraseStarts)) ?? 0
-        check("divided into a phrase per sung phrase (\(phrases) phrases at \(t.phraseStarts.count) pauses)",
-              t.phraseStarts.count > 0 && phrases == t.phraseStarts.count + 1)
+        let phrases = (try? ModelTranscriber.dividePhrases(file: out, at: t.phraseDivisions)) ?? 0
+        check("divided into a phrase per sung phrase (\(phrases) phrases at \(t.phraseDivisions.count) pauses)",
+              t.phraseDivisions.count > 0 && phrases == t.phraseDivisions.count + 1)
         guard let item = app.local.importFiles([out]).imported.first else { check("it imports", false); exit(1) }
         try? FileManager.default.removeItem(at: out.deletingLastPathComponent())
         try? app.local.attachRecording(audio, to: item.url)
@@ -489,7 +489,17 @@ struct RootView: View {
         if let m = doc?.piece?.model {
             let ph = m.phraseGrid[0]
             let silentBefore = ph.dropFirst().indices.filter { i in ph[i - 1].trajectories.last?.id == 12 }.count
-            check("each pause is a silence at the end of its phrase (\(silentBefore) of \(ph.count - 1))", silentBefore == ph.count - 1)
+            let silentStart = ph.dropFirst().filter { $0.trajectories.first?.id == 12 }.count
+            check("each division is inside a pause: silence on both sides (\(silentBefore), \(silentStart) of \(ph.count - 1))",
+                  silentBefore == ph.count - 1 && silentStart == ph.count - 1)
+            // A phrase's first sung dot is not on the division, so it drags: earlier, into the silence.
+            if ph.count > 1, let i = ph[1].trajectories.firstIndex(where: { $0.id != 12 }), i > 0 {
+                let loc = TrajectoryLocation(track: 0, phraseIdx: 1, stringIdx: 0, trajIdx: i)
+                let t0 = (ph[1].startTime ?? 0) + (ph[1].trajectories[i].startTime ?? 0)
+                let moved = m.constrainDragDotTime(at: loc, dot: 0, time: t0 - 0.05)
+                check("phrase 2's first sung dot drags into the pause (\(String(format: "%.3f", t0)) → \(String(format: "%.3f", moved)))",
+                      abs(moved - (t0 - 0.05)) < 1e-6)
+            }
         }
         check("Sa is the estimate (\(doc?.piece?.model?.raga.fundamental ?? -1))",
               abs((doc?.piece?.model?.raga.fundamental ?? 0) - (t.tonicHz ?? -1)) < 0.05)

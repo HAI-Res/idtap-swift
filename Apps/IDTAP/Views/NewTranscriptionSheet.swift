@@ -176,7 +176,7 @@ struct NewTranscriptionSheet: View {
         switch state {
         case .finished(let out):
             defer { try? FileManager.default.removeItem(at: out.deletingLastPathComponent()) }
-            do { _ = try ModelTranscriber.dividePhrases(file: out, at: transcriber.phraseStarts) }
+            do { _ = try ModelTranscriber.dividePhrases(file: out, at: transcriber.phraseDivisions) }
             catch { self.error = "Transcribed, but it could not be divided into phrases: \(error.localizedDescription)" }
             let result = model.local.importFiles([out])
             guard let item = result.imported.first else {

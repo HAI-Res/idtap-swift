@@ -81,14 +81,15 @@ final class ModelTranscriber {
     private(set) var humHz: [Double] = []
     /// What the helper reported about the model and settings of the finished run.
     private(set) var provenance: [String: Any] = [:]
-    /// Where the sung phrases after a pause start (s): the app divides the transcription there.
-    private(set) var phraseStarts: [Double] = []
+    /// The middle of each pause between sung phrases (s): the app divides the transcription there,
+    /// so each phrase starts and ends with silence and its first and last sung dots can be dragged.
+    private(set) var phraseDivisions: [Double] = []
 
-    /// Divide the helper's transcription (one phrase) at each phrase start, with the editor's own
+    /// Divide the helper's transcription (one phrase) at each given time, with the editor's own
     /// phrase-division operation (inside a silence it divides at exactly that time).
-    static func dividePhrases(file: URL, at starts: [Double]) throws -> Int {
+    static func dividePhrases(file: URL, at times: [Double]) throws -> Int {
         var piece = Piece.fromJSON(try JSONValue.parse(Data(contentsOf: file)))
-        for t in starts.sorted() {
+        for t in times.sorted() {
             let i = piece.phraseIdxFromTime(t, track: 0)
             guard i >= 0 else { continue }
             try piece.insertPhraseDivision(track: 0, phraseIdx: i, at: t)
@@ -149,7 +150,7 @@ final class ModelTranscriber {
                 self?.finish(status: status, signalled: reason == .uncaughtSignal, out: out)
             }
         }
-        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]; phraseStarts = []; humHz = []
+        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]; phraseDivisions = []; humHz = []
         stdoutBuffer = Data(); stderrTail = Data(); errorMessage = nil; sawDone = false; cancelRequested = false
         do {
             try p.run()
@@ -207,7 +208,7 @@ final class ModelTranscriber {
         case "done":
             sawDone = true
             provenance = e["provenance"] as? [String: Any] ?? [:]
-            phraseStarts = (e["phrase_starts"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
+            phraseDivisions = (e["phrase_divisions"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
         case "error":
             errorMessage = e["message"] as? String
         default:

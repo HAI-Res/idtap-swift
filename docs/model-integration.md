@@ -81,7 +81,7 @@ idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga N
   - `{"event":"phrases","total":25}`
   - `{"event":"progress","done":7,"total":25}`
   - `{"event":"warning","message":"…"}`
-  - `{"event":"done","out":"…","phrases":25,"trajectories":317,"tonic_hz":145.6,"seconds":34.1,"phrase_starts":[3.94,…]}`
+  - `{"event":"done","out":"…","phrases":25,"trajectories":317,"tonic_hz":145.6,"seconds":34.1,"phrase_divisions":[3.76,…]}`
   - `{"event":"error","code":"…","message":"…"}`, then a nonzero exit.
 - stderr is free-form log text; the app keeps its tail for error reports.
 - **Exit codes**:
@@ -96,10 +96,13 @@ idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga N
   - Each decoded phrase is clipped at its phrase end first. `decode_phrase` leaves that clip
     to its caller, and `build_piece` doesn't do it: there, a phrase's last note runs through
     the pause up to the next phrase, so the pauses vanish.
-  - `build_piece` still makes one phrase. The app divides it at `phrase_starts` (each phrase
-    after a pause, gap ≥ 0.02 s between the padded spans, so the cutter's splits of a long
-    phrase stay together) with the editor's own phrase-division operation, before importing
-    the file. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
+  - `build_piece` still makes one phrase. The app divides it at `phrase_divisions` with the
+    editor's own phrase-division operation, before importing the file.
+    - There is a division at each pause: a gap of 0.02 s or more between the padded spans. The
+      cutter's splits of a long phrase leave no gap, so they stay together.
+    - Each division sits in the middle of its pause, so a phrase starts and ends with silence.
+      A sung dot on a division is locked in the editor (as on the web), so dividing where the
+      singing starts made the first notes immovable. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
   never leaves a half-written file.
 - **Cancel**: the app sends SIGTERM, and Python's default handler exits at once.
 

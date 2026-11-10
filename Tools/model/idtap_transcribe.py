@@ -182,9 +182,12 @@ def main():
     with open(tmp, 'w') as f:
         json.dump(js, f, default=str)
     os.replace(tmp, a.out)
-    # where the app divides the one phrase build_piece makes: at each phrase that follows a pause
-    starts = [p['start_s'] for prev, p in zip(phr, phr[1:]) if p['start_s'] - prev['end_s'] >= PHRASE_GAP_S]
-    emit('done', out=a.out, phrases=len(spans), trajectories=n_sung, tonic_hz=round(tonic, 2), phrase_starts=starts,
+    # where the app divides the one phrase build_piece makes: in the middle of each pause, so every
+    # phrase starts and ends with silence (a sung dot ON a division is locked in the editor,
+    # Piece.constrainDragDotTime, as on the web)
+    divisions = [round((prev['end_s'] + p['start_s']) / 2, 3) for prev, p in zip(phr, phr[1:])
+                 if p['start_s'] - prev['end_s'] >= PHRASE_GAP_S]
+    emit('done', out=a.out, phrases=len(spans), trajectories=n_sung, tonic_hz=round(tonic, 2), phrase_divisions=divisions,
          seconds=round(time.perf_counter() - t_start, 1),
          provenance=dict(model=pin['model'], tree_sha1=pin['tree_sha1'], weights_sha1=pin['weights']['sha1'],
                          copied_at=pin['copied_at'], settings=want, tonic_estimated=estimated,
