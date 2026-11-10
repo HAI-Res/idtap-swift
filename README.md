@@ -28,7 +28,7 @@ installs it as an ordinary app in `~/Applications`. It takes about five minutes 
 ```bash
 git clone git@github.com:HAI-Res/idtap-swift.git ~/idtap-swift
 cd ~/idtap-swift
-git checkout raymond8        # optional: the branch with the newest app features
+git checkout raymond8        # the branch with the newest app features, including the model
 ```
 
 ### 3. Build and install
@@ -41,7 +41,31 @@ It builds the app (Release) and installs it as **`~/Applications/IDTAP.app`**; i
 printing the commit it installed. Open it from Spotlight (⌘Space, "IDTAP"), Launchpad, or
 Finder, and drag it to the Dock if you like.
 
-### 4. Update to a newer version
+### 4. Set up the transcription model (optional, lab members)
+
+File ▸ Transcribe Recording… runs the trajectory model on your Mac. The model comes from the
+CSAIL cluster, so you need:
+
+- **ssh access to `slurm-login.csail.mit.edu` with a key**: `ssh slurm-login.csail.mit.edu`
+  (or `ssh <csail username>@slurm-login.csail.mit.edu`) must log in without asking for a
+  password;
+- **uv**: `brew install uv`;
+- about **1.3 GB** of disk.
+
+Then, once:
+
+```bash
+bash Tools/model/setup.sh
+# if your CSAIL username differs from your Mac's:
+IDTAP_SLURM_USER=<csail username> bash Tools/model/setup.sh
+```
+
+It makes a Python environment in `~/idtap-model` and copies the model this version of the repo
+names (`Tools/model/PINNED.json`: a frozen snapshot on the cluster), checking every file. So
+everyone on the same commit transcribes with exactly the same model and settings. It takes a few
+minutes, mostly the 417 MB of weights. Details: `docs/model-integration.md`.
+
+### 5. Update to a newer version
 
 Save your work and quit IDTAP, then:
 
@@ -49,6 +73,7 @@ Save your work and quit IDTAP, then:
 cd ~/idtap-swift
 git pull
 bash scripts/install-app.sh
+bash Tools/model/setup.sh      # only if you set up the model; quick when the model hasn't changed
 ```
 
 Each install **replaces** the previous app; there is only ever one copy. Your settings, sign-in,
@@ -64,6 +89,10 @@ prompt; your edits are still kept as a draft, but saving first is safer.)
 | `xcode-select: error: tool 'xcodebuild' requires Xcode` | `sudo xcode-select -s /Applications/Xcode.app` |
 | Build stops asking you to agree to the Xcode license | `sudo xcodebuild -license accept` |
 | `Permission denied (publickey)` on clone | Add an ssh key to GitHub, or clone with `https://github.com/HAI-Res/idtap-swift.git` |
+| Transcribe says the model isn't set up | Run step 4 |
+| Transcribe says "This Mac has model X, but this copy of IDTAP was built for Y" | The repo moved to a new model: `bash Tools/model/setup.sh` |
+| `Permission denied (publickey)` or a password prompt in `setup.sh` | Set up an ssh key for `slurm-login.csail.mit.edu`; check that `ssh <csail username>@slurm-login.csail.mit.edu` logs in without a password |
+| `setup.sh` says it needs uv | `brew install uv` |
 | `Build failed` | The script prints the errors and the path of the full log; make sure Xcode is up to date and `git pull` again |
 
 ## Using the app
@@ -84,8 +113,8 @@ prompt; your edits are still kept as a draft, but saving first is safer.)
 - **Transcribe a recording with the model** (File ▸ Transcribe Recording…, ⌥⇧⌘N, or the
   New Transcription sheet's box, for Vocal (M)/(F)): the trajectory model (`rg_world_tx`)
   transcribes your recording on this Mac, about half a minute per minute of singing, and opens
-  the result with the recording attached. One-time setup, with ssh access to the CSAIL cluster:
-  `bash Tools/model/setup.sh`. See `docs/model-integration.md`.
+  the result with the recording attached. One-time setup: step 4 above. See
+  `docs/model-integration.md`.
 - **On this Mac** (the library's second tab): transcription files kept on your Mac, edited
   offline. Import JSON files with File ▸ Import Transcription… (⇧⌘I) or by dropping them on the
   library; ⌘S saves back to the file; a recording on this Mac gets its spectrogram and pitch

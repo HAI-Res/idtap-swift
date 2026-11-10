@@ -3,15 +3,24 @@
 The app never runs the cluster code directly. It runs a copy in <home>/tree plus
 <home>/weights, and <home>/PINNED.json records where the copy came from, its sha1s and the
 decoding settings the app uses. Updating the copy is a deliberate step that shows the diff
-first:
+first.
 
+Everyone in the lab runs the same model: the repo's Tools/model/PINNED.json names a frozen
+snapshot on the cluster (SNAPSHOT_ROOT/<id>/), and `fetch` installs exactly that snapshot.
+
+    python model_pin.py fetch             # install the repo pin's snapshot into <home> (setup.sh runs this)
     python model_pin.py verify            # does <home> still match PINNED.json?
-    python model_pin.py update            # copy from the cluster, show what changed, ask, re-pin
-    python model_pin.py update --yes      # the same without asking (first setup)
-    python model_pin.py settings          # set the pin's decoding settings to SETTINGS (shows the change, asks)
 
-<home> is ~/idtap-model, or $IDTAP_MODEL_HOME, or --home. Reads the cluster over `ssh slurm`
-and never writes there.
+Changing the model (Raymond):
+
+    python model_pin.py update            # copy the live cluster code, show what changed, ask, re-pin <home>
+    python model_pin.py settings          # set the pin's decoding settings to SETTINGS (shows the change, asks)
+    python model_pin.py snapshot          # freeze <home> as a new snapshot on the cluster; write the repo pin
+
+<home> is ~/idtap-model, or $IDTAP_MODEL_HOME, or --home. The cluster is reached as
+slurm-login.csail.mit.edu with ssh keys; set IDTAP_SLURM_USER if your CSAIL username differs
+from the one your ssh config gives that address (IDTAP_SLURM_HOST overrides the address).
+Only `snapshot` writes to the cluster, and it never changes an existing snapshot.
 """
 import argparse
 import difflib
@@ -23,8 +32,15 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-HOST = 'slurm'
+HOST = os.environ.get('IDTAP_SLURM_HOST') or 'slurm-login.csail.mit.edu'
+if os.environ.get('IDTAP_SLURM_USER'):
+    HOST = f"{os.environ['IDTAP_SLURM_USER']}@{HOST}"
 CLUSTER_ROOT = '/data/hai-res/shared/raymond8/traj_v2'
+# Frozen snapshots for the app, one folder per pin, never changed once written: <id>/{tree,weights,PINNED.json}
+SNAPSHOT_ROOT = '/data/hai-res/shared/raymond8/idtap-model'
+# The pin the app ships with (this folder is copied into the app as Resources/model).
+REPO_PIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'PINNED.json')
+SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20']
 # (cluster path under CLUSTER_ROOT, path under <home>/tree): only the .py files directly in each folder
 CODE_DIRS = [('training/trajectory_transformer', 'training/trajectory_transformer'),
              ('dataset/synthetic', 'dataset/synthetic')]
@@ -92,7 +108,7 @@ def verify(home, check_weights=True):
 
 def _rsync(src, dst, py_only=False):
     os.makedirs(dst if py_only else os.path.dirname(dst), exist_ok=True)
-    cmd = ['rsync', '-a', '--delete'] if py_only else ['rsync', '-a']
+    cmd = ['rsync', '-a', '-e', ' '.join(SSH)] + (['--delete'] if py_only else [])
     if py_only:
         cmd += ['--include=*.py', '--exclude=*', f'{HOST}:{src}/', dst + '/']
     else:
@@ -174,9 +190,107 @@ def update(home, yes=False, with_weights=True):
     return 0
 
 
+def snapshot_id(pin):
+    return f"{pin['tree_sha1'][:12]}-{pin['weights']['sha1'][:12]}"
+
+
+def _write_json(path, obj):
+    with open(path + '.tmp', 'w') as f:
+        json.dump(obj, f, indent=2)
+        f.write('\n')
+    os.replace(path + '.tmp', path)
+
+
+def snapshot(home):
+    """Freeze <home> (which must match its pin) as SNAPSHOT_ROOT/<id> on the cluster, read-only, and
+    write the repo pin naming it. An existing snapshot with the same id is checked, never replaced."""
+    problems = verify(home)
+    if problems:
+        print(f'{home} does not match its pin; fix that first:')
+        for p in problems:
+            print('  ' + p)
+        return 4
+    pin = read_pin(home)
+    sid = snapshot_id(pin)
+    dst = f'{SNAPSHOT_ROOT}/{sid}'
+    pin = dict(pin, snapshot=dict(host='slurm-login.csail.mit.edu', path=dst))
+    exists = subprocess.run(SSH + [HOST, f'test -e {dst}/PINNED.json']).returncode == 0
+    if exists:
+        print(f'snapshot {sid} is already on the cluster; checking it ...', flush=True)
+    else:
+        print(f'writing snapshot {sid} to {HOST}:{dst} ...', flush=True)
+        subprocess.run(SSH + [HOST, f'mkdir -p {dst}.partial'], check=True)
+        _write_json(os.path.join(home, 'PINNED.json.snapshot'), pin)
+        subprocess.run(['rsync', '-a', '-e', ' '.join(SSH), '--exclude=__pycache__',
+                        os.path.join(home, 'tree'), os.path.join(home, 'weights'), f'{HOST}:{dst}.partial/'], check=True)
+        subprocess.run(['rsync', '-a', '-e', ' '.join(SSH), os.path.join(home, 'PINNED.json.snapshot'),
+                        f'{HOST}:{dst}.partial/PINNED.json'], check=True)
+        os.remove(os.path.join(home, 'PINNED.json.snapshot'))
+        # readable by everyone who can read traj_v2, writable by no one; then move into place in one step
+        subprocess.run(SSH + [HOST, f'chmod -R a+rX,a-w {dst}.partial && chmod u+w {dst}.partial && '
+                                    f'mv {dst}.partial {dst} && chmod a-w {dst}'], check=True)
+    # check what is on the cluster against the pin, file by file
+    out = subprocess.run(SSH + [HOST, f'cd {dst} && find tree -name "*.py" -type f -print0 | xargs -0 sha1sum && '
+                                      f'sha1sum weights/{WEIGHTS[1]}'], check=True, capture_output=True, text=True).stdout
+    got = {line.split(None, 1)[1].strip(): line.split()[0] for line in out.splitlines()}
+    want = {f'tree/{k}': v for k, v in pin['files'].items()}
+    want[f'weights/{WEIGHTS[1]}'] = pin['weights']['sha1']
+    if got != want:
+        bad = sorted(k for k in set(got) | set(want) if got.get(k) != want.get(k))
+        print(f'snapshot {sid} on the cluster does NOT match the pin: {bad[:10]}')
+        return 4
+    _write_json(os.path.join(home, 'PINNED.json'), pin)
+    _write_json(REPO_PIN, pin)
+    print(f'snapshot {sid}: {len(pin["files"])} files + weights match; repo pin written to {REPO_PIN} (commit it)')
+    return 0
+
+
+def fetch(home):
+    """Install the repo pin's snapshot into <home>, checked file by file. No questions: the pin decides."""
+    if not os.path.exists(REPO_PIN):
+        print(f'no repo pin at {REPO_PIN}')
+        return 3
+    pin = json.load(open(REPO_PIN))
+    sid, src = snapshot_id(pin), pin['snapshot']['path']
+    current = read_pin(home)
+    if current and snapshot_id(current) == sid and not verify(home):
+        print(f'{home} already has snapshot {sid}')
+        return 0
+    stage = os.path.join(home, '.staging')
+    shutil.rmtree(stage, ignore_errors=True)
+    os.makedirs(os.path.join(stage, 'weights'), exist_ok=True)
+    w_dst = os.path.join(home, 'weights', WEIGHTS[1])
+    w_stage = os.path.join(stage, 'weights', WEIGHTS[1])
+    if os.path.exists(w_dst) and sha1_file(w_dst) == pin['weights']['sha1']:
+        shutil.copy2(w_dst, w_stage)  # weights already right: copy the code only
+    else:
+        print(f'copying the weights ({pin["weights"]["bytes"] / 1e6:.0f} MB) from {HOST}:{src} ...', flush=True)
+        subprocess.run(['rsync', '-a', '--chmod=u+w', '-e', ' '.join(SSH), f'{HOST}:{src}/weights/{WEIGHTS[1]}', w_stage], check=True)
+    print(f'copying the code from {HOST}:{src} ...', flush=True)
+    subprocess.run(['rsync', '-a', '--chmod=u+w', '-e', ' '.join(SSH), f'{HOST}:{src}/tree', stage + '/'], check=True)
+    files = tree_files(os.path.join(stage, 'tree'))
+    bad = sorted(k for k in set(files) | set(pin['files']) if files.get(k) != pin['files'].get(k))
+    if sha1_file(w_stage) != pin['weights']['sha1']:
+        bad.append('weights')
+    if bad:
+        shutil.rmtree(stage, ignore_errors=True)
+        print(f'the snapshot does not match the repo pin ({len(bad)} files, e.g. {bad[:5]}); nothing changed')
+        return 4
+    tree = os.path.join(home, 'tree')
+    if os.path.isdir(tree):
+        shutil.rmtree(tree)
+    os.replace(os.path.join(stage, 'tree'), tree)
+    os.makedirs(os.path.dirname(w_dst), exist_ok=True)
+    os.replace(w_stage, w_dst)
+    shutil.rmtree(stage, ignore_errors=True)
+    _write_json(os.path.join(home, 'PINNED.json'), pin)
+    print(f'installed snapshot {sid} into {home}')
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=('verify', 'update', 'settings'))
+    ap.add_argument('command', choices=('fetch', 'verify', 'update', 'settings', 'snapshot'))
     ap.add_argument('--home')
     ap.add_argument('--yes', action='store_true', help='update without asking')
     ap.add_argument('--code-only', action='store_true', help='update: leave the weights alone')
@@ -216,6 +330,10 @@ def main():
         print('settings written')
         return 0
     os.makedirs(home, exist_ok=True)
+    if a.command == 'fetch':
+        return fetch(home)
+    if a.command == 'snapshot':
+        return snapshot(home)
     return update(home, yes=a.yes, with_weights=not a.code_only)
 
 

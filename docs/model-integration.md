@@ -36,17 +36,34 @@ IDTAP.app ──Process──▶ <home>/.venv/bin/python <app>/Resources/model/i
     `dataset/synthetic`, `sing_to_idtap.py`).
   - `weights/rg_world_tx_weights.pt` (417 MB).
   - `PINNED.json`: where `tree/` and the weights came from, with sha1s and decoding settings.
-- **First-run setup** is one command, run once on a Mac with `ssh slurm` access:
-  `bash Tools/model/setup.sh`. It makes the venv, then copies the code and weights from the
-  cluster with `model_pin.py update`. The app doesn't download anything itself; when the home
-  is missing it says which command to run.
+- **Everyone in the lab runs the same model.** `Tools/model/PINNED.json` (in the repo, and in
+  the app as `Resources/model/PINNED.json`) names a frozen snapshot on the cluster:
+  `/data/hai-res/shared/raymond8/idtap-model/<tree sha1>-<weights sha1>/`, with `tree/`,
+  `weights/` and `PINNED.json`. It is read-only, readable by anyone who can read `traj_v2`, and
+  never changed once written.
+- **First-run setup** is one command, run once on a Mac that can `ssh` to
+  `slurm-login.csail.mit.edu` with a key (no `slurm` alias needed): `bash Tools/model/setup.sh`,
+  or the copy inside the app, which is the command the app shows when the model is missing.
+  - It needs `uv` (`brew install uv`). It makes the venv, then `model_pin.py fetch` copies the
+    snapshot the repo pin names and checks every file's sha1 against it. There are no questions.
+  - If your CSAIL username differs from the one your ssh config gives that address:
+    `IDTAP_SLURM_USER=<csail username> bash …/setup.sh`. `IDTAP_SLURM_HOST` overrides the address.
+  - The app doesn't download anything itself.
+- **The helper refuses a different model.** If the home's snapshot isn't the one the app was
+  built with, transcription stops with "This Mac has model X, but this copy of IDTAP was built
+  for Y. Run the setup again" (exit 4).
 - **The code is a pinned copy, not a fork.** The helper only calls the repo's functions. It
   doesn't reimplement cutting, decoding or Piece building.
-  - Updating is deliberate: `model_pin.py update` copies the cluster code into a staging
-    folder, shows the diff (files added, removed and changed, with a unified diff of each
-    changed .py, and whether the weights changed), and replaces `tree/` and rewrites
-    `PINNED.json` only after you confirm it.
-  - `model_pin.py verify` checks the tree against the pin.
+- **Changing the model** (Raymond):
+  1. `model_pin.py update` copies the live cluster code into a staging folder and shows the diff
+     (files added, removed and changed, with a unified diff of each changed .py, and whether the
+     weights changed). It replaces `tree/` and rewrites the home's `PINNED.json` only after you
+     confirm it.
+  2. `model_pin.py snapshot` freezes the home as a new snapshot on the cluster, checks it file by
+     file, and writes `Tools/model/PINNED.json`. Commit that file and rebuild the app; labmates
+     then re-run setup.
+  - Until step 2, the helper refuses to run, because the home no longer matches the app's pin.
+- `model_pin.py verify` checks the home against its pin.
 
 ## Decoding settings (pinned in the app)
 
@@ -133,7 +150,7 @@ pauses and no stray notes.
 |---|---|
 | no `<home>/.venv/bin/python` | "The transcription model isn't set up on this Mac. In Terminal: `bash ~/idtap-swift/Tools/model/setup.sh`" |
 | tree or weights missing (code 3) | the helper's message, plus the setup command |
-| stale pin (code 4) | which files differ from the pin; "run `model_pin.py verify` / `update`" |
+| stale pin (code 4) | which files differ from the pin, or that the Mac has a different model snapshot from the app's; "run the setup again" |
 | no singing found, or Sa can't be estimated (code 5) | "Couldn't find enough singing to estimate Sa. Type Sa and try again." |
 | anything else | the helper's message and the last lines of its log |
 

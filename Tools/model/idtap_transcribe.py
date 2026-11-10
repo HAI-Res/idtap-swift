@@ -98,6 +98,17 @@ def main():
             fail('stale_pin', 4, 'The model code in ' + home + ' no longer matches its pin: ' + '; '.join(problems)
                  + '. Check with model_pin.py verify, re-pin with model_pin.py update.')
         emit('warning', message='running with a stale pin: ' + '; '.join(problems))
+    # Everyone runs the snapshot this app was built with (Tools/model/PINNED.json, shipped next to this file).
+    if os.path.exists(model_pin.REPO_PIN):
+        built = json.load(open(model_pin.REPO_PIN))
+        if model_pin.snapshot_id(built) != model_pin.snapshot_id(pin):
+            msg = (f'This Mac has model {model_pin.snapshot_id(pin)}, but this copy of IDTAP was built for '
+                   f'{model_pin.snapshot_id(built)}. Run the setup again to fetch it: bash '
+                   + os.path.join(os.path.dirname(model_pin.REPO_PIN), 'setup.sh')
+                   + '. (After model_pin.py update, publish the new model with model_pin.py snapshot.)')
+            if not a.allow_stale_pin:
+                fail('stale_pin', 4, msg)
+            emit('warning', message=msg)
     want = pin['settings']
     asked = dict(rerank=a.rerank, cutter=a.cutter, overlap_s=a.overlap, octave_margin=a.octave_margin, hum_filter=a.hum_filter)
     differ = [f'{k} {asked[k]!r} (pin {want.get(k)!r})' for k in asked if asked[k] != want.get(k)]
