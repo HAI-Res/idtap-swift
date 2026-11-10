@@ -89,7 +89,7 @@ struct ModeRow: View {
     static let modes: [ModeInfo] = [
         ModeInfo(mode: .select, name: "Select", symbol: "cursorarrow", help: "Select trajectories, drag their points, right-click for menus"),
         ModeInfo(mode: .draw, name: "Draw", symbol: "pencil", help: "Click a series of points; ⏎ commits them as a trajectory"),
-        ModeInfo(mode: .phraseDivisions, name: "Phrases", symbol: "rectangle.split.3x1", help: "Click to add a phrase division; click a division to remove it"),
+        ModeInfo(mode: .phraseDivisions, name: "Phrases", symbol: "rectangle.split.3x1", help: "A dashed line follows the pointer: click to start a new phrase there (on the plot or in the phrase row). Click a division to remove it. Any time: right-click the ruler"),
         ModeInfo(mode: .meter, name: "Meter", symbol: "metronome", help: "Drag meter pulses"),
         ModeInfo(mode: .chikaris, name: "Chikari", symbol: "xmark", help: "Click to add a chikari stroke; click one to remove it"),
         ModeInfo(mode: .region, name: "Loop", symbol: "arrow.left.and.right", help: "Drag to set the loop region"),

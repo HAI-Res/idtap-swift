@@ -175,6 +175,16 @@ public final class TimelineView: TimelinePlatformView {
     /// zooms with them (spread: in; pinch together: out), whatever the Mac's natural-scrolling
     /// setting. On: all three go the other way (the mouse wheel flips too).
     public var reverseWheelDirection = false
+    /// For modes that place something at a time (phrase divisions, chikaris): a dashed line
+    /// follows the pointer to show where a click lands, and a click on a curve counts as a
+    /// click on the background, so the curves do not get in the way. A click on a marker still
+    /// goes to the marker (that is how a division is removed); over one the line hides.
+    public var placesTimes = false {
+        didSet { if !placesTimes { timeGuideLayer.isHidden = true } }
+    }
+    private let timeGuideLayer = CAShapeLayer()
+    /// Maps the pointer's time to where the click would really land (nil: hide the guide).
+    public var timeGuideSnap: ((Double) -> Double?)?
     public var wheelStepFraction: Double = 0.25
     /// Pinch: accumulate this much magnification before one discrete zoom step of this factor.
     public var pinchStepThreshold: CGFloat = 0.12
@@ -288,6 +298,12 @@ public final class TimelineView: TimelinePlatformView {
         playheadLineLayer.actions = noImplicitActions
         playheadLineLayer.isHidden = true
         overlayLayer.addSublayer(playheadLineLayer)
+        timeGuideLayer.actions = noImplicitActions
+        timeGuideLayer.isHidden = true
+        timeGuideLayer.lineWidth = 1.5
+        timeGuideLayer.lineDashPattern = [5, 4]
+        timeGuideLayer.fillColor = nil
+        overlayLayer.addSublayer(timeGuideLayer)
 
         #if canImport(UIKit)
         isOpaque = true
@@ -948,7 +964,9 @@ public final class TimelineView: TimelinePlatformView {
     public func performClick(at point: CGPoint) { handleClick(at: point) }
 
     private func handleClick(at point: CGPoint) {
-        if let traj = trajectory(at: point) { onTrajectoryClick?(traj); return }
+        if placesTimes {
+            if let marker = marker(at: point) { onMarkerClick?(marker); return }
+        } else if let traj = trajectory(at: point) { onTrajectoryClick?(traj); return }
         if let marker = marker(at: point) { onMarkerClick?(marker); return }
         let c = coordinates(at: point)
         onBackgroundClick?(c.time, c.logFreq)
@@ -1168,7 +1186,40 @@ public final class TimelineView: TimelinePlatformView {
         return menu
     }
 
+    /// Moves the dashed time guide to `point` (hidden over a marker, or with nil).
+    public func moveTimeGuide(to point: CGPoint?) {
+        guard placesTimes, let point, bounds.contains(point), marker(at: point) == nil else {
+            timeGuideLayer.isHidden = true
+            return
+        }
+        var x = point.x
+        if let timeGuideSnap {
+            guard let t = timeGuideSnap(viewport.time(forX: point.x, in: bounds)), viewport.containsTime(t) else {
+                timeGuideLayer.isHidden = true
+                return
+            }
+            x = viewport.x(forTime: t, in: bounds)
+        }
+        withoutImplicitAnimations {
+            let x = x.rounded() + 0.5
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: x, y: bounds.minY))
+            path.addLine(to: CGPoint(x: x, y: bounds.maxY))
+            timeGuideLayer.frame = overlayLayer.bounds
+            timeGuideLayer.path = path
+            timeGuideLayer.strokeColor = style.previewColor
+            timeGuideLayer.isHidden = false
+        }
+    }
+    public var timeGuideShown: Bool { !timeGuideLayer.isHidden }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        moveTimeGuide(to: nil)
+    }
+
     public override func mouseMoved(with event: NSEvent) {
+        moveTimeGuide(to: convert(event.locationInWindow, from: nil))
         guard let onHover else { return }
         let p = convert(event.locationInWindow, from: nil)
         let c = coordinates(at: p)

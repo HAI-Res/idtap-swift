@@ -497,6 +497,12 @@ final class DocumentSession {
         return i >= 0 ? i : nil
     }
 
+    /// Where a division asked for at `time` would land on the editing track (snapped to a
+    /// trajectory boundary, or the exact time inside a silence).
+    func phraseDivisionTime(at time: Double) -> Double? {
+        piece?.model?.phraseDivisionTime(track: editingTrack, at: time)
+    }
+
     func insertPhraseDivision(at time: Double) {
         guard let pIdx = phraseIndex(at: time, track: editingTrack) else { return }
         let track = editingTrack
@@ -531,6 +537,53 @@ final class DocumentSession {
               pIdx > 0, abs((phrases[pIdx].startTime ?? 0) - time) < 0.05 else { return }
         let track = editingTrack
         applyEdit("Delete phrase division") { try $0.deletePhraseDivision(track: track, phraseIdx: pIdx) }
+    }
+
+    /// The ruler's right-click menu at `time`: start a new phrase there, remove a division near
+    /// it (`tolerance` seconds), mark the phrase as a section start, loop or go to the phrase.
+    func rulerMenu(time: Double, tolerance: Double) -> [ContextMenuItem] {
+        guard let p = piece, let model = p.model, model.phraseGrid.indices.contains(editingTrack) else { return [] }
+        let track = editingTrack
+        let phrases = model.phraseGrid[track]
+        let near = phrases.indices.dropFirst().first { abs((phrases[$0].startTime ?? 0) - time) <= max(tolerance, 0.02) }
+        let pIdx = phraseIndex(at: time, track: track)
+        var items: [ContextMenuItem] = []
+        if isEditable {
+            // The division snaps to the nearest trajectory boundary: name where it will go.
+            let lands = phraseDivisionTime(at: time)
+            let taken = lands.map { l in phrases.contains { abs(($0.startTime ?? 0) - l) < 1e-6 } } ?? true
+            let inside = pIdx != nil && time > 0.01 && time < p.duration - 0.01
+            let at = lands.map { " (at \(timeString($0 + (p.excerpt?.start ?? 0))))" } ?? ""
+            items.append(ContextMenuItem("New Phrase Here\(at)", isEnabled: near == nil && inside && !taken) { [weak self] in
+                self?.insertPhraseDivision(at: time)
+            })
+            if let n = near {
+                items.append(ContextMenuItem("Remove This Division (join phrases \(n) and \(n + 1))") { [weak self] in
+                    self?.deletePhraseDivision(track: track, phraseIdx: n)
+                })
+            }
+            if let i = pIdx {
+                let on = phrases[i].isSectionStart ?? (i == 0)
+                items.append(ContextMenuItem("Phrase \(i + 1) Starts a Section", isChecked: on) { [weak self] in
+                    self?.toggleSectionStart(track: track, phraseIdx: i)
+                })
+            }
+            items.append(.separator)
+        }
+        if let i = pIdx {
+            let start = phrases[i].startTime ?? 0
+            let end = i + 1 < phrases.count ? (phrases[i + 1].startTime ?? p.duration) : p.duration
+            items.append(ContextMenuItem("Loop Phrase \(i + 1)") { [weak self] in
+                self?.loopStart = start; self?.loopEnd = end; self?.loopEnabled = true
+            })
+            items.append(ContextMenuItem("Go to Start of Phrase \(i + 1)") { [weak self] in self?.seek(to: start) })
+        }
+        items.append(ContextMenuItem("Move Playhead Here") { [weak self] in self?.seek(to: time) })
+        if isEditable, editMode != .phraseDivisions {
+            items.append(.separator)
+            items.append(ContextMenuItem("Edit Phrases (Phrases tool, ⌘3)") { [weak self] in self?.editMode = .phraseDivisions })
+        }
+        return items
     }
 
     func backgroundClick(time: Double, logFreq: Double) {

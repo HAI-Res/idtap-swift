@@ -56,6 +56,8 @@ struct TimelineHost: View {
             wheelScrollingEnabled: wheelScrolling)
         c.showsPausedPlayheadLine = !document.isPlaying
         c.reverseWheelDirection = reverseScroll
+        c.placesTimes = document.isEditable && (document.editMode == .phraseDivisions || document.editMode == .chikaris)
+        if document.editMode == .phraseDivisions { c.timeGuideSnap = { [document] t in document.phraseDivisionTime(at: t) } }
         return c
     }
 
@@ -94,7 +96,10 @@ struct TimelineHost: View {
                                       playheadTime: WebTheme.isMac ? document.playheadTime : nil,
                                       regionActive: document.loopEnabled,
                                       onScrub: { t in document.seek(to: t) },
-                                      onRegionChange: { r in document.regionChanged(r) })
+                                      onRegionChange: { r in document.regionChanged(r) },
+                                      onContextMenu: { t, tol in document.rulerMenu(time: t, tolerance: tol) },
+                                      onPhraseRowClick: document.editMode == .phraseDivisions && document.isEditable
+                                          ? { t in document.insertPhraseDivision(at: t) } : nil)
                     .frame(height: axisHeight)
                 HStack(spacing: 0) {
                     Text("−").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())

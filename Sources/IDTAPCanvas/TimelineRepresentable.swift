@@ -54,6 +54,12 @@ public struct TimelineConfiguration {
     public var wheelScrollingEnabled: Bool = false
     /// Flip wheel and trackpad scrolling (both axes) and pinch zoom.
     public var reverseWheelDirection: Bool = false
+    /// Phrase and chikari modes: a dashed line follows the pointer to show where a click lands,
+    /// and clicks on curves count as clicks on the background (see `TimelineView.placesTimes`).
+    public var placesTimes: Bool = false
+    /// Where a click at a time would really place its thing (a division snaps to a trajectory
+    /// boundary); the guide line is drawn there. Nil result hides the guide.
+    public var timeGuideSnap: ((Double) -> Double?)? = nil
 
     public init(displayPiece: DisplayPiece? = nil,
                 spectrogram: SpectrogramData? = nil,
@@ -190,6 +196,8 @@ public struct TimelineRepresentable {
         if view.pendingPoints != c.pendingPoints { view.pendingPoints = c.pendingPoints }
         if view.wheelScrollingEnabled != c.wheelScrollingEnabled { view.wheelScrollingEnabled = c.wheelScrollingEnabled }
         if view.reverseWheelDirection != c.reverseWheelDirection { view.reverseWheelDirection = c.reverseWheelDirection }
+        if view.placesTimes != c.placesTimes { view.placesTimes = c.placesTimes }
+        view.timeGuideSnap = c.timeGuideSnap
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleDragMove = onHandleDragMove
         view.onHandleClick = onHandleClick
@@ -273,6 +281,8 @@ public struct TimeAxisRepresentable {
     public var macRuler: Bool
     public var playheadTime: Double?
     public var regionActive: Bool
+    public var onContextMenu: ((Double, Double) -> [ContextMenuItem])?
+    public var onPhraseRowClick: ((Double) -> Void)?
 
     public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(),
                 labels: [DisplayMarker] = [], timeOffset: Double = 0,
@@ -280,7 +290,11 @@ public struct TimeAxisRepresentable {
                 phraseStarts: [Double]? = nil, phrasesEnd: Double = 0, phraseDivisionColor: CGColor? = nil,
                 macRuler: Bool = false, playheadTime: Double? = nil, regionActive: Bool = false,
                 onScrub: ((Double) -> Void)? = nil,
-                onRegionChange: (((Double, Double)?) -> Void)? = nil) {
+                onRegionChange: (((Double, Double)?) -> Void)? = nil,
+                onContextMenu: ((Double, Double) -> [ContextMenuItem])? = nil,
+                onPhraseRowClick: ((Double) -> Void)? = nil) {
+        self.onContextMenu = onContextMenu
+        self.onPhraseRowClick = onPhraseRowClick
         self.macRuler = macRuler
         self.playheadTime = playheadTime
         self.regionActive = regionActive
@@ -307,6 +321,8 @@ public struct TimeAxisRepresentable {
         v.playheadTime = playheadTime
         v.regionActive = regionActive
         v.onScrub = onScrub
+        v.onContextMenu = onContextMenu
+        v.onPhraseRowClick = onPhraseRowClick
         v.onRegionChange = onRegionChange
         if !idtapRegionsEqual(v.region, region) { v.region = region }
         v.viewport = viewport

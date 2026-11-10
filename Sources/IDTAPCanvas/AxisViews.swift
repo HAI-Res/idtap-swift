@@ -80,6 +80,12 @@ public final class TimeAxisView: TimelinePlatformView {
     public var playheadTime: Double? { didSet { if playheadTime != oldValue { redraw() } } }
     /// Whether the loop is on: the Mac ruler draws the cycle bar yellow, else grey.
     public var regionActive = false { didSet { if regionActive != oldValue { redraw() } } }
+    /// Right-click: the menu for a time (time, and how many seconds 6 pt spans, for "near a
+    /// division" tests). Nil or empty: no menu.
+    public var onContextMenu: ((Double, Double) -> [ContextMenuItem])?
+    /// When set, a click in the phrase row calls this (phrase mode: add a division there)
+    /// instead of scrubbing or starting a region.
+    public var onPhraseRowClick: ((Double) -> Void)?
     /// A click without a drag scrubs; a drag selects a region.
     public var onScrub: ((Double) -> Void)?
     /// The loop / speed region, drawn as a band across the axis.
@@ -216,8 +222,50 @@ public final class TimeAxisView: TimelinePlatformView {
         drawAxis(in: ctx, flipped: true)
     }
 
+    /// The lower half of the axis, where the phrases are named (nil without a phrase row).
+    public var phraseRowRect: CGRect? {
+        guard phraseStarts?.isEmpty == false else { return nil }
+        return CGRect(x: bounds.minX, y: bounds.midY, width: bounds.width, height: bounds.height / 2)
+    }
+
+    #if canImport(AppKit)
+    private let menuTarget = ContextMenuTarget()
+
+    private func buildMenu(_ items: [ContextMenuItem]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in items {
+            if item.isSeparator { menu.addItem(.separator()); continue }
+            let mi = NSMenuItem(title: item.title, action: #selector(ContextMenuTarget.fire(_:)), keyEquivalent: "")
+            mi.target = menuTarget
+            mi.isEnabled = item.isEnabled
+            mi.state = item.isChecked ? .on : .off
+            mi.representedObject = ContextMenuTarget.Box(item.action)
+            if let children = item.children { mi.submenu = buildMenu(children); mi.action = nil }
+            menu.addItem(mi)
+        }
+        return menu
+    }
+
+    /// The items a right-click at `point` would show (the tests read them without a menu).
+    public func contextMenuItems(at point: CGPoint) -> [ContextMenuItem] {
+        guard let onContextMenu, bounds.width > 0 else { return [] }
+        return onContextMenu(viewport.time(forX: point.x, in: bounds), 6 * viewport.timeSpan / Double(bounds.width))
+    }
+
+    public override func rightMouseDown(with event: NSEvent) {
+        let items = contextMenuItems(at: convert(event.locationInWindow, from: nil))
+        guard !items.isEmpty else { return super.rightMouseDown(with: event) }
+        NSMenu.popUpContextMenu(buildMenu(items), with: event, for: self)
+    }
+    #endif
+
     public override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if let onPhraseRowClick, let row = phraseRowRect, row.contains(p) {
+            onPhraseRowClick(viewport.time(forX: p.x, in: bounds))
+            return
+        }
         guard onRegionChange != nil else {
             onScrub?(viewport.time(forX: p.x, in: bounds))
             return

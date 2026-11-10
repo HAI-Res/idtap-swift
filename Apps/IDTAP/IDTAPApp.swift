@@ -442,6 +442,88 @@ struct RootView: View {
     }
 
     #if os(macOS)
+    // IDTAP_PHRASE_TEST=<piece json>: making phrases. Right-click on the ruler offers "New Phrase
+    // Here", which adds a division; near a division it offers to remove it. In the Phrases tool a
+    // click in the ruler's phrase row adds one, a click on a curve adds one (not a selection),
+    // and a dashed guide follows the pointer. Exit 0 if every step held.
+    @MainActor static func phraseTest(window: WindowModel, doc: DocumentSession) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("phrase: \(cond ? "ok  " : "FAIL") \(step)") }
+        try? await Task.sleep(for: .milliseconds(800))
+        guard let nsw = window.nsWindow, let content = nsw.contentView else { log("phrase: no window"); exit(2) }
+        func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] { ((v as? T).map { [$0] } ?? []) + v.subviews.flatMap { all(type, in: $0) } }
+        guard let axis = all(IDTAPCanvas.TimeAxisView.self, in: content).first,
+              let tv = all(IDTAPCanvas.TimelineView.self, in: content).first else { log("phrase: no axis or timeline"); exit(2) }
+        func count() -> Int { doc.piece?.model?.phraseGrid[doc.editingTrack].count ?? 0 }
+        func starts() -> [Double] { doc.piece?.model?.phraseGrid[doc.editingTrack].map { $0.startTime ?? 0 } ?? [] }
+        let n0 = count()
+        // A time in the middle of the longest visible phrase.
+        let ss = starts() + [doc.piece?.duration ?? 0]
+        let vis = doc.viewport
+        let gaps = (0..<(ss.count - 1)).map { (ss[$0], min(ss[$0 + 1], vis.timeEnd)) }.filter { $0.1 > vis.timeStart }
+        guard let widest = gaps.max(by: { ($0.1 - $0.0) < ($1.1 - $1.0) }) else { log("phrase: no phrase in view"); exit(2) }
+        let t = (max(widest.0, vis.timeStart) + widest.1) / 2
+        let x = vis.x(forTime: t, in: axis.bounds)
+        let items = axis.contextMenuItems(at: CGPoint(x: x, y: axis.bounds.midY))
+        log("phrase: menu \(items.map(\.title))")
+        let add = items.first { $0.title.hasPrefix("New Phrase Here") }
+        check("right-click on the ruler offers New Phrase Here", add?.isEnabled == true)
+        add?.action()
+        try? await Task.sleep(for: .milliseconds(400))
+        check("it adds a phrase (\(n0) → \(count()))", count() == n0 + 1)
+        let landed = starts().first { s0 in !ss.contains { abs($0 - s0) < 1e-6 } } ?? t
+        check("the menu named where it landed (\(landed))", add?.title.contains(LCDDisplay.timeString(landed).dropLast(2)) == true)
+        let near = axis.contextMenuItems(at: CGPoint(x: vis.x(forTime: landed, in: axis.bounds) + 2, y: axis.bounds.midY))
+        let remove = near.first { $0.title.hasPrefix("Remove This Division") }
+        check("near the new division the menu offers to remove it, and not to add one", remove != nil && near.first { $0.title.hasPrefix("New Phrase") }?.isEnabled == false)
+        remove?.action()
+        try? await Task.sleep(for: .milliseconds(400))
+        check("removing joins them again (\(count()))", count() == n0)
+
+        doc.editMode = .phraseDivisions
+        try? await Task.sleep(for: .milliseconds(400))
+        check("the Phrases tool lets clicks pass the curves", tv.placesTimes)
+        if let row = axis.phraseRowRect {
+            let p = axis.convert(CGPoint(x: x, y: row.midY), to: nil)
+            if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0, windowNumber: nsw.windowNumber,
+                                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                axis.mouseDown(with: e)
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            check("a click in the phrase row adds a phrase (\(count()))", count() == n0 + 1)
+            doc.undo()
+            try? await Task.sleep(for: .milliseconds(400))
+        } else { check("the ruler has a phrase row", false) }
+        // A click right on a curve, away from any division.
+        let divisionXs = starts().map { vis.x(forTime: $0, in: tv.bounds) }
+        if let traj = doc.piece?.display.trajectories.first(where: { tr in
+                   guard !tr.isSilent, let pt = tr.points.dropFirst(tr.points.count / 2).first, vis.containsTime(pt.t) else { return false }
+                   let px = vis.x(forTime: pt.t, in: tv.bounds)
+                   return divisionXs.allSatisfy { abs($0 - px) > 12 } }),
+           let pt = traj.points.dropFirst(traj.points.count / 2).first {
+            let point = CGPoint(x: vis.x(forTime: pt.t, in: tv.bounds), y: vis.y(forLogFreq: pt.lf, in: tv.bounds))
+            let before = count()
+            doc.selection = []
+            tv.performClick(at: point)
+            try? await Task.sleep(for: .milliseconds(400))
+            check("a click on a curve adds a phrase (\(before) → \(count())) and selects nothing (\(doc.selection.count))", count() == before + 1 && doc.selection.isEmpty)
+            // Somewhere between two divisions (over one the guide hides: a click there removes it).
+            let xs = starts().map { vis.x(forTime: $0, in: tv.bounds) }.filter { $0 > 0 && $0 < tv.bounds.width }
+            let gx = stride(from: CGFloat(20), to: tv.bounds.width - 20, by: 7).first { g in xs.allSatisfy { abs($0 - g) > 20 } } ?? 20
+            tv.moveTimeGuide(to: CGPoint(x: gx, y: tv.bounds.midY))
+            check("a dashed guide follows the pointer", tv.timeGuideShown)
+            tv.moveTimeGuide(to: CGPoint(x: xs.first ?? 0, y: tv.bounds.midY))
+            check("over a division it hides (a click there removes the division)", !tv.timeGuideShown)
+            doc.undo()
+        } else { check("found a curve to click", false) }
+        doc.editMode = .select
+        try? await Task.sleep(for: .milliseconds(300))
+        tv.moveTimeGuide(to: CGPoint(x: 50, y: 50))
+        check("no guide in the Select tool", !tv.timeGuideShown)
+        exit(ok ? 0 : 1)
+    }
+
     // IDTAP_NUMBER_TEST: the inspector's number boxes. A trajectory
     // made a vibrato shows Rate / Extent / Offset boxes; scrolling over Rate steps it (Shift ×10),
     // typing a value and pressing Return sets it (clamped), ↑ while typing steps it; a sloped
@@ -808,6 +890,12 @@ struct RootView: View {
                 for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
                 if let ldoc = window.document { Self.dotSweep(doc: ldoc) }
                 exit(2)
+            }
+            if let path = env["IDTAP_PHRASE_TEST"], let item = app.local.importFiles([URL(fileURLWithPath: path)]).imported.first {
+                await window.open(item.summary)
+                for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                if let ldoc = window.document { await Self.phraseTest(window: window, doc: ldoc) }
+                log("phrase: could not open \(path)"); exit(2)
             }
             if let path = env["IDTAP_NUMBER_TEST"], let item = app.local.importFiles([URL(fileURLWithPath: path)]).imported.first {
                 await window.open(item.summary)
