@@ -105,15 +105,61 @@ struct VerticalSliderColumn: View {
             if let toggle {
                 Toggle("", isOn: toggle).toggleStyle(.checkbox).labelsHidden().disabled(disabled)
             }
-            Slider(value: $value, in: range)
-                .frame(width: 104)
-                .rotationEffect(.degrees(-90))          // static rotation, no animation
-                .frame(width: 24, height: 104)
+            slider
                 .disabled(disabled || (toggle.map { !$0.wrappedValue } ?? false))
             Text(readout).font(.system(size: 11, design: .monospaced)).foregroundStyle(WebTheme.secondaryText)
         }
     }
+
+    @ViewBuilder private var slider: some View {
+        #if os(macOS)
+        // A rotated SwiftUI Slider draws vertically but takes no clicks on macOS (issue #6), so
+        // the vertical slider is AppKit's own.
+        VerticalNSSlider(value: $value, range: range)
+            .frame(width: 24, height: 104)
+        #else
+        Slider(value: $value, in: range)
+            .frame(width: 104)
+            .rotationEffect(.degrees(-90))
+            .frame(width: 24, height: 104)
+        #endif
+    }
 }
+
+#if os(macOS)
+import AppKit
+
+/// A native vertical NSSlider: continuous while dragging, enabled per SwiftUI's `.disabled`.
+struct VerticalNSSlider: NSViewRepresentable {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSSlider {
+        let s = NSSlider(value: value, minValue: range.lowerBound, maxValue: range.upperBound,
+                         target: context.coordinator, action: #selector(Coordinator.changed(_:)))
+        s.isVertical = true
+        s.isContinuous = true
+        s.controlSize = .small
+        return s
+    }
+
+    func updateNSView(_ s: NSSlider, context: Context) {
+        context.coordinator.parent = self
+        if s.minValue != range.lowerBound { s.minValue = range.lowerBound }
+        if s.maxValue != range.upperBound { s.maxValue = range.upperBound }
+        if s.doubleValue != value { s.doubleValue = value }
+        s.isEnabled = context.environment.isEnabled
+    }
+
+    final class Coordinator: NSObject {
+        var parent: VerticalNSSlider
+        init(_ parent: VerticalNSSlider) { self.parent = parent }
+        @objc func changed(_ s: NSSlider) { parent.value = s.doubleValue }
+    }
+}
+#endif
 
 struct DisplayPanel: View {
     @Bindable var document: DocumentSession
