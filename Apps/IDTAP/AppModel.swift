@@ -135,6 +135,24 @@ final class AppModel {
 
     func isOwner(_ s: TranscriptionSummary) -> Bool { user != nil && s.userID == user?.uid }
 
+    // MARK: Recordings on swara.studio
+
+    /// The recordings on swara.studio this account can open (`canView`), for New Transcription's
+    /// "From swara.studio…". Newest-looking first is not knowable from the metadata, so by title.
+    func viewableRecordings() async throws -> [RecordingSummary] {
+        guard let real = realClient else { throw CocoaError(.featureUnsupported) }
+        return try await real.audioRecordings().filter(\.canView)
+            .sorted {
+                $0.title.trimmingCharacters(in: .whitespaces)
+                    .localizedCaseInsensitiveCompare($1.title.trimmingCharacters(in: .whitespaces)) == .orderedAscending
+            }
+    }
+
+    /// The audio of a swara.studio recording, downloaded into the media cache (once).
+    func recordingAudio(id: String, progress: ((Double) -> Void)? = nil) async throws -> URL {
+        try await client.media(audioID: id, progress: progress).audioURL
+    }
+
     func loadEditableCollections() async {
         guard let real = realClient else { return }
         editableCollections = (try? await real.editableCollections()) ?? []

@@ -79,7 +79,8 @@ prompt; your edits are still kept as a draft, but saving first is safer.)
   Transcription…, ⌥⌘N) asks for a title, raga, instrument, Sa and either a length or a
   recording from your Mac, and opens it, empty, ready to draw. It is saved on this Mac; add or
   replace its recording later with the inspector's **Recording** section (File ▸ Add
-  Recording…).
+  Recording…). **From swara.studio…** uses a recording already on swara.studio instead (signed
+  in): the transcription names it and opens with the server's recording and spectrogram.
 - **Transcribe a recording with the model** (File ▸ Transcribe Recording…, ⌥⇧⌘N, or the
   New Transcription sheet's box, for Vocal (M)/(F)): the trajectory model (`rg_world_tx`)
   transcribes your recording on this Mac, about half a minute per minute of singing, and opens
