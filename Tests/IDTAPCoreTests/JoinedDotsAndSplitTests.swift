@@ -24,6 +24,7 @@ final class JoinedDotsAndSplitTests: XCTestCase {
     func testDraggingAJoinedEndMovesTheNeighbourToo() throws {
         var piece = joinedPiece()
         let g = piece.trajectory(at: loc(0))!.logFreqs[1]
+        let r = piece.trajectory(at: loc(2))!.logFreqs[1]
         let t = piece.dragDotTimes(at: loc(0))[1]
         // A small move (well under the 0.05 neighbour-snap distance) still moves the joint.
         try piece.moveDragDot(at: loc(0), dot: 1, time: t, logFreq: g + 0.02, options: joined)
@@ -31,7 +32,8 @@ final class JoinedDotsAndSplitTests: XCTestCase {
         // The fixed note after it moves whole, and stays joined to the bend after it.
         XCTAssertEqual(piece.trajectory(at: loc(1))!.logFreqs.first!, g + 0.02, accuracy: 1e-9)
         XCTAssertEqual(piece.trajectory(at: loc(1))!.logFreqs.last!, g + 0.02, accuracy: 1e-9)
-        XCTAssertEqual(piece.trajectory(at: loc(2))!.logFreqs[0], g, accuracy: 1e-9, "only the touching neighbour moves")
+        XCTAssertEqual(piece.trajectory(at: loc(2))!.logFreqs[0], g + 0.02, accuracy: 1e-9, "the bend after the fixed note follows it")
+        XCTAssertEqual(piece.trajectory(at: loc(2))!.logFreqs[1], r, accuracy: 1e-9, "its far end stays")
         assertSettled(piece)
     }
 
@@ -92,6 +94,18 @@ final class JoinedDotsAndSplitTests: XCTestCase {
         XCTAssertTrue(piece.joinedNeighbours(at: loc(0), dot: 0).isEmpty)
         try piece.moveDragDot(at: loc(0), dot: 0, time: 0, logFreq: s + 0.1, options: joined)
         XCTAssertEqual(piece.trajectory(at: loc(1))!.logFreqs[0], piece.trajectory(at: loc(0))!.logFreqs[1], accuracy: 1e-9)
+    }
+
+    /// The Pluck checkbox: on adds a pluck at the start, off removes only a pluck.
+    func testPluckOnAndOff() throws {
+        var piece = joinedPiece()
+        try piece.setPluck(at: loc(0), true)
+        XCTAssertEqual(piece.trajectory(at: loc(0))!.articulations["0.00"]?.name, "pluck")
+        try piece.setPluck(at: loc(0), false)
+        XCTAssertNil(piece.trajectory(at: loc(0))!.articulations["0.00"])
+        piece.phraseGrid[0][0].trajectoryGrid[0][0].articulations["0.00"] = Articulation(name: "slide")
+        try piece.setPluck(at: loc(0), false)
+        XCTAssertEqual(piece.trajectory(at: loc(0))!.articulations["0.00"]?.name, "slide", "a slide is not a pluck")
     }
 
     func testSplitASimpleMultipleIntoSeparateBends() throws {

@@ -40,13 +40,15 @@ public enum LocalAnalysis {
 
     // MARK: Decoding
 
-    /// The whole file as mono Float samples at `sampleRate`.
+    /// The whole file as mono Float samples at `sampleRate`: every channel converted to that
+    /// rate, then averaged sample by sample (a stereo file's channels are mixed, not dropped).
     public static func monoSamples(of url: URL, sampleRate: Double) throws -> [Float] {
         let file: AVAudioFile
         do { file = try AVAudioFile(forReading: url) } catch { throw Failure.unreadable(error.localizedDescription) }
         let inFormat = file.processingFormat
         guard file.length > 0 else { throw Failure.empty }
-        guard let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+        let channels = max(1, inFormat.channelCount)
+        guard let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: channels, interleaved: false),
               let converter = AVAudioConverter(from: inFormat, to: outFormat) else { throw Failure.unreadable("no converter") }
         converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
         let chunk: AVAudioFrameCount = 1 << 16
@@ -66,7 +68,18 @@ public enum LocalAnalysis {
                 inStatus.pointee = .haveData
                 return inBuf
             }
-            if let p = buf.floatChannelData?[0], buf.frameLength > 0 { out.append(contentsOf: UnsafeBufferPointer(start: p, count: Int(buf.frameLength))) }
+            if let data = buf.floatChannelData, buf.frameLength > 0 {
+                let n = Int(buf.frameLength), c = Int(channels)
+                if c == 1 {
+                    out.append(contentsOf: UnsafeBufferPointer(start: data[0], count: n))
+                } else {
+                    var mix = [Float](repeating: 0, count: n)
+                    for ch in 0..<c { vDSP_vadd(mix, 1, data[ch], 1, &mix, 1, vDSP_Length(n)) }
+                    var scale = 1 / Float(c)
+                    vDSP_vsmul(mix, 1, &scale, &mix, 1, vDSP_Length(n))
+                    out.append(contentsOf: mix)
+                }
+            }
             if status == .error { throw Failure.unreadable(err?.localizedDescription ?? "conversion failed") }
             if status == .endOfStream || (finished && buf.frameLength == 0) { break }
         }
@@ -228,7 +241,10 @@ public enum LocalAnalysis {
     public static func pitch(samples x: [Float], threshold: Float = yinThreshold, foldOctaves: Bool = true) -> (hz: [Float], frameSeconds: Double) {
         let sr = pitchRate, w = pitchWindow
         let tauMin = Int(sr / maxHz), tauMax = Int((sr / minHz).rounded(.up))
-        let frames = max(0, (x.count - w - tauMax) / pitchHop + 1)
+        // Too short for one full window plus the longest lag: no frames (integer division
+        // truncates toward zero, so the subtraction alone would give one frame here).
+        guard x.count >= w + tauMax else { return ([], Double(pitchHop) / sr) }
+        let frames = (x.count - w - tauMax) / pitchHop + 1
         guard frames > 0 else { return ([], Double(pitchHop) / sr) }
         // prefix sums of squares, for each window's energy
         var cum = [Double](repeating: 0, count: x.count + 1)

@@ -47,7 +47,37 @@ final class LocalLibrary {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    init() { reload() }
+    init() {
+        reload()
+        watchFolder()
+    }
+
+    /// Every window's library reads `items`, so they all follow the folder: a save (written
+    /// atomically, which renames into the folder), an import, a trash, or a change made in the
+    /// Finder reloads the list, coalesced over a short delay.
+    @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var reloadPending = false
+
+    private func watchFolder() {
+        let fd = open(Self.folder.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.reloadPending else { return }
+                self.reloadPending = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.reloadPending = false
+                        self?.reload()
+                    }
+                }
+            }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watcher = source
+    }
 
     // MARK: Listing
 
@@ -266,16 +296,28 @@ final class LocalLibrary {
         recording.deletingLastPathComponent().appendingPathComponent(recording.lastPathComponent + ".voice.json")
     }
 
-    /// Copy an audio file in as a local transcription's recording (replacing any earlier one)
-    /// and return the copy.
+    enum RecordingError: Error, LocalizedError {
+        case alreadyAttached(String)
+        var errorDescription: String? {
+            switch self {
+            case .alreadyAttached(let name):
+                return "It already has a recording (\(name)). A transcription's recording can't be replaced; make a new transcription for another recording."
+            }
+        }
+    }
+
+    /// Copy an audio file in as a local transcription's recording and return the copy. A
+    /// transcription gets its recording once: its timings were made against that audio, so a
+    /// replacement is refused (make a new transcription instead).
     @discardableResult
     nonisolated static func attachRecording(_ audio: URL, toFile file: URL) throws -> URL {
         let scoped = audio.startAccessingSecurityScopedResource()
         defer { if scoped { audio.stopAccessingSecurityScopedResource() } }
         var index: [String: String] = (try? Data(contentsOf: recordingsIndexURL))
             .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
-        if let old = index[file.lastPathComponent] {
-            try? FileManager.default.trashItem(at: recordingsFolder.appendingPathComponent(old), resultingItemURL: nil)
+        if let old = index[file.lastPathComponent],
+           FileManager.default.fileExists(atPath: recordingsFolder.appendingPathComponent(old).path) {
+            throw RecordingError.alreadyAttached(old)
         }
         let dest = freeName(for: file.deletingPathExtension().lastPathComponent, in: recordingsFolder,
                             ext: audio.pathExtension.isEmpty ? "audio" : audio.pathExtension.lowercased())
@@ -291,13 +333,38 @@ final class LocalLibrary {
 
     // MARK: Changes
 
-    /// Move a file to the Trash (recoverable from there).
+    /// Move a file to the Trash (recoverable from there), with everything kept under its file
+    /// name: its recording (and that recording's voice preset and location label) goes to the
+    /// Trash too, and its upload record, model-run link and draft are dropped. A later file
+    /// given the same name (`freeName` hands it out again) then starts clean instead of
+    /// inheriting the old recording, draft or model run. The caller makes sure the file is not
+    /// open in a window.
     func moveToTrash(_ item: Item) throws {
+        let name = item.url.lastPathComponent
         try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
         var index = Self.readIndex()
-        index[item.url.lastPathComponent] = nil
+        index[name] = nil
         Self.writeIndex(index)
+        Self.trashRecording(ofFile: name)
+        ModelOutputStore.forget(transcriptionFile: name)
+        DocumentSession.discardDraft(forID: Self.id(for: item.url))
         reload()
+    }
+
+    private nonisolated static func trashRecording(ofFile name: String) {
+        var index: [String: String] = (try? Data(contentsOf: recordingsIndexURL))
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        guard let rec = index.removeValue(forKey: name) else { return }
+        let url = recordingsFolder.appendingPathComponent(rec)
+        let fm = FileManager.default
+        for u in [url, voicePresetURL(for: url)] where fm.fileExists(atPath: u.path) {
+            try? fm.trashItem(at: u, resultingItemURL: nil)
+        }
+        var locations = readLocations()
+        if locations.removeValue(forKey: rec) != nil, let data = try? JSONEncoder().encode(locations) {
+            try? data.write(to: locationsIndexURL, options: .atomic)
+        }
+        if let data = try? JSONEncoder().encode(index) { try? data.write(to: recordingsIndexURL, options: .atomic) }
     }
 
     func markUploaded(_ item: Item, as id: String) {

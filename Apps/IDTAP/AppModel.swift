@@ -182,10 +182,35 @@ final class AppModel {
         } catch { lastError = "Visibility change failed: \(error)" }
     }
 
+    /// Delete an online piece. Refused while a window has it open (delete it from that window
+    /// instead, which closes it first).
     func delete(_ s: TranscriptionSummary) async {
         guard let real = realClient else { return }
-        do { _ = try await real.deleteTranscription(id: s.id); await refreshLibrary() }
-        catch { lastError = "Delete failed: \(error)" }
+        if window(showing: s.id) != nil { lastError = Self.openElsewhere(s.title); return }
+        do {
+            _ = try await real.deleteTranscription(id: s.id)
+            DocumentSession.discardDraft(forID: s.id)
+            forgetRecent(s.id)
+            await refreshLibrary()
+        } catch { lastError = "Delete failed: \(error)" }
+    }
+
+    /// Move a file on this Mac to the Trash. Refused while a window has it open (its edits
+    /// could then never be saved); delete it from that window instead. Every window's library
+    /// shares `local`, so the row goes from all of them at once.
+    @discardableResult
+    func trashLocal(_ item: LocalLibrary.Item) -> Bool {
+        if window(showing: item.id) != nil { lastError = Self.openElsewhere(item.summary.title); return false }
+        do { try local.moveToTrash(item) } catch {
+            lastError = "Could not move it to the Trash: \(error.localizedDescription)"
+            return false
+        }
+        forgetRecent(item.id)
+        return true
+    }
+
+    static func openElsewhere(_ title: String) -> String {
+        "“\(title)” is open in a window. Close it first, or delete it from that window (File ▸ Move to Trash… or Delete…)."
     }
 
     func add(_ s: TranscriptionSummary, toCollection c: CollectionSummary) async {
@@ -233,6 +258,13 @@ final class AppModel {
         guard let data = UserDefaults.standard.data(forKey: recentKey),
               let list = try? JSONDecoder().decode([TranscriptionSummary].self, from: data) else { return [] }
         return list
+    }
+
+    /// A piece that is gone (deleted, or its file trashed) leaves the recent list.
+    func forgetRecent(_ id: String) {
+        guard recent.contains(where: { $0.id == id }) else { return }
+        recent.removeAll { $0.id == id }
+        if let data = try? JSONEncoder().encode(recent) { UserDefaults.standard.set(data, forKey: Self.recentKey) }
     }
 
     func noteRecent(_ summary: TranscriptionSummary) {

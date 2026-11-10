@@ -45,6 +45,13 @@ def runs(lib):
     p = os.path.join(lib, '.recordings.json')
     if os.path.exists(p):
         rec_index = json.load(open(p))
+    # The app maps each transcription file to the run it came from, and drops the entry when
+    # the file is trashed; a file name reused later by an unrelated transcription is then not
+    # this run's edited half.
+    run_of = {}
+    p = os.path.join(lib, '.model_outputs.json')
+    if os.path.exists(p):
+        run_of = json.load(open(p))
     rows = []
     for rid in sorted(os.listdir(out_dir)):
         d = os.path.join(out_dir, rid)
@@ -53,10 +60,10 @@ def runs(lib):
             continue
         prov = json.load(open(pp))
         piece = os.path.join(lib, prov['transcription_file'])
-        piece = piece if os.path.exists(piece) else None
+        piece = piece if os.path.exists(piece) and run_of.get(prov['transcription_file']) == prov['run_id'] else None
         audio = None
         a = prov.get('audio', {})
-        if prov['transcription_file'] in rec_index:
+        if piece is not None and prov['transcription_file'] in rec_index:
             cand = os.path.join(lib, 'Recordings', rec_index[prov['transcription_file']])
             audio = cand if os.path.exists(cand) else None
         if audio is None and a.get('audio_id'):
@@ -66,6 +73,8 @@ def runs(lib):
             audio = a['path_at_transcription']
         if piece is None:
             status = 'transcription deleted'
+        elif not prov.get('transcription_sha1_at_import'):
+            status = 'unknown (no import hash)'   # can't tell edited from not; never exported as a pair
         elif sha1(piece) == prov.get('transcription_sha1_at_import'):
             status = 'not edited yet'
         else:

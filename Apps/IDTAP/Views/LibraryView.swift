@@ -17,6 +17,8 @@ struct LibraryView: View {
     @State private var deleteTarget: TranscriptionSummary?
     @State private var uploadTarget: LocalLibrary.Item?
     @State private var trashTarget: LocalLibrary.Item?
+    /// A piece the user asked to delete that is open in a window: say so instead.
+    @State private var openTarget: TranscriptionSummary?
     @State private var newTitle = ""
     @State private var query = ""
     @AppStorage("studio.swara.idtap.librarySearchRegex") private var regex = false
@@ -117,11 +119,21 @@ struct LibraryView: View {
                 let item = trashTarget
                 if let item {
                     if selection == item.id { selection = nil }
-                    do { try model.local.moveToTrash(item) } catch { model.lastError = "Could not move it to the Trash: \(error.localizedDescription)" }
+                    model.trashLocal(item)
                 }
             }
             Button("Cancel", role: .cancel) { trashTarget = nil }
-        } message: { Text("You can get it back from the Trash. Anything uploaded to swara.studio is not affected.") }
+        } message: { Text("You can get it back from the Trash, with its recording. Anything uploaded to swara.studio is not affected.") }
+        .alert("“\(openTarget?.title ?? "")” is open in a window",
+               isPresented: Binding(get: { openTarget != nil }, set: { if !$0 { openTarget = nil } })) {
+            Button("Show Window") {
+                if let s = openTarget { model.window(showing: s.id)?.bringToFront() }
+                openTarget = nil
+            }
+            Button("OK", role: .cancel) { openTarget = nil }
+        } message: {
+            Text("Close it first, or delete it from that window with File ▸ Move to Trash… (or Delete… for a piece on swara.studio).")
+        }
         .onChange(of: model.librarySource) { selection = nil }
         .sheet(isPresented: Binding(get: { window.showNewTranscription }, set: { window.showNewTranscription = $0 })) {
             NewTranscriptionSheet()
@@ -288,8 +300,8 @@ struct LibraryView: View {
     /// Delete (or, for a file on this Mac, move to the Trash) after asking. Online pieces only
     /// their owner can delete.
     private func requestDelete(_ row: LibraryRow) {
-        if let item = row.localItem { trashTarget = item }
-        else if model.isOwner(row.summary) { deleteTarget = row.summary }
+        if let item = row.localItem { askToTrash(item) }
+        else if model.isOwner(row.summary) { askToDelete(row.summary) }
         else {
             #if os(macOS)
             NSSound.beep()
@@ -311,7 +323,7 @@ struct LibraryView: View {
             Button("Make Private") { Task { await model.setPublicView(row, false) } }
         }
         Divider()
-        Button("Delete…", role: .destructive) { deleteTarget = row }
+        Button("Delete…", role: .destructive) { askToDelete(row) }
             .disabled(!model.isOwner(row))
             .help(model.isOwner(row) ? "" : "Only the owner can delete it")
         if !model.editableCollections.isEmpty {
@@ -338,7 +350,17 @@ struct LibraryView: View {
         #if os(macOS)
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
         #endif
-        Button("Move to Trash…", role: .destructive) { trashTarget = item }
+        Button("Move to Trash…", role: .destructive) { askToTrash(item) }
+    }
+
+    /// A piece open in a window can't be deleted from the library: its edits could never be
+    /// saved. Close it, or delete it from that window.
+    private func askToTrash(_ item: LocalLibrary.Item) {
+        if model.window(showing: item.id) != nil { openTarget = item.summary } else { trashTarget = item }
+    }
+
+    private func askToDelete(_ s: TranscriptionSummary) {
+        if model.window(showing: s.id) != nil { openTarget = s } else { deleteTarget = s }
     }
 
     // MARK: Actions

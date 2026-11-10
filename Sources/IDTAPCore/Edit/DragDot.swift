@@ -320,8 +320,26 @@ public extension Piece {
     /// first and the previous one ends here on the same pitch; the next one, likewise for the
     /// last dot. Same string only; across a phrase division too (the line is drawn joined).
     /// A fixed note or a vibrato has one pitch for the whole note, so either of its dots moves
-    /// it whole, and both of its joined neighbours follow.
+    /// it whole, and both of its joined neighbours follow. That carries on through it: a fixed
+    /// note that follows brings its own joined neighbour on the far side along, so bend → fixed
+    /// → bend stays one line when the first bend's end is dragged.
     func joinedNeighbours(at loc: TrajectoryLocation, dot idx: Int) -> [JoinedNeighbour] {
+        var out = directlyJoinedNeighbours(at: loc, dot: idx)
+        var seen = Set([loc] + out.map(\.loc))
+        var i = 0
+        while i < out.count {
+            if let n = trajectory(at: out[i].loc), n.id == 0 || n.id == 13 {
+                for far in directlyJoinedNeighbours(at: out[i].loc, dot: 0) where !seen.contains(far.loc) {
+                    seen.insert(far.loc)
+                    out.append(far)
+                }
+            }
+            i += 1
+        }
+        return out
+    }
+
+    private func directlyJoinedNeighbours(at loc: TrajectoryLocation, dot idx: Int) -> [JoinedNeighbour] {
         guard let traj = trajectory(at: loc), traj.id != 12, !traj.pitches.isEmpty else { return [] }
         let start = absoluteStart(of: loc), end = start + traj.durTot
         let lfs = traj.logFreqs

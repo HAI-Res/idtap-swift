@@ -100,6 +100,33 @@ final class LocalAnalysisTests: XCTestCase {
         XCTAssertEqual(r.melograph.chunks[0].map(\.lf).sorted()[r.melograph.chunks[0].count / 2], log2(220), accuracy: 0.005)
     }
 
+    /// A voice on the right channel only is still heard: the channels are averaged, not dropped.
+    func testStereoChannelsAreMixedNotDropped() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("analysis-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: fmt.settings)
+            let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 44100)!
+            buf.frameLength = 44100
+            for i in 0..<Int(buf.frameLength) {
+                buf.floatChannelData![0][i] = 0
+                buf.floatChannelData![1][i] = 0.4 * Float(sin(2 * .pi * 220 * Double(i) / 44100))
+            }
+            try file.write(from: buf)
+        }
+        let x = try LocalAnalysis.monoSamples(of: url, sampleRate: 11025)
+        let peak = x.dropFirst(100).dropLast(100).map(abs).max() ?? 0
+        XCTAssertEqual(peak, 0.2, accuracy: 0.02)                            // (0 + 0.4) / 2
+    }
+
+    /// Shorter than one window plus the longest lag: no frames, and no out-of-bounds read.
+    func testPitchOfAVeryShortInputIsEmpty() {
+        for n in [0, 10, 551, 700, 805] {
+            XCTAssertTrue(LocalAnalysis.pitch(samples: [Float](repeating: 0.1, count: n)).hz.isEmpty, "\(n) samples")
+        }
+    }
+
     func testTenMinutesTakesSeconds() {
         let minutes = 10.0
         let cq = tone([196, 392, 588], seconds: minutes * 60, rate: LocalAnalysis.cqRate, amp: 0.1)

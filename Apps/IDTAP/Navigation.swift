@@ -84,6 +84,8 @@ final class WindowModel: Identifiable {
     var showNewTranscription = false
     /// The sheet comes up for File ▸ Transcribe Recording…: model box ticked, file panel open.
     var newTranscriptionWithModel = false
+    /// File ▸ Move to Trash… / Delete… on the open piece is asking for confirmation.
+    var confirmDeleteOpenPiece = false
     #if os(macOS)
     /// The AppKit window, set when the view lands in it.
     @ObservationIgnored weak var nsWindow: NSWindow?
@@ -119,6 +121,26 @@ final class WindowModel: Identifiable {
         #if os(macOS)
         nsWindow?.makeKeyAndOrderFront(nil)
         #endif
+    }
+
+    /// What File ▸ Move to Trash… / Delete… would do to the open piece: trash its file on this
+    /// Mac, or delete it from swara.studio (owner only); nil when neither applies.
+    var deleteOpenPieceVerb: String? {
+        guard let s = document?.summary, !DemoPiece.isDemo(s.id) else { return nil }
+        if app.local.items.contains(where: { $0.id == s.id }) { return "Move to Trash" }
+        return app.isOwner(s) ? "Delete" : nil
+    }
+
+    /// Delete the piece this window shows, from its open state: close it here (unsaved edits
+    /// go with it), drop it from this window's history, remove it, and show the library.
+    func deleteOpenPiece() async {
+        guard deleteOpenPieceVerb != nil, let s = document?.summary else { return }
+        let item = app.local.items.first { $0.id == s.id }
+        closeDocument()
+        let isThis: (Page) -> Bool = { if case .piece(let p) = $0 { return p.id == s.id }; return false }
+        backStack.removeAll(where: isThis)
+        forwardStack.removeAll(where: isThis)
+        if let item { app.trashLocal(item) } else { await app.delete(s) }
     }
 
     /// Back to the library with no history (after signing out).

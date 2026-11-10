@@ -79,6 +79,10 @@ final class DocumentSession {
     var pendingPoints: [TrajectoryPoint] = []
     /// Shape id used when committing pending points (Trajectory.names index).
     var drawShapeID: Int = 1
+    /// The Pluck / Dampen checkboxes when nothing is selected: what a newly drawn sitar
+    /// trajectory gets (the web's internalPluckBool, on by default; dampen off).
+    var drawPluck = true
+    var drawDampen = false
     var clipboard: TrajectoryClipboard?
     var editMode: EditMode = .select
     /// Track that background clicks and insertions apply to.
@@ -215,7 +219,12 @@ final class DocumentSession {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
-    private var draftURL: URL { Self.draftsDir.appendingPathComponent(summary.id.replacingOccurrences(of: "/", with: "_") + ".json") }
+    private static func draftURL(forID id: String) -> URL {
+        draftsDir.appendingPathComponent(id.replacingOccurrences(of: "/", with: "_") + ".json")
+    }
+    private var draftURL: URL { Self.draftURL(forID: summary.id) }
+    /// Drop the draft of a piece that is not open (its file went to the Trash, say).
+    static func discardDraft(forID id: String) { try? FileManager.default.removeItem(at: draftURL(forID: id)) }
     /// True when a draft exists that is newer than the copy this document was loaded from.
     var hasDraft: Bool {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: draftURL.path),
@@ -611,6 +620,8 @@ final class DocumentSession {
         let track = editingTrack, id = drawShapeID
         var opts = NewTrajectoryOptions()
         opts.stringIdx = editingString
+        opts.pluck = drawPluck
+        opts.dampen = drawDampen
         var made: TrajectoryLocation? = nil
         applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
         if made != nil {
@@ -620,6 +631,15 @@ final class DocumentSession {
     }
 
     func clearPendingPoints() { pendingPoints = [] }
+
+    /// Escape: out of whatever is going on, in one press. Drops pending Draw points, the
+    /// selected dot and the selection, and returns to the Select tool.
+    func escapeKey() {
+        pendingPoints = []
+        selectedDot = nil
+        selection = []
+        if editMode != .select { editMode = .select }
+    }
 
     /// The loop as the canvas draws it.
     var loopRegion: (Double, Double)? { loopEnabled && loopEnd > loopStart ? (loopStart, loopEnd) : nil }
@@ -726,6 +746,12 @@ final class DocumentSession {
     func setDampenSelected(_ on: Bool) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
         applyEdit("Dampen", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setDampen(at: loc, on) }
+    }
+
+    /// pluckBoolEmit: a pluck at the start of the trajectory, or none.
+    func setPluckSelected(_ on: Bool) {
+        guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
+        applyEdit("Pluck", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setPluck(at: loc, on) }
     }
 
     func setVowelSelected(_ v: String) {
@@ -1357,12 +1383,16 @@ final class DocumentSession {
         }
     }
 
-    /// Add (or replace) the recording of a transcription on this Mac: the audio file is copied
+    /// Add the recording of a transcription on this Mac that has none: the audio file is copied
     /// in beside it, plays at once, and the transcription grows to the recording's length if it
-    /// is shorter (an undoable edit; ⌘S saves it).
+    /// is shorter (an undoable edit; ⌘S saves it). A recording once attached is not replaced.
     func addRecording(from audio: URL) async {
         guard let file = localFileURL else {
             lastEditMessage = "Recordings can be added to transcriptions on this Mac."
+            return
+        }
+        guard recordingFileName == nil else {
+            lastEditMessage = "This transcription already has its recording; it can't be replaced."
             return
         }
         do {

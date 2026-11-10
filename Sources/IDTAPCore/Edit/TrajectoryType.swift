@@ -147,6 +147,22 @@ public extension Piece {
         phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx].vibObj = vibObj
     }
 
+    /// pluckBoolEmit: a pluck at the start of the trajectory, or none. Turning it on leaves
+    /// whatever articulation is already at the start (as the web does); turning it off removes
+    /// only a pluck, never a consonant or a hammer-on/off or slide.
+    mutating func setPluck(at loc: TrajectoryLocation, _ pluck: Bool) throws {
+        _ = try requireTrajectory(at: loc)
+        let arts = phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx].articulations
+        if pluck {
+            if arts["0.00"] == nil {
+                phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx].articulations["0.00"] =
+                    Articulation(name: "pluck", stroke: "d", strokeNickname: "da")
+            }
+        } else if arts["0.00"]?.name == "pluck" {
+            phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx].articulations.removeValue(forKey: "0.00")
+        }
+    }
+
     /// dampenEmit: a dampen articulation at the end of the trajectory, or none.
     mutating func setDampen(at loc: TrajectoryLocation, _ dampen: Bool) throws {
         _ = try requireTrajectory(at: loc)

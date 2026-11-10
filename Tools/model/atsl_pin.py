@@ -95,7 +95,10 @@ def update(home, repo, commit, yes):
         subprocess.run(['rsync', '-a', CKPT_REMOTE, ck], check=True)
     sha = MP.sha1_file(ck)
     if sha != CKPT_SHA1:
-        print(f'WARNING: checkpoint sha1 {sha} is not the expected {CKPT_SHA1}')
+        # Never pin a checkpoint that isn't the expected one: `verify` would pass from then on.
+        print(f'error: checkpoint {ck} has sha1 {sha}, not the expected {CKPT_SHA1}.\n'
+              f'Move it away and run update again to copy it fresh from {CKPT_REMOTE}.', file=sys.stderr)
+        return 1
     env = dict(os.environ, UV_PROJECT_ENVIRONMENT=os.path.join(a, '.venv'))
     subprocess.run(['uv', 'sync', '-q', '--frozen', '--extra', 'dev'], cwd=os.path.join(a, 'code'), env=env, check=True)
     pin = dict(repo='github.com/HAI-Res/autotranscribe-synth-loss', commit=full,

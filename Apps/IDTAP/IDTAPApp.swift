@@ -75,7 +75,7 @@ struct EditorCommands: Commands {
                 guard let doc = document, let url = RecordingPicker.choose() else { return }
                 Task { await doc.addRecording(from: url) }
             }
-            .disabled(document?.localFileURL == nil)
+            .disabled(document?.localFileURL == nil || document?.recordingFileName != nil)
             Button("Import Transcription…") {
                 // Into "On this Mac"; the window in front shows it (a new window if none).
                 guard let urls = LibraryImport.chooseFiles() else { return }
@@ -130,6 +130,9 @@ struct EditorCommands: Commands {
             Button("Save") { Task { await document?.save() } }
                 .keyboardShortcut("s", modifiers: [.command])
                 .disabled(!(document?.canSave ?? false))
+            Divider()
+            Button((window?.deleteOpenPieceVerb ?? "Move to Trash") + "…") { window?.confirmDeleteOpenPiece = true }
+                .disabled(window?.deleteOpenPieceVerb == nil)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { TextFocus.route(text: { $0.undoManager?.undo() }) { document?.undo() } }
@@ -171,7 +174,7 @@ struct EditorCommands: Commands {
                 .keyboardShortcut(.tab, modifiers: [.shift])
                 .disabled(document == nil)
             Divider()
-            Button("Clear Selection / Points") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.selection = []; document?.clearPendingPoints() } }
+            Button("Escape: Clear Selection, Back to Select") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.escapeKey() } }
                 .keyboardShortcut(.escape, modifiers: [])
         }
         CommandMenu("Transport") {
@@ -1039,6 +1042,16 @@ struct RootView: View {
             Button("Cancel", role: .cancel) { window.cancelNavigation() }
         } message: {
             Text("Your edits are kept as a draft on this Mac and offered again when you reopen the piece.")
+        }
+        .alert("\(window.deleteOpenPieceVerb ?? "Delete") “\(window.document?.summary.title ?? "")”?",
+               isPresented: Binding(get: { window.confirmDeleteOpenPiece }, set: { window.confirmDeleteOpenPiece = $0 })) {
+            Button(window.deleteOpenPieceVerb ?? "Delete", role: .destructive) { Task { await window.deleteOpenPiece() } }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text(window.deleteOpenPieceVerb == "Delete"
+                 ? "It closes and is removed from swara.studio. This cannot be undone."
+                 : "It closes and goes to the Trash with its recording; you can get it back from there."
+                   + (window.document?.isDirty == true ? " Unsaved edits are not kept." : ""))
         }
         .alert("Something went wrong", isPresented: Binding(
             get: { window.lastError != nil },

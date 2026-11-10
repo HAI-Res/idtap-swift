@@ -103,6 +103,14 @@ enum ModelOutputStore {
         return dir
     }
 
+    /// A transcription file went to the Trash: it no longer stands for its run, so a later file
+    /// given the same name is not taken as that run's edited half. The run folder is kept.
+    nonisolated static func forget(transcriptionFile name: String) {
+        var map = readMap()
+        guard map.removeValue(forKey: name) != nil else { return }
+        if let data = try? JSONEncoder().encode(map) { try? data.write(to: mapURL, options: .atomic) }
+    }
+
     private nonisolated static func readMap() -> [String: String] {
         (try? Data(contentsOf: mapURL)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
     }

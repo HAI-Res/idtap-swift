@@ -43,11 +43,13 @@ struct ControlBoxView: View {
                             .lineLimit(1).truncationMode(.middle)
                         Spacer()
                         #if os(macOS)
-                        Button(document.recordingFileName == nil ? "Add…" : "Replace…") {
-                            if let url = RecordingPicker.choose() { Task { await document.addRecording(from: url) } }
+                        if document.recordingFileName == nil {
+                            Button("Add…") {
+                                if let url = RecordingPicker.choose() { Task { await document.addRecording(from: url) } }
+                            }
+                            .buttonStyle(WebButtonStyle())
+                            .tip("Choose an audio file on this Mac to play with this transcription; it is copied in beside it (File ▸ Add Recording…). It can't be replaced afterwards.")
                         }
-                        .buttonStyle(WebButtonStyle())
-                        .tip("Choose an audio file on this Mac to play with this transcription; it is copied in beside it (File ▸ Add Recording…)")
                         #endif
                     }
                     .padding(.trailing, 4)
@@ -193,6 +195,10 @@ struct TrajSelectPanelView: View {
         return m.instrumentation[document.editingTrack].possibleTrajectoryIDs
     }
 
+    private var isSitar: Bool {
+        document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.instrument == .sitar
+    }
+
     var body: some View {
         // The highlighted tile: the selected trajectory's shape, else the shape new trajectories
         // are drawn with.
@@ -227,7 +233,10 @@ struct TrajSelectPanelView: View {
                     Button("↑") { document.shiftSelectedOctave(1) }.buttonStyle(WebButtonStyle())
                     Button("↓") { document.shiftSelectedOctave(-1) }.buttonStyle(WebButtonStyle())
                     Spacer()
-                    if let inst = document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.instrument, inst == .sitar {
+                    if isSitar {
+                        Toggle("Pluck", isOn: Binding(get: { traj.articulations["0.00"]?.name == "pluck" },
+                                                      set: { document.setPluckSelected($0) })).toggleStyle(.checkbox)
+                            .tip("A pluck at the start of the selected trajectory.")
                         Toggle("Dampen", isOn: Binding(get: { traj.articulations.values.contains { $0.name == "dampen" } },
                                                        set: { document.setDampenSelected($0) })).toggleStyle(.checkbox)
                     }
@@ -243,6 +252,15 @@ struct TrajSelectPanelView: View {
                     .font(WebTheme.font(11))
                 }
                 if traj.id == 13 { VibratoPanel(document: document) }
+            } else if isSitar {
+                // Nothing selected: what the next drawn trajectory gets.
+                HStack {
+                    Toggle("Pluck", isOn: $document.drawPluck).toggleStyle(.checkbox)
+                        .tip("New trajectories start with a pluck.")
+                    Toggle("Dampen", isOn: $document.drawDampen).toggleStyle(.checkbox)
+                        .tip("New trajectories end with a dampen.")
+                }
+                .font(WebTheme.font(12))
             }
         }
     }
