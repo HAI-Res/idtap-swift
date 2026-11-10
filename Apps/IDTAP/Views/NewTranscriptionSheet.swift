@@ -237,20 +237,26 @@ struct NewTranscriptionSheet: View {
     private func chooseRecording() {
         #if os(macOS)
         guard let url = RecordingPicker.choose() else { return }
+        // The title follows the recording while it is still the previous one's name (or empty), so
+        // changing the file can't leave a transcription named after a different recording.
+        let previous = recording?.deletingPathExtension().lastPathComponent ?? serverRecording?.title
+        let current = title.trimmingCharacters(in: .whitespaces)
+        if current.isEmpty || current == previous { title = url.deletingPathExtension().lastPathComponent }
         recording = url
         serverRecording = nil
         recordingSeconds = MediaLoaders.recordingDuration(of: url)
-        if title.trimmingCharacters(in: .whitespaces).isEmpty { title = url.deletingPathExtension().lastPathComponent }
         #endif
     }
 
     /// A recording on swara.studio: it fills in what its metadata knows (title, raga, Sa when a
     /// person verified it, a vocal instrument).
     private func chooseServer(_ r: RecordingSummary) {
+        let previous = recording?.deletingPathExtension().lastPathComponent ?? serverRecording?.title
+        let current = title.trimmingCharacters(in: .whitespaces)
+        if current.isEmpty || current == previous { title = r.title }
         recording = nil
         serverRecording = r
         recordingSeconds = r.duration
-        if title.trimmingCharacters(in: .whitespaces).isEmpty { title = r.title }
         if let name = r.raagNames.first, !name.isEmpty { raga = name }
         if let hz = r.saEstimate, hz > 0 {
             sa = hz
