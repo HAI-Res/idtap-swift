@@ -28,6 +28,28 @@ import UIKit
 public typealias TimelinePlatformView = UIView
 #endif
 
+/// Counters for the performance harness (IDTAP_PERF_TEST): how often each part of the canvas
+/// draws and how long it takes. A few additions per frame; always on.
+public enum CanvasPerf {
+    public struct Counter: Sendable {
+        public var count = 0
+        public var seconds = 0.0
+        public init() {}
+        public var ms: Double { seconds * 1000 }
+        public var msEach: Double { count > 0 ? seconds * 1000 / Double(count) : 0 }
+        mutating func add(since t0: CFAbsoluteTime) { count += 1; seconds += CFAbsoluteTimeGetCurrent() - t0 }
+    }
+    /// The Core Graphics pass over the plot (trajectories, markers, labels, handles, plates).
+    @MainActor public static var plot = Counter()
+    /// The Metal spectrogram pass.
+    @MainActor public static var spectrogram = Counter()
+    /// The ruler and the pitch axis.
+    @MainActor public static var axes = Counter()
+    /// DisplayCache builds (one per new DisplayPiece).
+    @MainActor public static var cacheBuilds = Counter()
+    @MainActor public static func reset() { plot = Counter(); spectrogram = Counter(); axes = Counter(); cacheBuilds = Counter() }
+}
+
 /// Runs `body` with CoreAnimation's implicit actions off.
 @inline(__always)
 public func withoutImplicitAnimations(_ body: () -> Void) {
@@ -50,7 +72,9 @@ public final class TimelineView: TimelinePlatformView {
 
     public var displayPiece: DisplayPiece? {
         didSet {
+            let t0 = CFAbsoluteTimeGetCurrent()
             cache = displayPiece.map { DisplayCache(piece: $0) }
+            CanvasPerf.cacheBuilds.add(since: t0)
             limits.duration = displayPiece?.duration ?? limits.duration
             redraw()
         }
@@ -444,6 +468,8 @@ public final class TimelineView: TimelinePlatformView {
             return
         }
         spectrogramLayer.isHidden = false
+        let t0 = CFAbsoluteTimeGetCurrent()
+        defer { CanvasPerf.spectrogram.add(since: t0) }
         let shading = SpectrogramShading(power: intensityPower,
                                          maxValue: spectrogramMax,
                                          colormap: colormap)
@@ -493,7 +519,9 @@ public final class TimelineView: TimelinePlatformView {
         weak var view: TimelineView?
         func draw(_ layer: CALayer, in ctx: CGContext) {
             guard let view else { return }
+            let t0 = CFAbsoluteTimeGetCurrent()
             view.drawContents(in: ctx, flipped: true, textMatrixFlipped: true)
+            MainActor.assumeIsolated { CanvasPerf.plot.add(since: t0) }
         }
         func action(for layer: CALayer, forKey event: String) -> CAAction? { NSNull() }
     }

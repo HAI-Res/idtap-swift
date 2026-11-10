@@ -1734,53 +1734,11 @@ struct RootView: View {
                 exit(5)
                 #endif
             }
-            // IDTAP_PERF_TEST=1: give the piece a synthetic spectrogram at a real recording's
-            // density (100 columns a second), show it, then count timeline redraws while idle
-            // and time ten scroll steps. Logs only; exit 0.
+            // IDTAP_PERF_TEST=1: what each kind of input costs to draw (PerfHarness.swift, #9).
             if env["IDTAP_PERF_TEST"] != nil {
-                let dur = doc.piece?.duration ?? 60
-                let rows = 361, cols = Int(dur * 100)
-                var bytes = Data(count: rows * cols)
-                bytes.withUnsafeMutableBytes { raw in
-                    let p = raw.bindMemory(to: UInt8.self)
-                    for i in 0..<p.count { p[i] = UInt8((i &* 2654435761) >> 24 & 0xff) }
-                }
-                doc.spectrogram = SpectrogramData(rows: rows, cols: cols, bytes: bytes,
-                                                  logFreqMin: log2(75), logFreqMax: log2(2400), duration: dur)
-                doc.showSpectrogram = true
-                // A vocal-style melograph: 100 points a second in 5-second chunks.
-                var chunks: [[SIMDPoint]] = []
-                var t = 0.0
-                while t < dur {
-                    var chunk: [SIMDPoint] = []
-                    for k in 0..<480 { let tt = t + Double(k) / 100; chunk.append(SIMDPoint(t: tt, lf: 8 + 0.3 * sin(tt))) }
-                    chunks.append(chunk)
-                    t += 5
-                }
-                doc.melograph = MelographData(chunks: chunks)
-                doc.showMelograph = true
-                log("perf: piece \(Int(dur)) s, \(doc.piece?.display.trajectories.count ?? 0) trajectories, \(doc.piece?.display.markers.count ?? 0) markers, spectrogram \(rows)×\(cols), melograph \(chunks.count * 480) points")
-                try? await Task.sleep(for: .seconds(1.5))
-                IDTAPCanvas.TimelineView.redrawStats = (0, 0)
-                try? await Task.sleep(for: .seconds(3))
-                let idle = IDTAPCanvas.TimelineView.redrawStats
-                log("perf: idle 3 s (paused): \(idle.count) redraws, \(String(format: "%.0f", idle.seconds * 1000)) ms drawing")
-                IDTAPCanvas.TimelineView.redrawStats = (0, 0)
-                // A whole step: from the scroll until the main thread has run SwiftUI's update and
-                // the redraws (two hops through the main queue land after the run loop's update pass).
-                @MainActor func hop() async { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
-                var steps: [Double] = []
-                for i in 0..<10 {
-                    let t0 = CFAbsoluteTimeGetCurrent()
-                    doc.scrollView(byFraction: i < 5 ? 0.25 : -0.25)
-                    await hop(); await hop()
-                    steps.append(CFAbsoluteTimeGetCurrent() - t0)
-                    try? await Task.sleep(for: .milliseconds(300))
-                }
-                let sorted = steps.sorted()
-                log("perf: scroll step, whole main-thread cost: median \(String(format: "%.0f", sorted[sorted.count / 2] * 1000)) ms, max \(String(format: "%.0f", (sorted.last ?? 0) * 1000)) ms")
-                let scroll = IDTAPCanvas.TimelineView.redrawStats
-                log("perf: 10 scroll steps (3 s): \(scroll.count) redraws, \(String(format: "%.0f", scroll.seconds * 1000)) ms drawing, \(String(format: "%.1f", scroll.seconds * 1000 / Double(max(scroll.count, 1)))) ms per redraw")
+                #if os(macOS)
+                await PerfHarness.run(doc: doc)
+                #endif
                 exit(0)
             }
             // IDTAP_SCROLLBAR_TEST=1: switch to the scroll bar, check a scroll away from the paused
