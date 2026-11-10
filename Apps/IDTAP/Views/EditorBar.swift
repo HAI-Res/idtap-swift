@@ -146,8 +146,9 @@ struct EditorBar: View {
 
     private var editMenu: some View {
         BarMenu(theme: theme) {
-            Button("Undo  ⌘Z") { document.undo() }.disabled(!document.canUndo)
-            Button("Redo  ⇧⌘Z") { document.redo() }.disabled(!document.canRedo)
+            Button("\(document.undoTitle)  ⌘Z") { document.undo() }.disabled(!document.canUndo)
+            Button("\(document.redoTitle)  ⇧⌘Z") { document.redo() }.disabled(!document.canRedo)
+            Button("Edit History…  ⌥⌘Z") { document.showHistory = true }
             Divider()
             Button("Copy  ⌘C") { document.copySelection() }.disabled(document.selection.isEmpty)
             Button("Paste at Playhead  ⌘V") { document.pasteAtPlayhead() }.disabled(document.clipboard == nil)

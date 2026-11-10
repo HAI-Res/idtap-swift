@@ -135,10 +135,13 @@ struct EditorCommands: Commands {
                 .disabled(window?.deleteOpenPieceVerb == nil)
         }
         CommandGroup(replacing: .undoRedo) {
-            Button("Undo") { TextFocus.route(text: { $0.undoManager?.undo() }) { document?.undo() } }
+            Button(document?.undoTitle ?? "Undo") { TextFocus.route(text: { $0.undoManager?.undo() }) { document?.undo() } }
                 .keyboardShortcut("z", modifiers: [.command])
-            Button("Redo") { TextFocus.route(text: { $0.undoManager?.redo() }) { document?.redo() } }
+            Button(document?.redoTitle ?? "Redo") { TextFocus.route(text: { $0.undoManager?.redo() }) { document?.redo() } }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
+            Button("Edit History…") { document?.showHistory = true }
+                .keyboardShortcut("z", modifiers: [.command, .option])
+                .disabled(document?.isEditable != true)
         }
         CommandGroup(replacing: .pasteboard) {
             Button("Cut") { TextFocus.route(text: { $0.cut(nil) }) {  } }

@@ -65,6 +65,11 @@ public extension Piece {
         settleAfterEdit(track: loc.track)
     }
 
+    /// Krintin, Krintin Slide, Krintin Slide Hammer, Dense Krintin Slide Hammer and Slide (ids
+    /// 7–11): shapes defined by their implied hammer-ons and slides, which a chain of bends would
+    /// keep at the wrong places. "Divide into Simple Multiple" is not offered for them.
+    static func isArticulatedSitarShape(_ id: Int) -> Bool { (7...11).contains(id) }
+
     /// Turns a trajectory into a "Bend: Simple Multiple" (id 6) of `parts` equal segments that
     /// follows its current curve: the pitch at each division is sampled from the curve, so the
     /// trajectory looks the same but has a dot at every division to drag. Ends, duration,
@@ -73,6 +78,9 @@ public extension Piece {
         let traj = try requireTrajectory(at: loc)
         guard parts >= 2 else { throw EditError.notEditable("divide into at least 2 parts") }
         guard traj.id != 12, !traj.pitches.isEmpty else { throw EditError.notEditable("a silence has no curve to divide") }
+        guard !Self.isArticulatedSitarShape(traj.id) else {
+            throw EditError.notEditable("a krintin or slide is made of its hammer-ons and slides; it can't become a chain of bends")
+        }
         let lfs = (0...parts).map { traj.compute(Double($0) / Double(parts), logScale: true) }
         guard var obj = traj.toJSON().objectValue else { return }
         obj["id"] = .number(6)

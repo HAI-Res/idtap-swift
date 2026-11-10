@@ -38,6 +38,15 @@ final class DivideAndRetypeTests: XCTestCase {
         p.settleAfterEdit()
     }
 
+    /// Krintins and slides are made of their articulations: dividing one is refused.
+    func testKrintinsAndSlidesAreNotDivided() throws {
+        var p = EditFixtures.sitarPiece()
+        try p.retypeTrajectory(at: loc, to: 7)
+        let before = p.trajectory(at: loc)!
+        XCTAssertThrowsError(try p.divideIntoSimpleMultiple(at: loc, parts: 3))
+        XCTAssertEqual(p.trajectory(at: loc)!.id, before.id)
+    }
+
     func testDivideIntoASimpleMultipleKeepsTheCurveAndAddsDots() throws {
         var p = EditFixtures.sitarPiece()
         let before = p.trajectory(at: loc)!

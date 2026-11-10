@@ -101,10 +101,26 @@ final class DocumentSession {
     var selectedDot: Int?
     var isDirty = false
     var lastEditMessage: String?
-    @ObservationIgnored private var undoStack: [Piece] = []
-    @ObservationIgnored private var redoStack: [Piece] = []
+    /// One step of the edit history: the model from before (undo) or after (redo) the edit
+    /// called `label`.
+    struct HistoryStep {
+        let label: String
+        let model: Piece
+        let date: Date
+    }
+    /// The most undo steps kept; the oldest go first. Each step is a snapshot of the model,
+    /// which shares storage with its neighbours for the phrases an edit didn't touch, so 200
+    /// steps of a long piece stay in the tens of megabytes, not gigabytes.
+    static let undoLimit = 200
+    /// Edit ▸ Show Edit History (the History sheet).
+    var showHistory = false
+    private(set) var undoStack: [HistoryStep] = []
+    private(set) var redoStack: [HistoryStep] = []
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
+    /// "Undo Drag dot" / "Redo Delete" for the Edit menu.
+    var undoTitle: String { undoStack.last.map { "Undo \($0.label)" } ?? "Undo" }
+    var redoTitle: String { redoStack.last.map { "Redo \($0.label)" } ?? "Redo" }
     var isEditable: Bool { piece?.model != nil }
     var canSave: Bool {
         guard isEditable else { return false }
@@ -139,6 +155,7 @@ final class DocumentSession {
         self.client = client
         self.pieces = pieces
         loadPrefs()
+        startAutosave()
         // One piece plays at a time (as in Logic): another window starting playback pauses this one.
         playObserver = NotificationCenter.default.addObserver(forName: Self.willPlay, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
@@ -199,7 +216,8 @@ final class DocumentSession {
             if base != nil { replaceModel(before) }
             return
         }
-        undoStack.append(before)
+        undoStack.append(HistoryStep(label: label, model: before, date: Date()))
+        if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
         redoStack.removeAll()
         replaceModel(model, changedTrack: track, changedPhrases: phrases)
         isDirty = true
@@ -263,16 +281,69 @@ final class DocumentSession {
 
     func undo() {
         guard let current = piece?.model, let prev = undoStack.popLast() else { return }
-        redoStack.append(current)
-        replaceModel(prev)
+        redoStack.append(HistoryStep(label: prev.label, model: current, date: prev.date))
+        replaceModel(prev.model)
         isDirty = true
     }
 
     func redo() {
         guard let current = piece?.model, let next = redoStack.popLast() else { return }
-        undoStack.append(current)
-        replaceModel(next)
+        undoStack.append(HistoryStep(label: next.label, model: current, date: next.date))
+        replaceModel(next.model)
         isDirty = true
+    }
+
+    /// The edit history as the History panel lists it, oldest first: every edit done (`done`)
+    /// then every edit undone and still redoable. `position` is how many edits are applied.
+    var history: (steps: [(label: String, date: Date)], position: Int) {
+        let done = undoStack.map { ($0.label, $0.date) }
+        let undone = redoStack.reversed().map { ($0.label, $0.date) }
+        return (done + undone, done.count)
+    }
+
+    /// Go to the state with the first `position` edits of `history` applied (0 = as far back as
+    /// the history goes), in one step for the canvas and the engine.
+    func goToHistory(position: Int) {
+        guard let current = piece?.model, position != undoStack.count,
+              (0...(undoStack.count + redoStack.count)).contains(position) else { return }
+        var model = current
+        while undoStack.count > position, let prev = undoStack.popLast() {
+            redoStack.append(HistoryStep(label: prev.label, model: model, date: prev.date))
+            model = prev.model
+        }
+        while undoStack.count < position, let next = redoStack.popLast() {
+            undoStack.append(HistoryStep(label: next.label, model: model, date: next.date))
+            model = next.model
+        }
+        replaceModel(model)
+        isDirty = true
+    }
+
+    // MARK: Autosave
+
+    /// Unsaved edits are saved every ten minutes, as ⌘S would. Never while a dot is being
+    /// dragged, never with problems Save would refuse, and never over a newer server copy: when
+    /// the last Save found one, `loadedDateModified` is nil and only a deliberate ⌘S overwrites.
+    static let autosaveInterval: TimeInterval = 600
+    @ObservationIgnored private var autosaveTimer: Timer?
+
+    private func startAutosave() {
+        autosaveTimer?.invalidate()
+        autosaveTimer = Timer.scheduledTimer(withTimeInterval: Self.autosaveInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.autosave() }
+        }
+    }
+
+    func autosave() async {
+        guard isDirty, canSave, dragBase == nil, loadedDateModified != nil || localFileURL != nil else { return }
+        await save()
+        if !isDirty { lastEditMessage = "Autosaved " + Self.timeOfDay(Date()) }
+    }
+
+    private static func timeOfDay(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f.string(from: d)
     }
 
     private var selectedLocations: [TrajectoryLocation] {
@@ -955,9 +1026,11 @@ final class DocumentSession {
             }))
             // Divide the curve into a chain of equal bends (Bend: Simple Multiple), keeping its
             // shape, so each division gets a dot to drag.
-            items.append(.submenu("Divide into Simple Multiple", [2, 3, 4, 5, 6, 7, 8].map { n in
-                ContextMenuItem("\(n) Parts") { [weak self] in sel(); self?.divideSelected(into: n) }
-            }))
+            if !Piece.isArticulatedSitarShape(t.id) {
+                items.append(.submenu("Divide into Simple Multiple", [2, 3, 4, 5, 6, 7, 8].map { n in
+                    ContextMenuItem("\(n) Parts") { [weak self] in sel(); self?.divideSelected(into: n) }
+                }))
+            }
             // A chain of bends becomes that many separate bends, each with its own dots.
             if t.id == 6, t.pitches.count >= 3 {
                 items.append(ContextMenuItem("Split into \(t.pitches.count - 1) Separate Bends") { [weak self] in sel(); self?.splitSelectedIntoBends() })
@@ -1427,6 +1500,8 @@ final class DocumentSession {
     }
 
     func close() {
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
         if let playObserver { NotificationCenter.default.removeObserver(playObserver); self.playObserver = nil }
         timer?.invalidate()
         timer = nil
