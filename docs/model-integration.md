@@ -222,3 +222,40 @@ on a recording, with four numbers:
 - **Not bundled.** The checkpoint is Jon's file and stays in the model home. It is never
   committed or put in the app (STATE.md §5, pending Raymond / Jon).
 - **Later.** Pass 2, the 70 controls every 10 ms, for per-frame vowels and loudness.
+
+## Training pairs: the model's original output is kept
+
+Goal 3 (STATE.md §1): fine-tune on Raymond's edits of model transcriptions. A model's original
+output can only be saved when the model runs, so every Transcribe Recording… now keeps it. The
+app looks the same.
+
+- **Where:** `Local Transcriptions/Model Outputs/<run id>/` (`ModelOutputStore.swift`). Each
+  folder holds three files, written once and made read-only:
+  - `model_output.json`: the piece as the app imported it, after the phrase division and the
+    swara.studio link. This is where the edits start.
+  - `decoded.json`: the model's own tokens per phrase, as `decode_phrase` returns them, before
+    `clip_to_span` and `build_piece` (helper `--decoded-out`). It also carries tonic, settings and
+    hashes.
+  - `provenance.json`:
+    - run id and time, and the app commit (`Resources/app_commit.txt`, written at build time;
+      `-dirty` if the tree had changes);
+    - model, weights sha1, pinned tree sha1 and copy date, and the decoding settings (rerank,
+      cutter, overlap, octave check, hum filter);
+    - Sa and whether it was estimated, hum removed, phrase divisions;
+    - the audio: name, sha1, bytes, length, source (this Mac or swara.studio) and `audio_id`;
+    - the transcription file it became, and that file's sha1 at import.
+- **Index:** `Model Outputs/index.jsonl` gets one line per run. `.model_outputs.json` maps a
+  transcription file to its run.
+- **The edited half** is the transcription file as last saved. A sha1 different from the one at
+  import means it was edited.
+- **Collecting:**
+  - `python3 Tools/model/model_pairs.py list` shows each run, whether it has been edited, and
+    whether its audio was found. Audio comes from `Recordings/`, the media cache for
+    swara.studio recordings, or the path at transcription.
+  - `export --out DIR [--all]` writes one folder per pair (`audio.*`, `model_output.json`,
+    `decoded.json`, `edited.json`, `provenance.json`) plus `pairs.jsonl`.
+- **Not covered:** transcriptions made before this, unless regenerated with the same pin (not
+  done). When region re-transcription lands, record which spans were model-made and which were
+  hand-edited.
+- **Eval hygiene:** each pair records its audio sha1 and swara.studio id, so these recordings can
+  be kept out of eval sets.

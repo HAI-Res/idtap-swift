@@ -81,6 +81,10 @@ final class ModelTranscriber {
     private(set) var humHz: [Double] = []
     /// What the helper reported about the model and settings of the finished run.
     private(set) var provenance: [String: Any] = [:]
+    /// The audio the model heard (the file passed to the helper).
+    private(set) var audioURL: URL?
+    /// The model's own output (tokens per phrase), written by the helper beside the piece.
+    func decodedURL(for out: URL) -> URL { out.deletingLastPathComponent().appendingPathComponent("decoded.json") }
     /// The middle of each pause between sung phrases (s): the app divides the transcription there,
     /// so each phrase starts and ends with silence and its first and last sung dots can be dragged.
     private(set) var phraseDivisions: [Double] = []
@@ -118,8 +122,10 @@ final class ModelTranscriber {
         let out = dir.appendingPathComponent((stem.isEmpty ? "Transcription" : stem) + ".json")
 
         var args = [ModelSetup.helper!.path, "--audio", audio.path, "--out", out.path, "--voice", female ? "F" : "M",
-                    "--title", title, "--raga", raga, "--home", ModelSetup.home.path] + settings.arguments
+                    "--title", title, "--raga", raga, "--home", ModelSetup.home.path,
+                    "--decoded-out", dir.appendingPathComponent("decoded.json").path] + settings.arguments
         if let tonic { args += ["--tonic", String(tonic)] }
+        audioURL = audio
 
         let p = Process()
         p.executableURL = ModelSetup.python

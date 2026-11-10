@@ -677,6 +677,20 @@ struct RootView: View {
         check("divided into a phrase per sung phrase (\(phrases) phrases at \(t.phraseDivisions.count) pauses)",
               t.phraseDivisions.count > 0 && phrases == t.phraseDivisions.count + 1)
         guard let item = app.local.importFiles([out]).imported.first else { check("it imports", false); exit(1) }
+        // The model's original output is kept, frozen, with what made it (as the sheet does).
+        let runDir = try? ModelOutputStore.save(piece: out, decoded: t.decodedURL(for: out), transcription: item.url,
+                                                audio: t.audioURL, audioID: nil, provenance: t.provenance,
+                                                phraseDivisions: t.phraseDivisions, title: "Scripted transcription")
+        let kept = runDir.flatMap { try? Data(contentsOf: $0.appendingPathComponent("provenance.json")) }
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let audioProv = kept?["audio"] as? [String: Any]
+        let keys = ["model", "weights_sha1", "tree_sha1", "settings", "tonic_hz", "tonic_estimated", "app_commit", "created_at"]
+        check("the model's output is kept with its provenance (\(runDir?.lastPathComponent ?? "-"); app \(kept?["app_commit"] ?? "-"), audio sha1 \((audioProv?["sha1"] as? String)?.prefix(8) ?? "-"))",
+              runDir != nil && keys.allSatisfy { kept?[$0] != nil && !(kept?[$0] is NSNull) } && audioProv?["sha1"] != nil
+              && FileManager.default.fileExists(atPath: runDir!.appendingPathComponent("decoded.json").path)
+              && ModelOutputStore.runID(for: item.url) == runDir?.lastPathComponent)
+        let frozenBefore = runDir.flatMap { try? Data(contentsOf: $0.appendingPathComponent("model_output.json")) }
+        check("the kept output is the piece as imported", frozenBefore == (try? Data(contentsOf: out)))
         try? FileManager.default.removeItem(at: out.deletingLastPathComponent())
         try? app.local.attachRecording(audio, to: item.url)
         check("one more file on this Mac (\(app.local.items.count - before))", app.local.items.count == before + 1)
@@ -707,6 +721,16 @@ struct RootView: View {
                 check("phrase 2's first sung dot drags into the pause (\(String(format: "%.3f", t0)) → \(String(format: "%.3f", moved)))",
                       abs(moved - (t0 - 0.05)) < 1e-6)
             }
+        }
+        // An edit and ⌘S change the transcription file, never the kept original.
+        if let d = doc, let first = d.piece?.display.trajectories.first(where: { !$0.isSilent }), let runDir {
+            d.selectTrajectory(first.id, extend: false)
+            d.deleteSelection()
+            await d.save()
+            let after = try? Data(contentsOf: runDir.appendingPathComponent("model_output.json"))
+            let edited = try? Data(contentsOf: item.url)
+            check("after an edit and ⌘S the transcription changed and the kept original did not",
+                  after == frozenBefore && edited != nil && edited != frozenBefore)
         }
         check("Sa is the estimate (\(doc?.piece?.model?.raga.fundamental ?? -1))",
               abs((doc?.piece?.model?.raga.fundamental ?? 0) - (t.tonicHz ?? -1)) < 0.05)

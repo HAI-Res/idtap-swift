@@ -209,6 +209,12 @@ struct NewTranscriptionSheet: View {
                 error = "The model's transcription could not be added: " + result.errors.joined(separator: "; ")
                 return
             }
+            // Keep the model's original output, unchanged by later edits, for training pairs
+            // (ModelOutputStore). Invisible in the app; a failure here never blocks the transcription.
+            try? ModelOutputStore.save(piece: out, decoded: transcriber.decodedURL(for: out), transcription: item.url,
+                                       audio: transcriber.audioURL, audioID: serverRecording?.id,
+                                       provenance: transcriber.provenance, phraseDivisions: transcriber.phraseDivisions,
+                                       title: title.trimmingCharacters(in: .whitespaces))
             do {
                 if let recording { try model.local.attachRecording(recording, to: item.url) }
             } catch {

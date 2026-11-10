@@ -79,6 +79,7 @@ def main():
                     help='auto: find steady hum in the pauses and notch it out before transcribing (hum_filter.py)')
     ap.add_argument('--device', default='cpu')
     ap.add_argument('--home')
+    ap.add_argument('--decoded-out', help="also write the model's own output (tokens per phrase, before the piece is built) here")
     ap.add_argument('--allow-stale-pin', action='store_true', help='run even if the code differs from its pin (warns)')
     a = ap.parse_args()
     t_start = time.perf_counter()
@@ -167,9 +168,10 @@ def main():
         model.load_state_dict(ck['model_state_dict'])
         model.eval()
         del ck
-        phr = []
+        phr, raw = [], []
         for i, (s0, s1) in enumerate(spans):
             segs, _ = TS.decode_phrase(model, y, F.SR, s0, s1, tonic, a.device, a.octave_margin, a.overlap, a.rerank)
+            raw.append(dict(start_s=round(s0, 3), end_s=round(s1, 3), segments=segs))
             phr.append(dict(start_s=round(s0, 3), end_s=round(s1, 3), segments=clip_to_span(segs, s1 - s0)))
             emit('progress', done=i + 1, total=len(spans))
         inst = Instrument('Vocal (M)' if a.voice == 'M' else 'Vocal (F)')
@@ -182,6 +184,15 @@ def main():
     with open(tmp, 'w') as f:
         json.dump(js, f, default=str)
     os.replace(tmp, a.out)
+    audio_sha1 = model_pin.sha1_file(a.audio)
+    if a.decoded_out:
+        # The model's output as decode_phrase returns it (the segment crossing each phrase end kept
+        # whole), before clip_to_span and build_piece: what a fine-tune on edited pieces trains on.
+        with open(a.decoded_out + '.tmp', 'w') as f:
+            json.dump(dict(tonic_hz=tonic, tonic_estimated=estimated, dur_s=dur, audio_sha1=audio_sha1,
+                           model=pin['model'], weights_sha1=pin['weights']['sha1'], tree_sha1=pin['tree_sha1'],
+                           settings=want, hum_hz=[round(h, 1) for h in hum], phrases=raw), f)
+        os.replace(a.decoded_out + '.tmp', a.decoded_out)
     # where the app divides the one phrase build_piece makes: in the middle of each pause, so every
     # phrase starts and ends with silence (a sung dot ON a division is locked in the editor,
     # Piece.constrainDragDotTime, as on the web)
@@ -191,7 +202,8 @@ def main():
          seconds=round(time.perf_counter() - t_start, 1),
          provenance=dict(model=pin['model'], tree_sha1=pin['tree_sha1'], weights_sha1=pin['weights']['sha1'],
                          copied_at=pin['copied_at'], settings=want, tonic_estimated=estimated,
-                         hum_hz=[round(h, 1) for h in hum]))
+                         hum_hz=[round(h, 1) for h in hum], audio_sha1=audio_sha1,
+                         audio_bytes=os.path.getsize(a.audio), audio_name=os.path.basename(a.audio), audio_s=round(dur, 3)))
 
 
 if __name__ == '__main__':

@@ -62,6 +62,13 @@ targets:
             CFBundleURLSchemes: [idtap]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+    postBuildScripts:
+      # The commit the app was built from, for the model-output provenance (ModelOutputStore).
+      - name: App commit
+        basedOnDependencyAnalysis: false
+        script: |
+          git -C "$PROJECT_DIR/.." rev-parse --short HEAD > "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt" 2>/dev/null || echo unknown > "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt"
+          if ! git -C "$PROJECT_DIR/.." diff --quiet HEAD -- 2>/dev/null; then sed -i '' 's/$/-dirty/' "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt"; fi
     entitlements:
       path: IDTAP/IDTAP-macOS.entitlements
       properties:
