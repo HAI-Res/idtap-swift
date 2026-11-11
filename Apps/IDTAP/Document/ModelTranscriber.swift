@@ -3,6 +3,37 @@ import Foundation
 import Observation
 import IDTAPCore
 
+/// The model helpers running now, so quitting stops them: macOS does not stop a child process
+/// when its parent quits. Each helper also stops itself, and what it started, if the app goes
+/// away without telling it (Tools/model/helper_guard.py).
+@MainActor
+enum HelperProcesses {
+    private static var running: [ObjectIdentifier: Process] = [:]
+    static func started(_ p: Process) { running[ObjectIdentifier(p)] = p }
+    static func ended(_ p: Process) { running[ObjectIdentifier(p)] = nil }
+    /// Stop a helper and what it started: SIGTERM to its process group (the helper leads its own
+    /// group), and SIGKILL 3 s later if it is still running (a Python signal handler waits while
+    /// the helper is inside a long C call, such as loading the model).
+    static func stop(_ p: Process) {
+        guard p.isRunning else { return }
+        let pid = p.processIdentifier
+        if kill(-pid, SIGTERM) != 0 { p.terminate() }       // no group yet: the helper is just starting
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            if p.isRunning { kill(-pid, SIGKILL); kill(pid, SIGKILL) }
+        }
+    }
+    /// At quit. The app will be gone before a SIGKILL could follow; the helper's own watcher
+    /// (helper_guard.py) sends it.
+    static func stopAll() {
+        for p in running.values where p.isRunning {
+            let pid = p.processIdentifier
+            if kill(-pid, SIGTERM) != 0 { p.terminate() }
+        }
+        running = [:]
+    }
+}
+
 /// The decoding the app transcribes with, sent to the helper as explicit flags on every run.
 /// Pinned on purpose (docs/model-integration.md): the helper refuses settings that differ from
 /// `<model home>/PINNED.json`, so a change here is a deliberate change in both places.
@@ -152,6 +183,7 @@ final class ModelTranscriber {
             errPipe.fileHandleForReading.readabilityHandler = nil
             let rest = outPipe.fileHandleForReading.readDataToEndOfFile()
             Task { @MainActor in
+                HelperProcesses.ended(proc)
                 self?.receive(stdout: rest)
                 self?.finish(status: status, signalled: reason == .uncaughtSignal, out: out)
             }
@@ -160,6 +192,7 @@ final class ModelTranscriber {
         stdoutBuffer = Data(); stderrTail = Data(); errorMessage = nil; sawDone = false; cancelRequested = false
         do {
             try p.run()
+            HelperProcesses.started(p)
             process = p
             state = .running
         } catch {
@@ -170,7 +203,7 @@ final class ModelTranscriber {
     func cancel() {
         guard isRunning, let process else { return }
         cancelRequested = true
-        process.terminate()
+        HelperProcesses.stop(process)
     }
 
     private func receive(stdout data: Data) {
@@ -314,6 +347,7 @@ final class VoicePresetMaker {
             errPipe.fileHandleForReading.readabilityHandler = nil
             let rest = outPipe.fileHandleForReading.readDataToEndOfFile()
             Task { @MainActor in
+                HelperProcesses.ended(proc)
                 guard let self else { return }
                 self.receive(rest)
                 self.process = nil
@@ -326,11 +360,11 @@ final class VoicePresetMaker {
             }
         }
         phase = "Starting…"; buffer = Data(); stderrTail = Data(); errorMessage = nil; chunks = 0; tooLittleSinging = false
-        do { try p.run(); process = p; state = .running }
+        do { try p.run(); HelperProcesses.started(p); process = p; state = .running }
         catch { state = .failed("Could not start Python (\(ModelSetup.voicePython.path)): \(error.localizedDescription)") }
     }
 
-    func cancel() { process?.terminate() }
+    func cancel() { if let process { HelperProcesses.stop(process) } }
 
     private func receive(_ data: Data) {
         guard !data.isEmpty else { return }

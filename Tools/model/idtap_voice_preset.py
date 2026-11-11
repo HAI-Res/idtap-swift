@@ -29,6 +29,7 @@ sys.path.insert(0, HERE)
 import model_pin  # noqa: E402
 import atsl_pin  # noqa: E402
 import audio_io  # noqa: E402
+import helper_guard  # noqa: E402
 
 # Below this many 4 s chunks, tilt and bandwidth are mostly noise (about 2 minutes of singing).
 LOW_CHUNKS = 30
@@ -159,6 +160,7 @@ def main():
 
 
 if __name__ == '__main__':
+    helper_guard.install()
     try:
         main()
     except Exception as e:                                          # noqa: BLE001  (anything not caught above)

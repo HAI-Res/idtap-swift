@@ -122,7 +122,11 @@ idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga N
       A sung dot on a division is locked in the editor (as on the web), so dividing where the
       singing starts made the first notes immovable. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
   never leaves a half-written file.
-- **Cancel**: the app sends SIGTERM, and Python's default handler exits at once.
+- **Cancel and quit** (`helper_guard.py`): each helper leads its own process group, so what it starts (`afconvert`,
+  `singer_preset.py`) is in the group too. Cancel, closing the piece and quitting send SIGTERM to the group, and the app
+  sends SIGKILL 3 s later if the helper is still running: a Python signal handler waits while the helper is in a long C
+  call. If the app goes away without telling the helper (a crash or force quit), a small shell watcher in the group
+  notices within a second and stops the group the same way.
 
 ## Hum (`hum_filter.py`)
 

@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 import model_pin  # noqa: E402
 import hum_filter  # noqa: E402
 import audio_io  # noqa: E402
+import helper_guard  # noqa: E402
 
 EVENTS = sys.stdout
 sys.stdout = sys.stderr       # library prints go to the log, not the event stream
@@ -244,6 +245,7 @@ def main():
 
 
 if __name__ == '__main__':
+    helper_guard.install()
     try:
         main()
     except Exception as e:                                          # noqa: BLE001  (anything not caught above)
