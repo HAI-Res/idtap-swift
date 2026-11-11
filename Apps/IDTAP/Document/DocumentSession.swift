@@ -23,7 +23,39 @@ final class DocumentSession {
     var isReady = false
 
     // Content
-    var piece: LoadedPiece?
+    var piece: LoadedPiece? { didSet { refreshBarInfo() } }
+
+    /// What the editor bar shows from the piece, kept apart from it so that a dot drag, which
+    /// replaces the piece up to 40 times a second, does not re-render the bar (issue #9).
+    /// Assigned only when it really changes.
+    struct BarTrack: Equatable, Identifiable { var id: Int; var name: String; var hasSecondString: Bool }
+    private(set) var barTracks: [BarTrack] = []
+    /// Each track's drawable trajectory shapes (ids), by track index.
+    private(set) var barShapes: [[Int]] = []
+    private func refreshBarInfo() {
+        let tracks = piece?.tracks.map { BarTrack(id: $0.id, name: $0.name, hasSecondString: $0.hasSecondString) } ?? []
+        if tracks != barTracks { barTracks = tracks }
+        let shapes = piece?.model?.instrumentation.map(\.possibleTrajectoryIDs) ?? []
+        if shapes != barShapes { barShapes = shapes }
+        let editable = piece?.model != nil
+        if editable != barEditable { barEditable = editable }
+        let info = PieceInfo(duration: piece?.duration, fundamental: piece?.fundamental,
+                             ragaName: piece?.model?.raga.name, meterCount: piece?.model?.meters.count ?? 0)
+        if info != pieceInfo { pieceInfo = info }
+        refreshBarSelection()
+    }
+    /// The single selected trajectory's shape (id and name), for the bar; nil unless exactly
+    /// one is selected.
+    struct BarShape: Equatable { var id: Int; var name: String }
+    private(set) var barSelectedShape: BarShape?
+    private(set) var barEditable = false
+    /// The piece's length, Sa, raga and meter count, for the bars and the zoom limits.
+    struct PieceInfo: Equatable { var duration: Double?; var fundamental: Double?; var ragaName: String?; var meterCount = 0 }
+    private(set) var pieceInfo = PieceInfo()
+    private func refreshBarSelection() {
+        let shape = selectedTrajectory.map { BarShape(id: $0.id, name: $0.name) }
+        if shape != barSelectedShape { barSelectedShape = shape }
+    }
     var spectrogram: SpectrogramData?
     var melograph: MelographData?
 
@@ -96,7 +128,7 @@ final class DocumentSession {
     @ObservationIgnored private var loadedRules: JSONValue?
 
     // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
-    var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil } } }
+    var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil }; refreshBarSelection() } }
     /// Index of the selected control point of the single selected trajectory (arrow keys nudge it).
     var selectedDot: Int?
     var isDirty = false
@@ -123,7 +155,7 @@ final class DocumentSession {
     var redoTitle: String { redoStack.last.map { "Redo \($0.label)" } ?? "Redo" }
     var isEditable: Bool { piece?.model != nil }
     var canSave: Bool {
-        guard isEditable else { return false }
+        guard barEditable else { return false }
         if localFileURL != nil { return true }
         return summary.canEdit && !summary.id.hasPrefix("local:") && !DemoPiece.isDemo(summary.id)
     }
@@ -1680,7 +1712,7 @@ final class DocumentSession {
 
     /// The editor bar's zoom sliders: show `span` seconds (anchored like `zoom(by:)`) or
     /// `span` octaves (about the middle), within the same limits.
-    var timeSpanLimits: ClosedRange<Double> { 2...max(2.01, piece?.duration ?? 30) }
+    var timeSpanLimits: ClosedRange<Double> { 2...max(2.01, pieceInfo.duration ?? 30) }
     static let pitchSpanLimits: ClosedRange<Double> = 0.5...6
     func setTimeSpan(_ span: Double) {
         let s = min(max(span, timeSpanLimits.lowerBound), timeSpanLimits.upperBound)

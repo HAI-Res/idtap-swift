@@ -221,7 +221,9 @@ public final class TimeAxisView: TimelinePlatformView {
     #if canImport(AppKit)
     public override func draw(_ dirtyRect: CGRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
         drawAxis(in: ctx, flipped: true)
+        CanvasPerf.axes.add(since: t0)
     }
 
     /// The lower half of the axis, where the phrases are named (nil without a phrase row).
@@ -620,7 +622,9 @@ public final class PitchAxisView: TimelinePlatformView {
     #if canImport(AppKit)
     public override func draw(_ dirtyRect: CGRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
         drawAxis(in: ctx, flipped: true)
+        CanvasPerf.axes.add(since: t0)
     }
     #else
     public override func draw(_ rect: CGRect) {

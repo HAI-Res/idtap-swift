@@ -28,6 +28,7 @@ struct ControlBar: View {
     static let morePanels: [(String, String)] = [("Analyze", "Analyze"), ("Share", "Share"), ("Download", "Download")]
 
     var body: some View {
+        let _ = PerfBodies.hit("ControlBar")
         HStack(spacing: 10) {
             viewButtons
             Spacer(minLength: 8)
@@ -118,7 +119,7 @@ struct ControlBar: View {
             BarButton(theme: theme, on: document.metronomeEnabled, action: { document.metronomeEnabled.toggle() }) {
                 Image(systemName: "metronome").font(.system(size: 13))
             }
-            .tip(document.meters.isEmpty ? "Metronome (clicks on the meter's pulses; this piece has no meter yet)" : "Metronome: click on the meter's pulses")
+            .tip(document.pieceInfo.meterCount == 0 ? "Metronome (clicks on the meter's pulses; this piece has no meter yet)" : "Metronome: click on the meter's pulses")
             HStack(spacing: 4) {
                 Image(systemName: "speaker.fill").font(.system(size: 10)).foregroundStyle(theme.secondary)
                 Slider(value: Binding(get: { Double(document.masterGain) }, set: { document.masterGain = Float($0) }), in: 0...1)
@@ -157,6 +158,7 @@ struct LCDDisplay: View {
     private static var caption: Color { WebTheme.g(0.55, 0.45) }
 
     var body: some View {
+        let _ = PerfBodies.hit("LCDDisplay")
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 field(width: 104, caption: "TIME") {
@@ -178,12 +180,12 @@ struct LCDDisplay: View {
                 .tip("The meter's tempo (beats per minute) at the playhead")
                 separator
                 field(width: 112, caption: saCaption) {
-                    Text(document.piece?.model?.raga.name ?? document.summary.ragaName ?? "–")
+                    Text(document.pieceInfo.ragaName ?? document.summary.ragaName ?? "–")
                         .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 }
-                .onTapGesture { if document.isEditable { editingSa = true } }
+                .onTapGesture { if document.barEditable { editingSa = true } }
                 .popover(isPresented: $editingSa, arrowEdge: .bottom) { saEditor }
-                .tip(document.isEditable ? "Raga and Sa. Click to change Sa" : "Raga and Sa")
+                .tip(document.barEditable ? "Raga and Sa. Click to change Sa" : "Raga and Sa")
                 separator
                 Menu {
                     ForEach([0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5], id: \.self) { v in
@@ -224,7 +226,7 @@ struct LCDDisplay: View {
     /// The thin line under the display: how far through the piece (Logic's blue bar).
     private var progressLine: some View {
         GeometryReader { geo in
-            let dur = max(document.piece?.duration ?? 1, 0.001)
+            let dur = max(document.pieceInfo.duration ?? 1, 0.001)
             let frac = min(max(document.playheadTime / dur, 0), 1)
             ZStack(alignment: .leading) {
                 WebTheme.g(0.16, 0.86)
@@ -240,7 +242,7 @@ struct LCDDisplay: View {
     // MARK: Values
 
     private var saCaption: String {
-        guard let sa = document.piece?.fundamental, sa > 0 else { return "RAGA" }
+        guard let sa = document.pieceInfo.fundamental, sa > 0 else { return "RAGA" }
         return String(format: "Sa %.0f Hz", sa).uppercased()
     }
 
@@ -280,7 +282,7 @@ struct LCDDisplay: View {
             TextField("m:ss.s", text: $timeText)
                 .frame(width: 90)
                 .onSubmit {
-                    if let t = Self.parseTime(timeText) { document.seek(to: min(max(0, t), document.piece?.duration ?? t)) }
+                    if let t = Self.parseTime(timeText) { document.seek(to: min(max(0, t), document.pieceInfo.duration ?? t)) }
                     editingTime = false
                 }
         }
@@ -290,7 +292,7 @@ struct LCDDisplay: View {
     private var saEditor: some View {
         HStack(spacing: 8) {
             Text("Sa")
-            NumberField(value: document.piece?.fundamental ?? 220, range: 60...1000, step: 1, format: "%.2f") { document.setSaFrequency($0) }
+            NumberField(value: document.pieceInfo.fundamental ?? 220, range: 60...1000, step: 1, format: "%.2f") { document.setSaFrequency($0) }
                 .frame(width: 80)
             Text("Hz").foregroundStyle(.secondary)
         }

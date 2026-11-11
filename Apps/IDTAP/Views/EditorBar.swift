@@ -11,10 +11,8 @@ enum BarAppearance: String, CaseIterable, Identifiable {
     /// The Mac look is the default.
     static let defaultValue = BarAppearance.mac
     /// The current look (IDTAP_BAR_APPEARANCE=web|mac overrides it for scripted snapshots).
-    static var current: BarAppearance {
-        if let e = ProcessInfo.processInfo.environment["IDTAP_BAR_APPEARANCE"].flatMap(BarAppearance.init) { return e }
-        return UserDefaults.standard.string(forKey: storageKey).flatMap(BarAppearance.init) ?? defaultValue
-    }
+    /// Cached (SettingsCache): it is read on every colour lookup.
+    static var current: BarAppearance { SettingsCache.shared.barAppearance }
     var id: String { rawValue }
     var title: String { self == .web ? "swara.studio" : "Mac (Logic-style)" }
 }
@@ -54,8 +52,12 @@ struct BarTheme {
 ///
 ///     Trajectory: Bend ⌄ | Edit ⌄ Functions ⌄ View ⌄ | tools | (draw: Shape ⌄ · points · Commit)
 ///     | Track ⌄ String ⌄ | … status … | Snap: ⏻ Sargam ⌄ | Drag: Joined ⌄ | ↕ ━━ ↔ ━━
-struct EditorBar: View {
+struct EditorBar: View, Equatable {
     @Bindable var document: DocumentSession
+    /// The same document is the same bar: its own observation and settings re-render it when
+    /// something it shows changes. Without this, every re-render of the editor screen (one
+    /// per dot-drag frame) re-rendered the whole bar, ~40 buttons (issue #9).
+    nonisolated static func == (a: EditorBar, b: EditorBar) -> Bool { a.document === b.document }
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
     /// What Snap turns back on after it was switched off.
     @AppStorage("studio.swara.idtap.snapChoice") private var lastSnap = SnapChoice.sargam.rawValue
@@ -68,7 +70,10 @@ struct EditorBar: View {
     /// caption and shorter sliders ("Snap" always keeps its name); 3 = also no zoom sliders (pinch and the corner
     /// boxes still zoom) and the selection without its "Trajectory:" caption.
     var body: some View {
-        ViewThatFits(in: .horizontal) {
+        let _ = PerfBodies.hit("EditorBar")
+        // Not ViewThatFits: it re-created all four rows on every layout pass, which ran on
+        // every hover, drag frame and zoom step (issue #9). FirstFit keeps them alive.
+        FirstFit {
             row(0); row(1); row(2); row(3)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -97,7 +102,7 @@ struct EditorBar: View {
             dragMode(captioned: level < 2)
             if level < 3 {
                 divider
-                zoomSliders(width: level < 2 ? 64 : 44)
+                ZoomSliders(document: document, theme: theme, width: level < 2 ? 64 : 44)
             }
         }
         .padding(.horizontal, 8)
@@ -111,13 +116,13 @@ struct EditorBar: View {
 
     private var selectionTitle: (label: String, value: String) {
         switch document.editMode {
-        case .meter: return ("Meter", document.meters.isEmpty ? "none" : "\(document.meters.count)")
+        case .meter: return ("Meter", document.pieceInfo.meterCount == 0 ? "none" : "\(document.pieceInfo.meterCount)")
         case .phraseDivisions: return ("Phrase", document.currentPhraseIdx.map { "\($0 + 1)" } ?? "–")
         default: break
         }
         let n = document.selection.count
         if n == 0 { return ("Trajectory", "none selected") }
-        if n == 1, let t = document.selectedTrajectory {
+        if n == 1, let t = document.barSelectedShape {
             return ("Trajectory", t.name + (document.selectedDot.map { " · point \($0 + 1)" } ?? ""))
         }
         return ("Trajectories", "\(n) selected")
@@ -154,7 +159,7 @@ struct EditorBar: View {
             Button("Paste at Playhead  ⌘V") { document.pasteAtPlayhead() }.disabled(document.clipboard == nil)
             Button("Delete  ⌫") { document.deleteSelection() }.disabled(document.selection.isEmpty)
         } label: { Text("Edit") }
-        .disabled(!document.isEditable)
+        .disabled(!document.barEditable)
         .tip("Undo, redo, copy, paste and delete")
     }
 
@@ -164,7 +169,7 @@ struct EditorBar: View {
                 ? [ContextMenuItem("Select a trajectory first", isEnabled: false) {}]
                 : Self.functionItems(document)
         }) { Text("Functions") }
-        .disabled(!document.isEditable)
+        .disabled(!document.barEditable)
         .tip("What can be done to the selected trajectory: change its shape, divide or split it, move it an octave, insert silence or a fixed note beside it")
     }
 
@@ -223,10 +228,11 @@ struct EditorBar: View {
     // MARK: Drawing
 
     private var drawableShapes: [Int] {
-        guard let m = document.piece?.model, m.instrumentation.indices.contains(document.editingTrack) else {
+        let shapes = document.barShapes
+        guard shapes.indices.contains(document.editingTrack) else {
             return Trajectory.names.indices.filter { $0 != 12 }
         }
-        return m.instrumentation[document.editingTrack].possibleTrajectoryIDs
+        return shapes[document.editingTrack]
     }
 
     private var drawControls: some View {
@@ -241,7 +247,7 @@ struct EditorBar: View {
     // MARK: Track and string
 
     @ViewBuilder private var trackAndString: some View {
-        if let tracks = document.piece?.tracks, tracks.count > 1 {
+        if case let tracks = document.barTracks, tracks.count > 1 {
             BarMenu(theme: theme) {
                 Picker("Track", selection: $document.editingTrack) {
                     ForEach(tracks) { Text("\($0.id + 1) · \($0.name)").tag($0.id) }
@@ -252,7 +258,7 @@ struct EditorBar: View {
             }
             .tip("The instrument you draw and paste on")
         }
-        if document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
+        if document.barTracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
             BarMenu(theme: theme) {
                 Picker("String", selection: $document.editingString) {
                     Text("Main").tag(0); Text("Second").tag(1)
@@ -363,15 +369,23 @@ struct EditorBar: View {
     }
 
     // MARK: Zoom
+}
 
-    private func zoomSliders(width: CGFloat) -> some View {
+/// The pitch and time zoom sliders. Their own view, so a zoom or scroll (which changes the
+/// viewport they read) re-renders them and not the whole editor bar.
+struct ZoomSliders: View {
+    @Bindable var document: DocumentSession
+    let theme: BarTheme
+    let width: CGFloat
+
+    var body: some View {
         let tl = document.timeSpanLimits, pl = DocumentSession.pitchSpanLimits
         // Right = zoom in: the slider runs over −log(span).
         let time = Binding<Double>(get: { -log(max(document.viewport.timeSpan, 1e-6)) },
                                    set: { document.setTimeSpan(exp(-$0)) })
         let pitch = Binding<Double>(get: { -log(max(document.viewport.logFreqSpan, 1e-6)) },
                                     set: { document.setPitchSpan(exp(-$0)) })
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             ZoomSlider(theme: theme, symbol: "arrow.up.and.down", value: pitch,
                        range: -log(pl.upperBound)...(-log(pl.lowerBound)), width: width)
                 .tip("Pitch zoom: drag right to see fewer octaves, bigger. Click the icon to zoom out step by step. (Also ⌥ pinch, or the − + boxes at the left of the ruler.)")
@@ -403,6 +417,7 @@ struct ZoomSlider: View {
     }
 
     var body: some View {
+        let _ = PerfBodies.hit("ZoomSlider")
         HStack(spacing: 5) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .semibold))
@@ -453,10 +468,11 @@ struct ShapeControl: View {
     @State private var open = false
     @State private var hovered: Int?
 
-    private var current: Int { document.selectedTrajectory?.id ?? document.drawShapeID }
+    private var current: Int { document.barSelectedShape?.id ?? document.drawShapeID }
     private func name(_ id: Int) -> String { Trajectory.names.indices.contains(id) ? Trajectory.names[id] : "–" }
 
     var body: some View {
+        let _ = PerfBodies.hit("ShapeControl")
         BarButton(theme: theme, on: open, action: { open.toggle() }) {
             HStack(spacing: 5) {
                 ShapeGlyph(id: current, color: open ? .white : theme.text).frame(width: 22, height: 13)
@@ -465,8 +481,8 @@ struct ShapeControl: View {
                     .foregroundStyle(open ? Color.white : theme.secondary)
             }
         }
-        .disabled(!document.isEditable)
-        .tip(document.selectedTrajectory == nil
+        .disabled(!document.barEditable)
+        .tip(document.barSelectedShape == nil
              ? "Shape: \(name(current)). Choose the curve new trajectories are drawn with; with one trajectory selected it changes its shape."
              : "Shape of the selected trajectory: \(name(current)). Click to change it.")
         .popover(isPresented: $open, arrowEdge: .bottom) { palette }
@@ -474,7 +490,7 @@ struct ShapeControl: View {
 
     private var palette: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(document.selectedTrajectory == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
+            Text(document.barSelectedShape == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(50), spacing: 4), count: 4), spacing: 4) {
                 ForEach(shapes, id: \.self) { id in
@@ -496,7 +512,7 @@ struct ShapeControl: View {
 
     private func choose(_ id: Int) {
         document.drawShapeID = id
-        if document.selectedTrajectory.map({ $0.id != id }) == true { document.retypeSelected(to: id) }
+        if document.barSelectedShape.map({ $0.id != id }) == true { document.retypeSelected(to: id) }
         open = false
     }
 }
@@ -520,6 +536,38 @@ struct ShapeGlyph: View {
     }
 }
 
+/// Shows the first child whose ideal width fits, like ViewThatFits, but keeps every child
+/// alive: the others are laid out at zero size far above the window, so their views keep
+/// their identity (and their state) instead of being rebuilt on each layout pass.
+struct FirstFit: Layout {
+    struct Cache { var chosen = 0 }
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    private func choose(_ width: CGFloat?, _ subviews: Subviews) -> Int {
+        guard let width else { return 0 }
+        for (i, v) in subviews.enumerated() where v.sizeThatFits(.unspecified).width <= width { return i }
+        return max(subviews.count - 1, 0)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        cache.chosen = choose(proposal.width, subviews)
+        let size = subviews[cache.chosen].sizeThatFits(proposal)
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let chosen = choose(bounds.width, subviews)
+        for (i, v) in subviews.enumerated() {
+            if i == chosen {
+                v.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+            } else {
+                v.place(at: CGPoint(x: bounds.minX, y: bounds.minY - 10_000), proposal: .zero)
+            }
+        }
+    }
+}
+
 // MARK: - Pieces
 
 /// A drop-down in the bar: its label and a small chevron, on the bar's control shape.
@@ -532,6 +580,7 @@ struct BarMenu<Content: View, Label: View>: View {
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
+        let _ = PerfBodies.hit("BarMenu")
         Menu {
             content()
         } label: {
@@ -564,6 +613,7 @@ struct BarButton<Label: View>: View {
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
+        let _ = PerfBodies.hit("BarButton")
         Button(action: action) {
             label()
                 .font(theme.font(12, weight: on ? .semibold : .regular))
@@ -592,6 +642,7 @@ struct BarPopUp<Label: View>: View {
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
+        let _ = PerfBodies.hit("BarPopUp")
         Button(action: pop) {
             HStack(spacing: 5) {
                 label().lineLimit(1)

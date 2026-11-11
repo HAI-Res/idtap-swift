@@ -20,9 +20,12 @@ struct EditorScreen: View {
     @Environment(\.colorScheme) private var systemScheme
 
     var body: some View {
+        let _ = PerfBodies.hit("EditorScreen")
         // Keyed on the look and mode: WebTheme's colours are read when views are built, so a
         // change rebuilds the editor's chrome (the timeline keeps its state in the document).
-        _ = (appearance, chromeMode, systemScheme)
+        _ = (appearance, chromeMode)
+        // Match System: the Mac's appearance is cached; a change of scheme refreshes it.
+        if (systemScheme == .light) != SettingsCache.shared.systemIsLight { SettingsCache.shared.refresh() }
         return content
             .environment(\.colorScheme, WebTheme.isMac ? WebTheme.colorScheme : .dark)
             .id("\(BarAppearance.current.rawValue)-\(WebTheme.isLight)")
@@ -67,7 +70,7 @@ struct EditorScreen: View {
         VStack(spacing: 0) {
             // The editor bar (Logic's "Region:" row): selection, Edit / Functions / View, tools,
             // Snap, Drag and zoom. ModeRow (the web's tile row) keeps the tool list.
-            EditorBar(document: document)
+            EditorBar(document: document).equatable()
             if document.isReady {
                 TimelineHost(document: document)
             } else {

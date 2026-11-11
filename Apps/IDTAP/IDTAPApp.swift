@@ -981,7 +981,8 @@ struct RootView: View {
                     }
                 } else { check("found a sloped shape", false) }
                 // Tooltips over the AppKit areas and over every bar button.
-                let tips = all(ToolTipView.self, in: content)
+                // Only the ones on screen: the editor bar keeps its narrower rows laid out off-window.
+                let tips = all(ToolTipView.self, in: content).filter { content.bounds.intersects($0.convert($0.bounds, to: content)) }
                 check("hover tooltips over the timeline, pitch bar and overview (\(tips.count))", tips.count >= 3 && tips.allSatisfy { ($0.toolTip ?? "").count >= 4 && $0.bounds.width > 3 && $0.bounds.height > 3 })
                 for t in tips where !(((t.toolTip ?? "").count >= 4 && t.bounds.width > 3 && t.bounds.height > 3)) { log("num:   bad tip \(t.toolTip ?? "nil") \(t.bounds)") }
                 let tipTexts = tips.compactMap(\.toolTip)
@@ -1747,54 +1748,56 @@ struct RootView: View {
                 exit(5)
                 #endif
             }
-            // IDTAP_PERF_TEST=1: give the piece a synthetic spectrogram at a real recording's
-            // density (100 columns a second), show it, then count timeline redraws while idle
-            // and time ten scroll steps. Logs only; exit 0.
+            // IDTAP_PERF_TEST=1: what each kind of input costs to draw (PerfHarness.swift, #9).
             if env["IDTAP_PERF_TEST"] != nil {
-                let dur = doc.piece?.duration ?? 60
-                let rows = 361, cols = Int(dur * 100)
-                var bytes = Data(count: rows * cols)
-                bytes.withUnsafeMutableBytes { raw in
-                    let p = raw.bindMemory(to: UInt8.self)
-                    for i in 0..<p.count { p[i] = UInt8((i &* 2654435761) >> 24 & 0xff) }
-                }
-                doc.spectrogram = SpectrogramData(rows: rows, cols: cols, bytes: bytes,
-                                                  logFreqMin: log2(75), logFreqMax: log2(2400), duration: dur)
-                doc.showSpectrogram = true
-                // A vocal-style melograph: 100 points a second in 5-second chunks.
-                var chunks: [[SIMDPoint]] = []
-                var t = 0.0
-                while t < dur {
-                    var chunk: [SIMDPoint] = []
-                    for k in 0..<480 { let tt = t + Double(k) / 100; chunk.append(SIMDPoint(t: tt, lf: 8 + 0.3 * sin(tt))) }
-                    chunks.append(chunk)
-                    t += 5
-                }
-                doc.melograph = MelographData(chunks: chunks)
-                doc.showMelograph = true
-                log("perf: piece \(Int(dur)) s, \(doc.piece?.display.trajectories.count ?? 0) trajectories, \(doc.piece?.display.markers.count ?? 0) markers, spectrogram \(rows)×\(cols), melograph \(chunks.count * 480) points")
+                #if os(macOS)
+                await PerfHarness.run(doc: doc)
+                #endif
+                exit(0)
+            }
+            // IDTAP_WHEEL_TEST=1: two-finger trackpad scrolls (pixel deltas, as a trackpad sends
+            // them) handed to the view under the middle of the plot, which must be the timeline:
+            // sideways must move the view in time, up and down in pitch. (A CGEvent-made NSEvent
+            // has no window, so NSApp.sendEvent would drop it.) Logs the Settings switch too: with
+            // "Mouse wheel and trackpad scrolling" off, nothing moves by design. Exit 0 if both moved.
+            if env["IDTAP_WHEEL_TEST"] != nil {
+                #if canImport(AppKit)
                 try? await Task.sleep(for: .seconds(1.5))
-                IDTAPCanvas.TimelineView.redrawStats = (0, 0)
-                try? await Task.sleep(for: .seconds(3))
-                let idle = IDTAPCanvas.TimelineView.redrawStats
-                log("perf: idle 3 s (paused): \(idle.count) redraws, \(String(format: "%.0f", idle.seconds * 1000)) ms drawing")
-                IDTAPCanvas.TimelineView.redrawStats = (0, 0)
-                // A whole step: from the scroll until the main thread has run SwiftUI's update and
-                // the redraws (two hops through the main queue land after the run loop's update pass).
-                @MainActor func hop() async { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
-                var steps: [Double] = []
-                for i in 0..<10 {
-                    let t0 = CFAbsoluteTimeGetCurrent()
-                    doc.scrollView(byFraction: i < 5 ? 0.25 : -0.25)
-                    await hop(); await hop()
-                    steps.append(CFAbsoluteTimeGetCurrent() - t0)
+                NSApp.activate(ignoringOtherApps: true)
+                guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let c = w.contentView else { log("wheel: no window"); exit(2) }
+                w.makeKeyAndOrderFront(nil)
+                try? await Task.sleep(for: .milliseconds(500))
+                func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                guard let tv = all(c).first(where: { $0 is IDTAPCanvas.TimelineView }) else { log("wheel: no timeline"); exit(2) }
+                let mid = tv.convert(CGPoint(x: tv.bounds.midX, y: tv.bounds.midY), to: nil)
+                let screen = w.convertPoint(toScreen: mid)
+                let flippedY = (NSScreen.screens.first?.frame.height ?? 0) - screen.y
+                func swipe(dx: Int32, dy: Int32) async {
+                    for (i, phase) in [(0, 1), (1, 2), (2, 2), (3, 2), (4, 2), (5, 4)] as [(Int, Int64)] {
+                        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                              wheel1: i == 5 ? 0 : dy, wheel2: i == 5 ? 0 : dx, wheel3: 0) else { continue }
+                        e.location = CGPoint(x: screen.x, y: flippedY)
+                        e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                        if let ne = NSEvent(cgEvent: e) {
+                            if i == 1 { log("wheel:   event precise=\(ne.hasPreciseScrollingDeltas) dx=\(ne.scrollingDeltaX) dy=\(ne.scrollingDeltaY) phase=\(ne.phase.rawValue) hit=\(String(describing: type(of: c.hitTest(c.convert(ne.locationInWindow, from: nil)) ?? c)))") }
+                            tv.scrollWheel(with: ne)
+                        }
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
                     try? await Task.sleep(for: .milliseconds(300))
                 }
-                let sorted = steps.sorted()
-                log("perf: scroll step, whole main-thread cost: median \(String(format: "%.0f", sorted[sorted.count / 2] * 1000)) ms, max \(String(format: "%.0f", (sorted.last ?? 0) * 1000)) ms")
-                let scroll = IDTAPCanvas.TimelineView.redrawStats
-                log("perf: 10 scroll steps (3 s): \(scroll.count) redraws, \(String(format: "%.0f", scroll.seconds * 1000)) ms drawing, \(String(format: "%.1f", scroll.seconds * 1000 / Double(max(scroll.count, 1)))) ms per redraw")
-                exit(0)
+                log("wheel: setting \(UserDefaults.standard.object(forKey: WheelScrolling.storageKey) as? Bool ?? true ? "on" : "off")")
+                var moved = (time: false, pitch: false)
+                for (dx, dy) in [(-40, 0), (40, 0), (0, -40), (0, 40)] as [(Int32, Int32)] {
+                    let before = doc.viewport
+                    await swipe(dx: dx, dy: dy)
+                    let after = doc.viewport
+                    log("wheel: dx \(dx) dy \(dy): time \(before.timeStart) → \(after.timeStart), pitch \(before.logFreqMin) → \(after.logFreqMin)")
+                    if after.timeStart != before.timeStart { moved.time = true }
+                    if after.logFreqMin != before.logFreqMin { moved.pitch = true }
+                }
+                exit(moved.time && moved.pitch ? 0 : 1)
+                #endif
             }
             // IDTAP_SCROLLBAR_TEST=1: switch to the scroll bar, check a scroll away from the paused
             // playhead sticks, then click the right arrow, click the track beside the thumb and drag

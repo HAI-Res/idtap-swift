@@ -28,6 +28,28 @@ import UIKit
 public typealias TimelinePlatformView = UIView
 #endif
 
+/// Counters for the performance harness (IDTAP_PERF_TEST): how often each part of the canvas
+/// draws and how long it takes. A few additions per frame; always on.
+public enum CanvasPerf {
+    public struct Counter: Sendable {
+        public var count = 0
+        public var seconds = 0.0
+        public init() {}
+        public var ms: Double { seconds * 1000 }
+        public var msEach: Double { count > 0 ? seconds * 1000 / Double(count) : 0 }
+        mutating func add(since t0: CFAbsoluteTime) { count += 1; seconds += CFAbsoluteTimeGetCurrent() - t0 }
+    }
+    /// The Core Graphics pass over the plot (trajectories, markers, labels, handles, plates).
+    @MainActor public static var plot = Counter()
+    /// The Metal spectrogram pass.
+    @MainActor public static var spectrogram = Counter()
+    /// The ruler and the pitch axis.
+    @MainActor public static var axes = Counter()
+    /// DisplayCache builds (one per new DisplayPiece).
+    @MainActor public static var cacheBuilds = Counter()
+    @MainActor public static func reset() { plot = Counter(); spectrogram = Counter(); axes = Counter(); cacheBuilds = Counter() }
+}
+
 /// Runs `body` with CoreAnimation's implicit actions off.
 @inline(__always)
 public func withoutImplicitAnimations(_ body: () -> Void) {
@@ -50,9 +72,11 @@ public final class TimelineView: TimelinePlatformView {
 
     public var displayPiece: DisplayPiece? {
         didSet {
+            let t0 = CFAbsoluteTimeGetCurrent()
             cache = displayPiece.map { DisplayCache(piece: $0) }
+            CanvasPerf.cacheBuilds.add(since: t0)
             limits.duration = displayPiece?.duration ?? limits.duration
-            redraw()
+            setNeedsRedraw()
         }
     }
     public private(set) var cache: DisplayCache?
@@ -62,15 +86,15 @@ public final class TimelineView: TimelinePlatformView {
             spectrogramRenderer?.setData(spectrogram)
             // Once per matrix: a redraw (every scroll step) must not rescan tens of MB.
             spectrogramMax = Double(spectrogram?.maxValue() ?? 255)
-            redraw()
+            setNeedsRedraw(spectrogram: true)
         }
     }
     private var spectrogramMax: Double = 255
-    public var melograph: MelographData? { didSet { redraw() } }
-    public var selection: Set<String> = [] { didSet { redraw() } }
+    public var melograph: MelographData? { didSet { setNeedsRedraw() } }
+    public var selection: Set<String> = [] { didSet { setNeedsRedraw() } }
     /// Control points to draw for the selected trajectory; dragging one and releasing calls
     /// `onHandleDragEnd`. Nothing moves until release except a hollow ghost under the pointer.
-    public var dragHandles: [DragHandle] = [] { didSet { redraw() } }
+    public var dragHandles: [DragHandle] = [] { didSet { setNeedsRedraw() } }
     public var handleRadius: CGFloat = 5
     public var onHandleDragEnd: ((DragHandle, Double, Double) -> Void)?
     /// Called as a handle is dragged, with the pointer's (time, logFreq), so the app can show
@@ -82,7 +106,7 @@ public final class TimelineView: TimelinePlatformView {
     /// or nothing) at (time, logFreq). Empty means no menu.
     public var onContextMenu: ((DisplayTrajectory?, DisplayMarker?, Double, Double) -> [ContextMenuItem])?
     /// Index of the handle drawn emphasised (the app's selected dot).
-    public var selectedHandleIndex: Int? { didSet { redraw() } }
+    public var selectedHandleIndex: Int? { didSet { setNeedsRedraw() } }
     private var draggingHandle: DragHandle?
     private var dragStart: CGPoint?
     private var dragGhost: CGPoint?
@@ -95,7 +119,7 @@ public final class TimelineView: TimelinePlatformView {
     /// `regionMode` is on (or a drag on the TimeAxisView, which reports through its own
     /// `onRegionChange`).
     public var region: (Double, Double)? {
-        didSet { if !idtapRegionsEqual(region, oldValue) { redraw() } }
+        didSet { if !idtapRegionsEqual(region, oldValue) { setNeedsRedraw() } }
     }
     /// When true a plain drag on the background draws a region instead of doing nothing;
     /// shift-drag still rubber-bands the selection.
@@ -107,7 +131,7 @@ public final class TimelineView: TimelinePlatformView {
     /// A short, motion-free plate the app fills from `onHover`. It sits in a fixed corner and
     /// never follows the pointer.
     public var tooltipText: String? {
-        didSet { if tooltipText != oldValue { redrawContentsPublic() } }
+        didSet { if tooltipText != oldValue { redrawPlates() } }
     }
     public enum TooltipCorner: Sendable {
         case topLeading, topTrailing, bottomLeading, bottomTrailing
@@ -127,7 +151,7 @@ public final class TimelineView: TimelinePlatformView {
     /// A second, pinned plate: a legend, the region's length, whatever should stay put while the
     /// hover string comes and goes. Defaults to the corner opposite `tooltipCorner`.
     public var legendText: String? {
-        didSet { if legendText != oldValue { redrawContentsPublic() } }
+        didSet { if legendText != oldValue { redrawPlates() } }
     }
     public var legendCorner: TooltipCorner?
     /// Draw-mode preview: the shape the user is building, drawn as a static dashed polyline.
@@ -160,7 +184,7 @@ public final class TimelineView: TimelinePlatformView {
     public var limits = ViewportLimits(duration: 0)
     public var viewport = Viewport(timeStart: 0, timeEnd: 60,
                                    logFreqMin: log2(75), logFreqMax: log2(2400)) {
-        didSet { if viewport != oldValue { redraw() } }
+        didSet { if viewport != oldValue { setNeedsRedraw(spectrogram: true) } }
     }
 
     /// The web app's `horizontalMoveGraph` default.
@@ -204,11 +228,11 @@ public final class TimelineView: TimelinePlatformView {
 
     // MARK: - Appearance
 
-    public var style = CanvasStyle() { didSet { rebuildPlayhead(); redraw() } }
-    public var options = DisplayOptions() { didSet { redraw() } }
-    public var colormap: Colormap = .viridis { didSet { redraw() } }
+    public var style = CanvasStyle() { didSet { rebuildPlayhead(); setNeedsRedraw(spectrogram: true); redrawPlates() } }
+    public var options = DisplayOptions() { didSet { setNeedsRedraw(spectrogram: true) } }
+    public var colormap: Colormap = .viridis { didSet { setNeedsRedraw(spectrogram: true) } }
     /// The spectrogram worker's intensity exponent.
-    public var intensityPower: Double = 1 { didSet { redraw() } }
+    public var intensityPower: Double = 1 { didSet { setNeedsRedraw(spectrogram: true) } }
 
     // MARK: - Callbacks
 
@@ -304,6 +328,11 @@ public final class TimelineView: TimelinePlatformView {
         timeGuideLayer.lineDashPattern = [5, 4]
         timeGuideLayer.fillColor = nil
         overlayLayer.addSublayer(timeGuideLayer)
+        plateLayer.actions = noImplicitActions
+        plateDelegate.view = self
+        plateLayer.delegate = plateDelegate
+        plateLayer.needsDisplayOnBoundsChange = true
+        overlayLayer.addSublayer(plateLayer)
 
         #if canImport(UIKit)
         isOpaque = true
@@ -402,6 +431,8 @@ public final class TimelineView: TimelinePlatformView {
             contentLayer.contentsScale = scale
             overlayLayer.frame = bounds
             overlayLayer.contentsScale = scale
+            plateLayer.frame = bounds
+            plateLayer.contentsScale = scale
             if let host = hostingLayer { disableImplicitActionsRecursively(host) }
         }
         redraw()
@@ -431,9 +462,33 @@ public final class TimelineView: TimelinePlatformView {
         }
         withoutImplicitAnimations {
             renderSpectrogram()
+            spectrogramStale = false
             if let host = hostingLayer { disableImplicitActionsRecursively(host) }
             contentLayer.setNeedsDisplay()
             contentLayer.displayIfNeeded()
+            updatePlayhead()
+        }
+    }
+
+    /// The spectrogram no longer matches what it shows (view, matrix, shading, size).
+    private var spectrogramStale = true
+
+    /// What a property change asks for (issue #9). The plot is marked and painted once when
+    /// Core Animation commits the frame, however many properties changed in between: one
+    /// SwiftUI update sets the piece, the selection and the handles one after another, and each
+    /// used to repaint the whole plot. The spectrogram renders at once, but only when what it
+    /// shows changed; it presents with the transaction, so it and the plot still land in the
+    /// same frame.
+    private func setNeedsRedraw(spectrogram: Bool = false) {
+        if spectrogram { spectrogramStale = true }
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        withoutImplicitAnimations {
+            if spectrogramStale {
+                renderSpectrogram()
+                spectrogramStale = false
+                if let host = hostingLayer { disableImplicitActionsRecursively(host) }
+            }
+            contentLayer.setNeedsDisplay()
             updatePlayhead()
         }
     }
@@ -444,6 +499,8 @@ public final class TimelineView: TimelinePlatformView {
             return
         }
         spectrogramLayer.isHidden = false
+        let t0 = CFAbsoluteTimeGetCurrent()
+        defer { CanvasPerf.spectrogram.add(since: t0) }
         let shading = SpectrogramShading(power: intensityPower,
                                          maxValue: spectrogramMax,
                                          colormap: colormap)
@@ -477,6 +534,8 @@ public final class TimelineView: TimelinePlatformView {
             }
         }
         // Layer rendering expects a top-left origin, like the view.
+        contentLayer.displayIfNeeded()
+        plateLayer.displayIfNeeded()
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: scale, y: -scale)
         contentLayer.render(in: ctx)
@@ -493,14 +552,43 @@ public final class TimelineView: TimelinePlatformView {
         weak var view: TimelineView?
         func draw(_ layer: CALayer, in ctx: CGContext) {
             guard let view else { return }
-            view.drawContents(in: ctx, flipped: true, textMatrixFlipped: true)
+            let t0 = CFAbsoluteTimeGetCurrent()
+            view.drawContents(in: ctx, flipped: true, textMatrixFlipped: true, plates: false)
+            MainActor.assumeIsolated { CanvasPerf.plot.add(since: t0) }
         }
         func action(for layer: CALayer, forKey event: String) -> CAAction? { NSNull() }
     }
 
+    /// The hover plate and the legend, on a layer of their own above the plot: a hover changes
+    /// only the plate's text, and repainting the whole plot for it cost as much as a zoom step
+    /// with the whole piece on screen (issue #9). They never move, so this changes nothing on
+    /// screen.
+    private let plateLayer = CALayer()
+    private let plateDelegate = PlateLayerDelegate()
+    fileprivate final class PlateLayerDelegate: NSObject, CALayerDelegate {
+        weak var view: TimelineView?
+        func draw(_ layer: CALayer, in ctx: CGContext) {
+            guard let view else { return }
+            var r = view.renderer
+            r.textMatrixFlipped = true
+            r.style = view.style
+            r.options = view.options
+            r.flipped = true
+            view.drawPlates(in: ctx, renderer: r)
+        }
+        func action(for layer: CALayer, forKey event: String) -> CAAction? { NSNull() }
+    }
+
+    private func redrawPlates() {
+        guard bounds.width > 1 else { return }
+        withoutImplicitAnimations { plateLayer.setNeedsDisplay() }
+    }
+
     /// Paints everything the CoreGraphics pass owns into `ctx`. `flipped` is false for a plain
     /// bitmap context (the snapshot and the tests), true for a view's context.
-    public func drawContents(in ctx: CGContext, flipped: Bool = true, textMatrixFlipped: Bool = true) {
+    /// `plates: false` leaves out the hover plate and legend, which the view draws on a layer of
+    /// their own; an offscreen render keeps the default.
+    public func drawContents(in ctx: CGContext, flipped: Bool = true, textMatrixFlipped: Bool = true, plates: Bool = true) {
         var r = renderer
         r.textMatrixFlipped = textMatrixFlipped
         r.style = style
@@ -539,7 +627,7 @@ public final class TimelineView: TimelinePlatformView {
         drawHandles(in: ctx)
         drawSelectionRect(in: ctx)
         ctx.restoreGState()
-        drawTooltip(in: ctx, renderer: r)
+        if plates { drawPlates(in: ctx, renderer: r) }
     }
 
     private func drawHandles(in ctx: CGContext) {
@@ -566,7 +654,7 @@ public final class TimelineView: TimelinePlatformView {
         ctx.restoreGState()
     }
 
-    private func drawTooltip(in ctx: CGContext, renderer r: TimelineRenderer) {
+    fileprivate func drawPlates(in ctx: CGContext, renderer r: TimelineRenderer) {
         if let text = tooltipText, !text.isEmpty {
             r.drawTooltip(text, in: ctx, rect: plateRect(for: text, corner: tooltipCorner, renderer: r))
         }
@@ -595,10 +683,8 @@ public final class TimelineView: TimelinePlatformView {
     /// what a hover or a drag needs.
     public func redrawContentsPublic() {
         guard bounds.width > 1 else { return }
-        withoutImplicitAnimations {
-            contentLayer.setNeedsDisplay()
-            contentLayer.displayIfNeeded()
-        }
+        // Painted when the frame commits, together with anything else that changed.
+        withoutImplicitAnimations { contentLayer.setNeedsDisplay() }
     }
 
     private func drawSelectionRect(in ctx: CGContext) {
@@ -862,7 +948,7 @@ public final class TimelineView: TimelinePlatformView {
         guard let edge = draggingRegionEdge, let current = region else { return }
         draggingRegionEdge = nil
         regionEdgeGhost = nil
-        defer { redraw() }
+        defer { setNeedsRedraw() }
         guard !cancelled else { return }
         let lower = min(current.0, current.1), upper = max(current.0, current.1)
         let t = viewport.time(forX: point.x, in: bounds)
@@ -903,7 +989,7 @@ public final class TimelineView: TimelinePlatformView {
         guard draggingRegionBody, let current = region else { return }
         draggingRegionBody = false
         regionBodyGhost = nil
-        defer { redraw() }
+        defer { setNeedsRedraw() }
         guard !cancelled else { return }
         let moved = movedRegion(current, to: point)
         guard abs(moved.0 - min(current.0, current.1)) > 1e-9 else { return }
@@ -957,7 +1043,7 @@ public final class TimelineView: TimelinePlatformView {
             region = r
             onRegionChange?(r)
         }
-        redraw()
+        setNeedsRedraw()
     }
 
     /// Hit-test a point and fire the matching callback, as a click would.
@@ -1137,7 +1223,7 @@ public final class TimelineView: TimelinePlatformView {
             selectionRect = nil
             let ids = trajectoryIDs(in: r)
             onSelectionRect?(ids, event.modifierFlags.contains(.command))
-            redraw()
+            setNeedsRedraw()
             return
         }
         guard let h = draggingHandle else { return }
@@ -1152,7 +1238,7 @@ public final class TimelineView: TimelinePlatformView {
             let c = coordinates(at: p)
             onHandleDragEnd?(h, c.time, c.logFreq)
         }
-        redraw()
+        setNeedsRedraw()
     }
 
     public override func rightMouseDown(with event: NSEvent) {
@@ -1314,7 +1400,7 @@ public final class TimelineView: TimelinePlatformView {
                         onHandleDragEnd?(h, c.time, c.logFreq)
                     }
                 }
-                redraw()
+                setNeedsRedraw()
             }
             // No velocity, no deceleration: the picture stops when the finger stops.
             resetGestureAccumulators()
@@ -1348,7 +1434,7 @@ public final class TimelineView: TimelinePlatformView {
                 // toggle if it wants union.
                 onSelectionRect?(trajectoryIDs(in: r), false)
             }
-            redraw()
+            setNeedsRedraw()
         default:
             break
         }

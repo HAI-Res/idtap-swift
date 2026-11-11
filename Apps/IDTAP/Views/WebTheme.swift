@@ -159,10 +159,9 @@ enum ChromeMode: String, CaseIterable, Identifiable {
     static let storageKey = "studio.swara.idtap.chromeMode"
     static let defaultValue = ChromeMode.dark
     /// The current mode (IDTAP_CHROME=dark|light|system overrides it for scripted snapshots).
-    static var current: ChromeMode {
-        if let e = ProcessInfo.processInfo.environment["IDTAP_CHROME"].flatMap(ChromeMode.init) { return e }
-        return UserDefaults.standard.string(forKey: storageKey).flatMap(ChromeMode.init) ?? defaultValue
-    }
+    /// Read on every colour lookup, so cached: the environment once, the setting when the
+    /// defaults change (issue #9: reading them each time was ~30 % of the main thread).
+    static var current: ChromeMode { SettingsCache.shared.chromeMode }
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -175,12 +174,44 @@ enum ChromeMode: String, CaseIterable, Identifiable {
         switch self {
         case .dark: return false
         case .light: return true
-        case .system:
-            #if os(macOS)
-            return NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua
-            #else
-            return false
-            #endif
+        case .system: return SettingsCache.shared.systemIsLight
         }
+    }
+}
+
+/// The look, the mode and the Mac's appearance, read once and refreshed when they change,
+/// instead of on every colour lookup.
+final class SettingsCache: @unchecked Sendable {
+    static let shared = SettingsCache()
+    private(set) var barAppearance = BarAppearance.defaultValue
+    private(set) var chromeMode = ChromeMode.defaultValue
+    private(set) var systemIsLight = false
+    private let env = ProcessInfo.processInfo.environment
+
+    private init() {
+        refresh()
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.refresh()
+        }
+        #if os(macOS)
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+                                                            object: nil, queue: .main) { [weak self] _ in
+            // The app's appearance updates after the notification; read it on the next turn.
+            DispatchQueue.main.async { self?.refresh() }
+        }
+        #endif
+    }
+
+    func refresh() {
+        let d = UserDefaults.standard
+        barAppearance = env["IDTAP_BAR_APPEARANCE"].flatMap(BarAppearance.init)
+            ?? d.string(forKey: BarAppearance.storageKey).flatMap(BarAppearance.init) ?? BarAppearance.defaultValue
+        chromeMode = env["IDTAP_CHROME"].flatMap(ChromeMode.init)
+            ?? d.string(forKey: ChromeMode.storageKey).flatMap(ChromeMode.init) ?? ChromeMode.defaultValue
+        #if os(macOS)
+        if Thread.isMainThread {
+            systemIsLight = MainActor.assumeIsolated { NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua }
+        }
+        #endif
     }
 }

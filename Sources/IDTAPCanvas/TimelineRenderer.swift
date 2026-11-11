@@ -649,15 +649,8 @@ public struct TimelineRenderer {
     public func drawText(_ string: String, in ctx: CGContext, at point: CGPoint,
                          size: CGFloat, color: CGColor, anchor: TextAnchor,
                          strokeColor: CGColor? = nil, strokeWidth: CGFloat = 0) {
-        let font = CTFontCreateUIFontForLanguage(.system, size, nil) ??
-                   CTFontCreateWithName("Helvetica" as CFString, size, nil)
-        let attributed = NSAttributedString(string: string, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
-        ])
-        let line = CTLineCreateWithAttributedString(attributed)
-        var ascent: CGFloat = 0, descent: CGFloat = 0
-        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+        let laid = TextLineCache.shared.line(string, size: size)
+        let line = laid.line, width = laid.width, ascent = laid.ascent, descent = laid.descent
         var x = point.x
         switch anchor {
         case .leftBaseline, .leftMiddle: break
@@ -671,28 +664,60 @@ public struct TimelineRenderer {
         case .leftMiddle, .centerMiddle, .rightMiddle: y -= (ascent - descent) / 2
         default: break
         }
-        ctx.textPosition = CGPoint(x: x, y: y)
+        // The cached line takes its colours from the context.
+        ctx.saveGState()
         if let strokeColor, strokeWidth > 0 {
             // The web app strokes phoneme labels in the track colour over black fill; do the
             // same by drawing the outline first and the fill on top.
-            ctx.saveGState()
             ctx.setStrokeColor(strokeColor)
             ctx.setLineWidth(strokeWidth)
             ctx.setTextDrawingMode(.stroke)
-            CTLineDraw(line, ctx)
-            ctx.restoreGState()
             ctx.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(line, ctx)
         }
+        ctx.setTextDrawingMode(.fill)
+        ctx.setFillColor(color)
+        ctx.textPosition = CGPoint(x: x, y: y)
         CTLineDraw(line, ctx)
+        ctx.restoreGState()
     }
 
     /// Width of a label, for layout decisions (axes).
     public func textWidth(_ string: String, size: CGFloat) -> CGFloat {
-        let font = CTFontCreateUIFontForLanguage(.system, size, nil) ??
-                   CTFontCreateWithName("Helvetica" as CFString, size, nil)
-        let line = CTLineCreateWithAttributedString(NSAttributedString(
-            string: string,
-            attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
-        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        TextLineCache.shared.line(string, size: size).width
+    }
+}
+
+/// Typeset labels, kept so that a redraw does not run CoreText's layout (and font fallback for
+/// Devanagari and IPA) again for every label: zooming re-places every label of the piece, and
+/// before this each step measured each one afresh (issue #9). Lines take their colour from the
+/// context, so one line serves every colour. Thread-safe; bounded.
+final class TextLineCache: @unchecked Sendable {
+    static let shared = TextLineCache()
+    struct Laid { let line: CTLine; let width: CGFloat; let ascent: CGFloat; let descent: CGFloat }
+    private struct Key: Hashable { let text: String; let size: CGFloat }
+    private var lines: [Key: Laid] = [:]
+    private var fonts: [CGFloat: CTFont] = [:]
+    private let lock = NSLock()
+
+    func line(_ text: String, size: CGFloat) -> Laid {
+        let key = Key(text: text, size: size)
+        lock.lock(); defer { lock.unlock() }
+        if let hit = lines[key] { return hit }
+        let font: CTFont
+        if let f = fonts[size] { font = f } else {
+            font = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+            fonts[size] = font
+        }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+        ]))
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+        if lines.count > 20_000 { lines.removeAll(keepingCapacity: true) }
+        let laid = Laid(line: line, width: width, ascent: ascent, descent: descent)
+        lines[key] = laid
+        return laid
     }
 }
