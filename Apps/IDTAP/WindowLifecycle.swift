@@ -38,17 +38,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        HelperProcesses.stopAll()
+        DocumentSession.flushDrafts()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         for w in model.windows where w.document?.isDirty == true {
-            // A window that is not on screen cannot show the prompt; its draft is on disk.
-            guard let nsWindow = w.nsWindow, nsWindow.isVisible else { continue }
+            // A minimized window, or one in a hidden app, comes back to show its prompt. Only a
+            // window with no NSWindow at all cannot; its draft is flushed below.
+            guard let nsWindow = w.nsWindow else { continue }
             if !w.shouldLeave(for: .quit) {
+                if NSApp.isHidden { NSApp.unhide(nil) }
+                if nsWindow.isMiniaturized { nsWindow.deminiaturize(nil) }
                 w.bringToFront()
                 // Refuse now and ask; "Quit" in the prompt quits again. (Not .terminateLater:
                 // that runs a nested modal run loop the prompt's main-actor tasks cannot get into.)
                 return .terminateCancel
             }
         }
+        DocumentSession.flushDrafts()
         return .terminateNow
     }
 }

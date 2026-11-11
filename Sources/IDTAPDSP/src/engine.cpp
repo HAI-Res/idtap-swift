@@ -823,6 +823,20 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 if (done < fadeSamples) env = static_cast<float>(done / fadeSamples);
                 if (auditionRemaining < fadeSamples)
                     env = std::min(env, static_cast<float>(auditionRemaining / fadeSamples));
+                // In the voice of the first track of this instrument (its Make Voice preset, if
+                // it has one), so the audition sounds like playback; neutral without one.
+                float op = 0.7f, tilt = 0.0f, tract = 1.0f, bw = 1.0f;
+                if (program) {
+                    for (size_t ti = 0; ti < program->tracks.size() && ti < kMaxTracks; ++ti) {
+                        if (program->tracks[ti].instrument != auditionInstrument) continue;
+                        op = voiceOpenPhase[ti].load(std::memory_order_relaxed);
+                        tilt = voiceTiltDb[ti].load(std::memory_order_relaxed);
+                        tract = voiceTract[ti].load(std::memory_order_relaxed);
+                        bw = voiceBandwidth[ti].load(std::memory_order_relaxed);
+                        break;
+                    }
+                }
+                auditionKlatt.setVoice(op, tilt, tract, bw);
                 auditionKlatt.beginSubBlock(auditionFreq * ratio, env, n);
                 for (int32_t i = 0; i < n; ++i) {
                     const float y = auditionKlatt.process(noiseBase + i) * kVocalTrim;
@@ -1014,6 +1028,9 @@ void idtap_engine_set_track_gain(idtap_engine* e, int32_t track, int32_t string_
 void idtap_engine_set_voice(idtap_engine* e, int32_t track, float open_phase, float tilt_db,
                             float tract_scale, float bandwidth_scale) {
     if (!e || track < 0 || track >= kMaxTracks) return;
+    // A NaN or infinite parameter (a damaged preset) would silence the track: keep the voice it has.
+    if (!std::isfinite(open_phase) || !std::isfinite(tilt_db) || !std::isfinite(tract_scale) ||
+        !std::isfinite(bandwidth_scale)) return;
     e->voiceOpenPhase[track].store(open_phase, std::memory_order_relaxed);
     e->voiceTiltDb[track].store(tilt_db, std::memory_order_relaxed);
     e->voiceTract[track].store(tract_scale, std::memory_order_relaxed);

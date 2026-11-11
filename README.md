@@ -78,8 +78,9 @@ bash Tools/model/setup.sh      # only if you set up the model; quick when the mo
 
 Each install **replaces** the previous app; there is only ever one copy. Your settings, sign-in,
 recent pieces, unsaved-edit drafts and transcription files on this Mac live outside the app and
-are kept. (If IDTAP is still running, the script quits it first, without the unsaved-changes
-prompt; your edits are still kept as a draft, but saving first is safer.)
+are kept. (If IDTAP is still running, the script asks it to quit first, as ⌘Q does, so you get
+the unsaved-changes prompt; if you cancel, the script stops and installs nothing. The first time,
+macOS may ask whether Terminal may control IDTAP.)
 
 ### Trouble?
 

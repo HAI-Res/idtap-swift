@@ -1,7 +1,7 @@
 # Model integration: transcribing a recording inside the app (Mac)
 
-Status: first slice, 2026-11-09. Owner: the "idtap · 2nd claude" session. Raymond decided that
-the first in-app transcription runs on the Mac (`~/agents/STATE.md` §5).
+Status: first slice, 2026-11-09. Raymond decided that the first in-app transcription runs on the
+Mac. Later route for users outside the lab: issue #4 (a Core ML model downloaded on demand).
 
 ## What the user sees
 
@@ -31,16 +31,17 @@ IDTAP.app ──Process──▶ <home>/.venv/bin/python <app>/Resources/model/i
   - CPU and MPS output are byte-identical.
   - `--device mps` exists for testing.
 - **Model home**: `~/idtap-model`, or the `IDTAP_MODEL_HOME` environment variable. It holds:
-  - `.venv/`: Python 3.13 with exact versions (`Tools/model/requirements.txt`; about 900 MB).
+  - `.venv/`: Python 3.13 with every package locked to an exact version and hash
+    (`Tools/model/requirements.txt`, made from `requirements.in`; about 900 MB).
   - `tree/`: the pinned copy of the cluster code (`training/trajectory_transformer`,
     `dataset/synthetic`, `sing_to_idtap.py`).
   - `weights/rg_world_tx_weights.pt` (417 MB).
   - `PINNED.json`: where `tree/` and the weights came from, with sha1s and decoding settings.
 - **Everyone in the lab runs the same model.** `Tools/model/PINNED.json` (in the repo, and in
   the app as `Resources/model/PINNED.json`) names a frozen snapshot on the cluster:
-  `/data/hai-res/shared/raymond8/idtap-model/<tree sha1>-<weights sha1>/`, with `tree/`,
-  `weights/` and `PINNED.json`. It is read-only, readable by anyone who can read `traj_v2`, and
-  never changed once written.
+  `/data/hai-res/shared/idtap-model/<tree sha1>-<weights sha1>/`, with `tree/`, `weights/` and
+  `PINNED.json`. It is read-only, readable by the hai-res group only (whether the weights may be
+  redistributed is still open), and never changed once written.
 - **First-run setup** is one command, run once on a Mac that can `ssh` to
   `slurm-login.csail.mit.edu` with a key (no `slurm` alias needed): `bash Tools/model/setup.sh`,
   or the copy inside the app, which is the command the app shows when the model is missing.
@@ -121,7 +122,11 @@ idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga N
       A sung dot on a division is locked in the editor (as on the web), so dividing where the
       singing starts made the first notes immovable. It is written to `OUT.tmp` and renamed into place, so a cancelled or failed run
   never leaves a half-written file.
-- **Cancel**: the app sends SIGTERM, and Python's default handler exits at once.
+- **Cancel and quit** (`helper_guard.py`): each helper leads its own process group, so what it starts (`afconvert`,
+  `singer_preset.py`) is in the group too. Cancel, closing the piece and quitting send SIGTERM to the group, and the app
+  sends SIGKILL 3 s later if the helper is still running: a Python signal handler waits while the helper is in a long C
+  call. If the app goes away without telling the helper (a crash or force quit), a small shell watcher in the group
+  notices within a second and stops the group the same way.
 
 ## Hum (`hum_filter.py`)
 
@@ -237,12 +242,12 @@ on a recording, with four numbers:
   - All its presets came from separated archive stems. Home recordings and hum are untested,
     and tilt and tract scale follow the recording chain.
 - **Not bundled.** The checkpoint is Jon's file and stays in the model home. It is never
-  committed or put in the app (STATE.md §5, pending Raymond / Jon).
+  committed or put in the app (pending Raymond and Jon).
 - **Later.** Pass 2, the 70 controls every 10 ms, for per-frame vowels and loudness.
 
 ## Training pairs: the model's original output is kept
 
-Goal 3 (STATE.md §1): fine-tune on Raymond's edits of model transcriptions. A model's original
+Goal 3 of the model work: fine-tune on Raymond's edits of model transcriptions. A model's original
 output can only be saved when the model runs, so every Transcribe Recording… now keeps it. The
 app looks the same.
 

@@ -241,11 +241,23 @@ final class DocumentSession {
         draftsDir.appendingPathComponent(id.replacingOccurrences(of: "/", with: "_") + ".json")
     }
     private var draftURL: URL { Self.draftURL(forID: summary.id) }
+    /// Draft writes and removals, in order: a write still pending when the piece is saved or
+    /// trashed must not bring the draft back after its removal.
+    private nonisolated static let draftQueue = DispatchQueue(label: "studio.swara.idtap.drafts", qos: .utility)
+    /// Wait until every draft write and removal asked for so far is on disk (quitting, reading).
+    nonisolated static func flushDrafts() { draftQueue.sync {} }
+    private nonisolated static func removeDraft(at url: URL) {
+        draftQueue.async { try? FileManager.default.removeItem(at: url) }
+    }
     /// Drop the draft of a piece that is not open (its file went to the Trash, say).
-    static func discardDraft(forID id: String) { try? FileManager.default.removeItem(at: draftURL(forID: id)) }
-    nonisolated static func draftExists(forID id: String) -> Bool { FileManager.default.fileExists(atPath: draftURL(forID: id).path) }
+    static func discardDraft(forID id: String) { removeDraft(at: draftURL(forID: id)) }
+    nonisolated static func draftExists(forID id: String) -> Bool {
+        flushDrafts()
+        return FileManager.default.fileExists(atPath: draftURL(forID: id).path)
+    }
     /// True when a draft exists that is newer than the copy this document was loaded from.
     var hasDraft: Bool {
+        Self.flushDrafts()
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: draftURL.path),
               let mod = attrs[.modificationDate] as? Date else { return false }
         if let base = loadedDateModified, mod <= base { return false }
@@ -255,13 +267,14 @@ final class DocumentSession {
     private func writeDraft(_ model: Piece) {
         let data = model.toJSON().serializedData()
         let url = draftURL
-        DispatchQueue.global(qos: .utility).async { try? data.write(to: url, options: .atomic) }
+        Self.draftQueue.async { try? data.write(to: url, options: .atomic) }
     }
 
-    func discardDraft() { try? FileManager.default.removeItem(at: draftURL) }
+    func discardDraft() { Self.removeDraft(at: draftURL) }
 
     /// Replace the model with the on-disk draft (kept as an undoable step).
     func restoreDraft() {
+        Self.flushDrafts()
         guard let data = try? Data(contentsOf: draftURL), let obj = try? JSONValue.parse(data) else { return }
         let draft = Piece.fromJSON(obj, ragaRules: loadedRules)
         applyEdit("Restore draft") { $0 = draft }
@@ -1405,6 +1418,7 @@ final class DocumentSession {
         func run(_ recs: [URL], name: String, out: URL) async -> Bool {
             voiceMaker.start(recordings: recs, name: name, out: out)
             while voiceMaker.isRunning { try? await Task.sleep(for: .milliseconds(150)) }
+            if isClosed { return false }
             if case .failed(let msg) = voiceMaker.state { lastEditMessage = msg; return false }
             notes.append("\(name): \(recs.count) recording\(recs.count == 1 ? "" : "s"), \(voiceMaker.chunks) stretches"
                          + (voiceMaker.tooLittleSinging ? " (under ~2 min of singing: rough)" : ""))
@@ -1477,8 +1491,13 @@ final class DocumentSession {
         }
         do {
             // Only reached with no playable recording: one in the index that failed to load
-            // is replaced (copy first, then the old one to the Trash).
-            let copy = try LocalLibrary.attachRecording(audio, toFile: file, replacingUnplayable: true)
+            // is replaced (copy first, then the old one to the Trash). The copy runs off the main
+            // thread: a long WAV is a few hundred MB.
+            lastEditMessage = "Copying the recording…"
+            let copy = try await Task.detached(priority: .userInitiated) {
+                try LocalLibrary.attachRecording(audio, toFile: file, replacingUnplayable: true)
+            }.value
+            guard !isClosed else { return }
             guard let engine else { return }
             try await engine.loadRecording(url: copy)
             recordingFileName = copy.lastPathComponent
@@ -1508,7 +1527,14 @@ final class DocumentSession {
         try await engine.loadRecording(url: url)
     }
 
+    /// Set by close(): a voice still being made when the piece closed is not applied to it.
+    @ObservationIgnored private(set) var isClosed = false
+
     func close() {
+        isClosed = true
+        #if os(macOS)
+        voiceMaker.cancel()
+        #endif
         autosaveTimer?.invalidate()
         autosaveTimer = nil
         if let playObserver { NotificationCenter.default.removeObserver(playObserver); self.playObserver = nil }

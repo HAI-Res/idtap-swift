@@ -1,7 +1,8 @@
 # Distribution plan: model transcription on any user's Mac
 
 Status: plan only, 2026-11-10. Owner: the "app · distribution" session. Goal 2 in
-`~/agents/STATE.md` §1: make Transcribe Recording… work for any user, not only on Raymond's Mac.
+make Transcribe Recording… work for any user, not only on Raymond's Mac. Jon's chosen route for
+users outside the lab is issue #4 (Core ML, downloaded on demand).
 How it works today: `docs/model-integration.md`.
 
 ## Done first: the lab, over ssh (2026-11-10)
@@ -10,8 +11,8 @@ Raymond's first target is narrower: labmates who can install the app and reach s
 works now, with no signing, no Developer ID and nothing from Jon:
 
 - **A frozen snapshot** of the pinned model is on the cluster at
-  `/data/hai-res/shared/raymond8/idtap-model/64aaa9447958-1c417e2031c5/` (read-only, readable by
-  anyone who can read `traj_v2`). `Tools/model/PINNED.json` in the repo names it.
+  `/data/hai-res/shared/idtap-model/64aaa9447958-1c417e2031c5/` (read-only, readable by the
+  hai-res group only). `Tools/model/PINNED.json` in the repo names it.
 - **`setup.sh` fetches that snapshot** by the full address `slurm-login.csail.mit.edu`, checks
   every sha1, and asks nothing. `IDTAP_SLURM_USER` covers a different CSAIL username.
 - **The helper refuses to run a different snapshot from the app's**, so the lab can't drift apart.
@@ -53,13 +54,13 @@ The app only works on Raymond's Mac because of four things:
 | Dependency | Today | Why it fails elsewhere |
 |---|---|---|
 | Python | `~/idtap-model/.venv`, made by `uv` (929 MB) | other users have no `uv`, and a uv venv can't be moved |
-| Model code | `~/idtap-model/tree`, copied from the cluster by `model_pin.py update` | needs `ssh slurm` |
-| Weights | `~/idtap-model/weights/rg_world_tx_weights.pt` (398 MB, fp32, about 104M parameters) | copied from the cluster |
+| Model code | `~/idtap-model/tree`, copied from the cluster by `model_pin.py update` | needs ssh to the cluster |
+| Weights | `~/idtap-model/weights/rg_world_tx_weights.pt` (417 MB, fp32, about 104M parameters) | copied from the cluster |
 | Signing | ad-hoc (`CODE_SIGN_IDENTITY: "-"`, no team, hardened runtime off; `Apps/project.yml`) | Gatekeeper blocks a downloaded ad-hoc app |
 
 The voice presets (Make Voice) add a second environment and Jon's atsl checkpoint
 (`~/idtap-model/atsl`, 975 MB of which the checkpoint is 54 MB). This plan leaves Make Voice out
-of public builds until Jon decides (STATE.md §10).
+of public builds until Jon decides.
 
 What's in the venv: torch 490 MB, llvmlite 125 MB (numba's JIT, needed by librosa's pyin),
 scipy 82 MB, sklearn 31 MB, sympy 29 MB, matplotlib 28 MB, numpy 25 MB, numba 20 MB.
@@ -85,7 +86,7 @@ scipy 82 MB, sklearn 31 MB, sympy 29 MB, matplotlib 28 MB, numpy 25 MB, numba 20
 ### What changes
 
 1. **A relocatable Python.** Use a python-build-standalone 3.13 arm64 build (what `uv python
-   install` downloads), not a venv. Install `Tools/model/requirements.txt` into it. Put it in
+   install` downloads), not a venv. Install the lock `Tools/model/requirements.txt` into it. Put it in
    `IDTAP.app/Contents/Resources/model/python/`.
    - Trim what isn't imported: check whether matplotlib and sympy can go (sympy is a torch
      dependency; matplotlib may be pulled in by librosa only for display). Delete tests,
@@ -94,7 +95,7 @@ scipy 82 MB, sklearn 31 MB, sympy 29 MB, matplotlib 28 MB, numpy 25 MB, numba 20
    `weights/`, with `PINNED.json`. The pin stays the source of truth: a build script copies a
    pinned tree that has already passed `model_pin.py verify`, so no `ssh` at build time on a
    machine that already has the pinned home.
-3. **Weights in fp16 on disk, fp32 in memory** (halves 398 MB to about 200 MB). Accept it only if
+3. **Weights in fp16 on disk, fp32 in memory** (halves 417 MB to about 210 MB). Accept it only if
    the transcriptions of the dev clips are identical, or the differences are listed and Raymond
    agrees. Otherwise ship fp32.
 4. **The helper finds the bundled runtime first.** `IDTAP_MODEL_HOME` and `~/idtap-model` stay as
@@ -160,7 +161,7 @@ scipy 82 MB, sklearn 31 MB, sympy 29 MB, matplotlib 28 MB, numpy 25 MB, numba 20
 
 ### Parity check
 
-On the dev pool and the 186 `real_v1` clips (never the sealed test; STATE.md §3), compared with
+On the dev pool and the 186 `real_v1` clips (never the sealed test, under the lab's evaluation rules), compared with
 the pinned Python:
 
 - identical token sequences on most phrases (set the bar with Raymond, for example 95%);
@@ -205,7 +206,7 @@ the pinned Python:
 |---|---|---|
 | **Which Apple Developer account signs IDTAP**, and may it use the `studio.swara.idtap` bundle id and the IDTAP name? | swara.studio and IDTAP are his; the bundle prefix is his domain. The alternative is an MIT / HAI-Res account | A, B, C (any public Mac build) |
 | **May the `rg_world_tx` weights be distributed** inside a public app? | The model was trained on recordings from the IDTAP archive and real voices; he knows what their terms allow. Raymond and his advisor may also need to agree | A, B |
-| **May his atsl voice checkpoint ship** for Make Voice? | His model (already open in STATE.md §10) | Make Voice in public builds |
+| **May his atsl voice checkpoint ship** for Make Voice? | His model (already an open question) | Make Voice in public builds |
 | **Would he host a transcription endpoint** on swara.studio: compute, a job queue, storage of uploaded audio, a privacy policy? | His server and costs | C |
 | **Audio upload from the app** (the recording metadata form) | his API and data model | C; also useful on its own |
 | **Where the DMG is downloaded from** (swara.studio, GitHub, MIT) | if it's swara.studio, it's his site | A, B |

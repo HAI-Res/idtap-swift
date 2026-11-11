@@ -2,15 +2,15 @@
 
 Updated: 2026-11-09 by the "idtap · 2nd claude" session (branch `raymond8`). The previous
 version (2026-10-26, the real-data and web-parity night) is in git history; the 2026-09-08/09
-audit is `docs/reviews/2026-09-08-audit.md`. Who is working on what across Raymond's sessions:
-`~/agents/STATE.md` §5–6.
+audit is `docs/reviews/2026-09-08-audit.md`. Since 2026-11-10 `raymond8` is merged into `main`
+(PR #3); new work branches from `main`.
 
 ## Branches
 
 - `main`: the 2026-10-26 state (real data, web parity, save fix).
 - `raymond8`: main plus the Mac app work below (about 30 commits), and model transcription.
   `bash scripts/install-app.sh` installs it as `~/Applications/IDTAP.app`.
-- `raymond8-b` (worktree `~/idtap-swift-b`): the "idtap · editor" session's trajectory-editor
+- `raymond8-b` (a second worktree on Raymond's Mac): the "idtap · editor" session's trajectory-editor
   fixes (e.g. joining a Fixed and a vibrato, d6615c3), waiting for Raymond to try them, then
   merged.
   - Both branches install to the same app, and installing quits a running copy, so say so
@@ -51,7 +51,8 @@ audit is `docs/reviews/2026-09-08-audit.md`. Who is working on what across Raymo
     on this Mac, with the recording attached.
   - Speed: about 35 s per minute of audio on an M3 Max, CPU.
   - Setup, once per Mac: `bash Tools/model/setup.sh`. It makes a venv in `~/idtap-model`, then
-    copies the code and weights from the cluster over `ssh slurm`.
+    copies the frozen model snapshot named by `Tools/model/PINNED.json` from the cluster
+    (`slurm-login.csail.mit.edu`, ssh with a key; hai-res group). See `docs/model-integration.md`.
   - The decoding settings are pinned in `TranscriptionSettings.pinned` and in
     `~/idtap-model/PINNED.json`; the helper refuses a mismatch or a changed code copy.
     Re-pin deliberately with `Tools/model/model_pin.py update`, which shows the diff.

@@ -81,14 +81,45 @@ final class LocalLibrary {
 
     // MARK: Listing
 
+    /// Each transcription file's summary, parsed once per version of the file (modification date
+    /// and size). The library list, the Singer menu and the voice's recordings all read the
+    /// folder, often (the control box on every render, the folder watcher after every save);
+    /// with this only a file that changed is read and parsed again.
+    private nonisolated static let summaries = SummaryCache()
+
+    final class SummaryCache: @unchecked Sendable {
+        private struct Entry { var date: Date?; var size: Int?; var summary: TranscriptionSummary? }
+        private var entries: [String: Entry] = [:]
+        private let lock = NSLock()
+
+        /// (file, summary) of every transcription file in `folder`, dated by modification.
+        func all(in folder: URL) -> [(URL, TranscriptionSummary)] {
+            let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+            let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
+                                                                       options: [.skipsHiddenFiles])) ?? [])
+                .filter { $0.pathExtension.lowercased() == "json" }
+            lock.lock(); defer { lock.unlock() }
+            var seen = Set<String>()
+            let out: [(URL, TranscriptionSummary)] = files.compactMap { url in
+                let v = try? url.resourceValues(forKeys: Set(keys))
+                let date = v?.contentModificationDate, size = v?.fileSize
+                seen.insert(url.path)
+                if let e = entries[url.path], e.date == date, e.size == size {
+                    return e.summary.map { (url, $0) }
+                }
+                var s = (try? Data(contentsOf: url)).flatMap { LocalLibrary.summary(from: $0, url: url) }
+                s?.dateModified = date
+                entries[url.path] = Entry(date: date, size: size, summary: s)
+                return s.map { (url, $0) }
+            }
+            entries = entries.filter { seen.contains($0.key) }
+            return out
+        }
+    }
+
     func reload() {
-        let fm = FileManager.default
-        let files = (try? fm.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey],
-                                                  options: [.skipsHiddenFiles])) ?? []
         let index = Self.readIndex()
-        items = files.filter { $0.pathExtension.lowercased() == "json" }.compactMap { url in
-            guard let data = try? Data(contentsOf: url), var s = Self.summary(from: data, url: url) else { return nil }
-            s.dateModified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        items = Self.summaries.all(in: Self.folder).map { url, s in
             let up = index[url.lastPathComponent]
             return Item(url: url, summary: s, uploadedID: up?.id, uploadedDate: up?.date)
         }
@@ -232,14 +263,10 @@ final class LocalLibrary {
         return dir.appendingPathComponent((clean.isEmpty ? "Singer" : clean) + ".voice.json")
     }
 
-    /// (file, singer) of every transcription file on this Mac that names a singer, read from disk.
+    /// (file, singer) of every transcription file on this Mac that names a singer, as saved on
+    /// disk (through the summary cache: only changed files are read again).
     nonisolated private static func singerLabels() -> [(URL, String)] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
-                                                                   options: [.skipsHiddenFiles])) ?? []
-        return files.filter { $0.pathExtension.lowercased() == "json" }.compactMap { url in
-            guard let data = try? Data(contentsOf: url), let s = summary(from: data, url: url), let name = s.soloist else { return nil }
-            return (url, name)
-        }
+        summaries.all(in: folder).compactMap { url, s in s.soloist.map { (url, $0) } }
     }
 
     /// The singers named on transcriptions on this Mac, for the Singer menu.
@@ -252,7 +279,11 @@ final class LocalLibrary {
     nonisolated static func recordings(ofSinger singer: String) -> [URL] {
         let key = singer.trimmingCharacters(in: .whitespaces).lowercased()
         guard !key.isEmpty else { return [] }
-        return singerLabels().filter { $0.1.lowercased() == key }.compactMap { recordingURL(for: $0.0) }
+        let index = readRecordingsIndex()                        // once, not once per file
+        return singerLabels().filter { $0.1.lowercased() == key }.compactMap { file, _ in
+            index[file.lastPathComponent].map { recordingsFolder.appendingPathComponent($0) }
+                .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        }
     }
 
     // MARK: Locations (the recording chain: room, mic, source)

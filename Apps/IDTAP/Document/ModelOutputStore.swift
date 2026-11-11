@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// The model's original output of every model transcription, kept unchanged so that Raymond's
-/// edits can later become training pairs (STATE.md goal 3). Nothing here is shown in the app.
+/// edits can later become training pairs (goal 3 of the model work: fine-tuning on Raymond's edits). Nothing here is shown in the app.
 ///
 /// `Local Transcriptions/Model Outputs/<run id>/`:
 /// - `model_output.json`: the piece exactly as the app imported it (after the phrase division and
