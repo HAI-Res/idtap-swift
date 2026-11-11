@@ -279,6 +279,11 @@ struct RootView: View {
     /// The scripted IDTAP_* checks run once per launch, in the first window, not in every window.
     @MainActor static var debugHooksRan = false
 
+    // The scripted checks (IDTAP_*_TEST and friends) are built into Debug only. Some act on the
+    // library they run in, so they also refuse to run without IDTAP_LOCAL_LIBRARY_DIR. For timing
+    // in an optimised build: xcodebuild -configuration Release
+    //   SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) IDTAP_TEST_HOOKS'
+    #if DEBUG || IDTAP_TEST_HOOKS
     /// IDTAP_NEW_TEST: File ▸ New Transcription… brings up its sheet; a new transcription
     /// without a recording opens empty at the asked length, takes a drawn trajectory, saves to
     /// its file and reopens with it; Add Recording… plays the file at once and keeps the
@@ -1014,6 +1019,7 @@ struct RootView: View {
         return false
     }
     #endif
+    #endif
 
     private var unsavedTitle: String {
         "Unsaved changes. " + (window.pendingNavigation?.question ?? "")
@@ -1084,6 +1090,7 @@ struct RootView: View {
                     window.lastError = "That transcription is not in your library. Sign in, then open it again."
                 }
             }
+            #if DEBUG || IDTAP_TEST_HOOKS
             guard !Self.debugHooksRan else { return }
             Self.debugHooksRan = true
             // Shell verification controls, via environment (AppKit parses argv itself and swallows
@@ -1091,6 +1098,12 @@ struct RootView: View {
             // IDTAP_SPEED=0.5, IDTAP_RECORDING=path, IDTAP_EXIT_AFTER=seconds, IDTAP_RENDER=out.wav.
             let env = ProcessInfo.processInfo.environment
             func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+            // These checks trash rows, write labels and import files: never in the real library.
+            if env.keys.contains(where: { $0.hasPrefix("IDTAP_") && ($0.hasSuffix("_TEST") || $0 == "IDTAP_DOT_SWEEP") }),
+               env["IDTAP_LOCAL_LIBRARY_DIR"] == nil {
+                log("IDTAP_*_TEST checks change the library they run in: set IDTAP_LOCAL_LIBRARY_DIR to a scratch folder.")
+                exit(2)
+            }
             if let out = env["IDTAP_RENDER"] {
                 DemoRender.write(to: URL(fileURLWithPath: out), seconds: 24)
                 exit(0)
@@ -2157,10 +2170,12 @@ struct RootView: View {
                 log("demo: t=\(doc.engineTime) playhead=\(doc.playheadTime) playing=\(doc.isPlaying) viewport=\(doc.viewport.timeStart)-\(doc.viewport.timeEnd)")
                 exit(doc.isReady ? 0 : 3)
             }
+            #endif
         }
     }
 }
 
+#if DEBUG || IDTAP_TEST_HOOKS
 /// IDTAP_DRAG_TEST: the cost of one live-drag frame on the open piece: the incremental rebuild
 /// (what a drag preview does), its parts, and a full rebuild.
 @MainActor func dragFrameTiming(_ doc: DocumentSession) {
@@ -2181,3 +2196,4 @@ struct RootView: View {
     let text = String(format: "drag: timing drag preview %.1f ms; commit %.1f ms (score %.1f, description %.1f, display %.1f); full %.1f ms", preview, inc, score, desc, adapt, full)
     FileHandle.standardError.write(Data((text + "; \(lines) lines, \(points) points\n").utf8))
 }
+#endif

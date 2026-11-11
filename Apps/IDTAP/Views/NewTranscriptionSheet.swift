@@ -171,7 +171,7 @@ struct NewTranscriptionSheet: View {
             guard on else { return }
             if !isVocal { instrument = .vocalM }
             // (not under IDTAP_TRANSCRIBE_TEST: a modal panel would wait for a person)
-            if !hasRecording && ProcessInfo.processInfo.environment["IDTAP_TRANSCRIBE_TEST"] == nil {
+            if !hasRecording && !Self.scripted {
                 DispatchQueue.main.async {
                     chooseRecording()
                     if !hasRecording { transcribe = false }
@@ -190,6 +190,15 @@ struct NewTranscriptionSheet: View {
     private var isBusy: Bool {
         #if os(macOS)
         transcriber.isRunning || downloading || isFinishing
+        #else
+        false
+        #endif
+    }
+
+    /// Under IDTAP_TRANSCRIBE_TEST (Debug builds only) the sheet skips its file panel.
+    private static var scripted: Bool {
+        #if DEBUG || IDTAP_TEST_HOOKS
+        ProcessInfo.processInfo.environment["IDTAP_TRANSCRIBE_TEST"] != nil
         #else
         false
         #endif
