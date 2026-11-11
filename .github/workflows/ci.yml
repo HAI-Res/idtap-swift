@@ -26,3 +26,16 @@ jobs:
           IDTAP_CONTRACT_DIR: ${{ github.workspace }}/idtap-contract
           REQUIRE_CONTRACT: '1'
         run: swift test
+
+  model-tools:
+    name: model tools (python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install test dependencies (versions from Tools/model/requirements.txt)
+        run: pip install numpy==2.5.2 scipy==1.18.0 pytest
+      - name: Hum filter tests
+        run: python -m pytest -q Tools/model/test_hum_filter.py
