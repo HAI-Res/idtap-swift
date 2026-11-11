@@ -7,6 +7,11 @@ import IDTAPCanvas
 /// spec_data.gz + spec_shape.json, melograph.json> compares the local analysis with what
 /// swara.studio made for the same recording; writes ours to the temporary folder as
 /// local_spec_<id>.u8. IDTAP_COMPARE_GAMMA=1 also fits the bin width (`gammaHz`).
+///
+/// It asserts floors under the lowest values measured on 11 cached server recordings (2026-11-10;
+/// solo takes and full mixes): spectrogram correlation 0.74–0.97; with the app's pitch settings,
+/// pitch at 34–99% of the server's points and 48–96% of those within 50 cents. YIN and the
+/// server's Melodia disagree a lot on full mixes, so these only catch a broken analysis, not drift.
 final class ServerComparisonTests: XCTestCase {
     func testAgainstTheServer() throws {
         guard let dirPath = ProcessInfo.processInfo.environment["IDTAP_COMPARE_MEDIA"] else { throw XCTSkip("IDTAP_COMPARE_MEDIA not set") }
@@ -37,6 +42,7 @@ final class ServerComparisonTests: XCTestCase {
         }
         let corr = (n * sxy - sx * sy) / ((n * sxx - sx * sx).squareRoot() * (n * syy - sy * sy).squareRoot())
         print("compare: spectrogram correlation \(String(format: "%.3f", corr)); means server \(String(format: "%.0f", sx / n)), ours \(String(format: "%.0f", sy / n))")
+        XCTAssertGreaterThan(corr, 0.65, "spectrogram correlation with the server's")
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("local_spec_\(dir.lastPathComponent).u8")
         try s.bytes.write(to: tmp)
         print("compare: ours written to \(tmp.path) (\(s.rows)x\(s.cols))")
@@ -87,6 +93,10 @@ final class ServerComparisonTests: XCTestCase {
             let extra = ours.filter { !serverVoiced[$0] }.count
             func pc(_ a: Int, _ b: Int) -> String { String(format: "%.0f%%", 100 * Double(a) / Double(max(1, b))) }
             print("compare: YIN \(th) fold \(fold): voiced at server points \(pc(voiced, serverPts.count)), within 50 c \(pc(within50, voiced)), octave off \(pc(octave, voiced)); ours voiced where the server is not \(pc(extra, ours.count))")
+            if th == LocalAnalysis.yinThreshold && fold {               // the settings the app uses
+                XCTAssertGreaterThan(Double(voiced) / Double(max(1, serverPts.count)), 0.25, "share of the server's pitch points we also find")
+                XCTAssertGreaterThan(Double(within50) / Double(max(1, voiced)), 0.4, "share of those within 50 cents of the server's")
+            }
         }
     }
 }

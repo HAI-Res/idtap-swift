@@ -127,16 +127,22 @@ final class LocalAnalysisTests: XCTestCase {
         }
     }
 
-    func testTenMinutesTakesSeconds() {
-        let minutes = 10.0
-        let cq = tone([196, 392, 588], seconds: minutes * 60, rate: LocalAnalysis.cqRate, amp: 0.1)
-        let px = tone([196, 392, 588], seconds: minutes * 60, rate: LocalAnalysis.pitchRate, amp: 0.1)
-        let t0 = Date()
-        let s = LocalAnalysis.spectrogram(samples: cq, duration: minutes * 60)
-        let t1 = Date()
-        let p = LocalAnalysis.pitch(samples: px)
-        let t2 = Date()
-        print("10 min: spectrogram \(s.rows)×\(s.cols) in \(t1.timeIntervalSince(t0)) s, pitch \(p.hz.count) frames in \(t2.timeIntervalSince(t1)) s")
-        XCTAssertLessThan(t2.timeIntervalSince(t0), 60)
+    /// The analysis grows in proportion to the recording: 10 minutes costs about 10× one minute.
+    /// A ratio rather than a time limit, so a slow or busy machine (CI) doesn't fail it; anything
+    /// quadratic would be about 100×.
+    func testTenMinutesCostAboutTenTimesOne() {
+        func cost(minutes: Double) -> Double {
+            let cq = tone([196, 392, 588], seconds: minutes * 60, rate: LocalAnalysis.cqRate, amp: 0.1)
+            let px = tone([196, 392, 588], seconds: minutes * 60, rate: LocalAnalysis.pitchRate, amp: 0.1)
+            let t0 = Date()
+            let s = LocalAnalysis.spectrogram(samples: cq, duration: minutes * 60)
+            let p = LocalAnalysis.pitch(samples: px)
+            let t = Date().timeIntervalSince(t0)
+            print("\(Int(minutes)) min: spectrogram \(s.rows)×\(s.cols), pitch \(p.hz.count) frames, \(String(format: "%.2f", t)) s")
+            return t
+        }
+        _ = cost(minutes: 1)                                        // warm-up (FFT setup, page faults)
+        let one = cost(minutes: 1), ten = cost(minutes: 10)
+        XCTAssertLessThan(ten / one, 25, "10 min took \(ten) s, 1 min \(one) s")
     }
 }
