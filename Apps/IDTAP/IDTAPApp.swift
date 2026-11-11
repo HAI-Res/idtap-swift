@@ -1742,6 +1742,50 @@ struct RootView: View {
                 #endif
                 exit(0)
             }
+            // IDTAP_WHEEL_TEST=1: two-finger trackpad scrolls (pixel deltas, as a trackpad sends
+            // them) handed to the view under the middle of the plot, which must be the timeline:
+            // sideways must move the view in time, up and down in pitch. (A CGEvent-made NSEvent
+            // has no window, so NSApp.sendEvent would drop it.) Logs the Settings switch too: with
+            // "Mouse wheel and trackpad scrolling" off, nothing moves by design. Exit 0 if both moved.
+            if env["IDTAP_WHEEL_TEST"] != nil {
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(1.5))
+                NSApp.activate(ignoringOtherApps: true)
+                guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let c = w.contentView else { log("wheel: no window"); exit(2) }
+                w.makeKeyAndOrderFront(nil)
+                try? await Task.sleep(for: .milliseconds(500))
+                func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                guard let tv = all(c).first(where: { $0 is IDTAPCanvas.TimelineView }) else { log("wheel: no timeline"); exit(2) }
+                let mid = tv.convert(CGPoint(x: tv.bounds.midX, y: tv.bounds.midY), to: nil)
+                let screen = w.convertPoint(toScreen: mid)
+                let flippedY = (NSScreen.screens.first?.frame.height ?? 0) - screen.y
+                func swipe(dx: Int32, dy: Int32) async {
+                    for (i, phase) in [(0, 1), (1, 2), (2, 2), (3, 2), (4, 2), (5, 4)] as [(Int, Int64)] {
+                        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                              wheel1: i == 5 ? 0 : dy, wheel2: i == 5 ? 0 : dx, wheel3: 0) else { continue }
+                        e.location = CGPoint(x: screen.x, y: flippedY)
+                        e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                        if let ne = NSEvent(cgEvent: e) {
+                            if i == 1 { log("wheel:   event precise=\(ne.hasPreciseScrollingDeltas) dx=\(ne.scrollingDeltaX) dy=\(ne.scrollingDeltaY) phase=\(ne.phase.rawValue) hit=\(String(describing: type(of: c.hitTest(c.convert(ne.locationInWindow, from: nil)) ?? c)))") }
+                            tv.scrollWheel(with: ne)
+                        }
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+                log("wheel: setting \(UserDefaults.standard.object(forKey: WheelScrolling.storageKey) as? Bool ?? true ? "on" : "off")")
+                var moved = (time: false, pitch: false)
+                for (dx, dy) in [(-40, 0), (40, 0), (0, -40), (0, 40)] as [(Int32, Int32)] {
+                    let before = doc.viewport
+                    await swipe(dx: dx, dy: dy)
+                    let after = doc.viewport
+                    log("wheel: dx \(dx) dy \(dy): time \(before.timeStart) → \(after.timeStart), pitch \(before.logFreqMin) → \(after.logFreqMin)")
+                    if after.timeStart != before.timeStart { moved.time = true }
+                    if after.logFreqMin != before.logFreqMin { moved.pitch = true }
+                }
+                exit(moved.time && moved.pitch ? 0 : 1)
+                #endif
+            }
             // IDTAP_SCROLLBAR_TEST=1: switch to the scroll bar, check a scroll away from the paused
             // playhead sticks, then click the right arrow, click the track beside the thumb and drag
             // the thumb, all through NSApp.sendEvent (the path a real mouse takes; a click on a mode
