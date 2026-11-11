@@ -10,7 +10,7 @@ the IDTAP app makes voice presets with, in <model home>/atsl:
     python atsl_pin.py update --repo ~/autotranscribe-synth-loss [--commit e8c1f59] [--yes]
 
 `update` reads a local clone (the commit must be on its origin/main), copies the checkpoint
-read-only from the cluster over `ssh slurm`, shows what changed and asks before replacing.
+read-only from the cluster over ssh (slurm-login.csail.mit.edu, as model_pin.py reaches it), shows what changed and asks before replacing.
 The checkpoint is Jon's file; it stays in the model home and is never committed or bundled.
 """
 import argparse
@@ -28,7 +28,7 @@ import model_pin as MP  # noqa: E402  (home_dir, sha1_file, tree_files, tree_sha
 
 COMMIT = 'e8c1f59'
 PATHS = ['src', 'scripts/singer_preset.py', 'pyproject.toml', 'uv.lock', 'README.md']
-CKPT_REMOTE = 'slurm:/data/hai-res/idtap-synth/snapshots/atsl-two-pass-tie/runs/two_pass_two_pass_2951084/model.pt'
+CKPT_REMOTE = f'{MP.HOST}:/data/hai-res/idtap-synth/snapshots/atsl-two-pass-tie/runs/two_pass_two_pass_2951084/model.pt'
 CKPT_NAME = 'two_pass_2951084.pt'
 CKPT_SHA1 = '16231602d532dda5b7ba796b5537126f0e55d11a'   # as the "traj · synth voice" session's copy
 
@@ -92,7 +92,7 @@ def update(home, repo, commit, yes):
     ck = os.path.join(a, 'ckpt', CKPT_NAME)
     os.makedirs(os.path.dirname(ck), exist_ok=True)
     if not os.path.exists(ck):
-        subprocess.run(['rsync', '-a', CKPT_REMOTE, ck], check=True)
+        subprocess.run(['rsync', '-a', '-e', ' '.join(MP.SSH), CKPT_REMOTE, ck], check=True)
     sha = MP.sha1_file(ck)
     if sha != CKPT_SHA1:
         # Never pin a checkpoint that isn't the expected one: `verify` would pass from then on.

@@ -10,11 +10,13 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 home="${IDTAP_MODEL_HOME:-$HOME/idtap-model}"
 mkdir -p "$home"
+# uv installs the packages on every run, not only when the venv is made
+command -v uv >/dev/null || { echo "needs uv: brew install uv (or see https://docs.astral.sh/uv/)"; exit 1; }
 if [ ! -x "$home/.venv/bin/python" ]; then
-    command -v uv >/dev/null || { echo "needs uv: brew install uv (or see https://docs.astral.sh/uv/)"; exit 1; }
     echo "making $home/.venv (about 900 MB) ..."
     uv venv -q --python 3.13 "$home/.venv"
 fi
-uv pip install -q --python "$home/.venv/bin/python" -r "$here/requirements.txt"
+# exactly the locked packages, hash-checked (requirements.txt; made from requirements.in)
+uv pip sync -q --python "$home/.venv/bin/python" "$here/requirements.txt"
 "$home/.venv/bin/python" "$here/model_pin.py" fetch --home "$home" "$@"
-"$home/.venv/bin/python" "$here/model_pin.py" verify --home "$home"
+"$home/.venv/bin/python" "$here/model_pin.py" verify --home "$home" "$@"

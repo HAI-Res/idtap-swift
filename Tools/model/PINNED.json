@@ -76,6 +76,6 @@
   },
   "snapshot": {
     "host": "slurm-login.csail.mit.edu",
-    "path": "/data/hai-res/shared/raymond8/idtap-model/64aaa9447958-1c417e2031c5"
+    "path": "/data/hai-res/shared/idtap-model/64aaa9447958-1c417e2031c5"
   }
 }

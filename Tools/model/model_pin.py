@@ -37,7 +37,7 @@ if os.environ.get('IDTAP_SLURM_USER'):
     HOST = f"{os.environ['IDTAP_SLURM_USER']}@{HOST}"
 CLUSTER_ROOT = '/data/hai-res/shared/raymond8/traj_v2'
 # Frozen snapshots for the app, one folder per pin, never changed once written: <id>/{tree,weights,PINNED.json}
-SNAPSHOT_ROOT = '/data/hai-res/shared/raymond8/idtap-model'
+SNAPSHOT_ROOT = '/data/hai-res/shared/idtap-model'
 # The pin the app ships with (this folder is copied into the app as Resources/model).
 REPO_PIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'PINNED.json')
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20']
@@ -117,6 +117,10 @@ def _rsync(src, dst, py_only=False):
 
 
 def update(home, yes=False, with_weights=True):
+    w_dst = os.path.join(home, 'weights', WEIGHTS[1])
+    if not with_weights and not os.path.exists(w_dst):
+        print(f'--code-only needs weights already in {home}; run update without it first')
+        return 3
     stage = os.path.join(home, '.staging')
     shutil.rmtree(stage, ignore_errors=True)
     print(f'copying from {HOST}:{CLUSTER_ROOT} into {stage} ...', flush=True)
@@ -124,7 +128,6 @@ def update(home, yes=False, with_weights=True):
         _rsync(f'{CLUSTER_ROOT}/{src}', os.path.join(stage, 'tree', dst), py_only=True)
     for src, dst in CODE_FILES:
         _rsync(f'{CLUSTER_ROOT}/{src}', os.path.join(stage, 'tree', dst))
-    w_dst = os.path.join(home, 'weights', WEIGHTS[1])
     w_stage = os.path.join(stage, 'weights', WEIGHTS[1])
     if with_weights:
         # Copy only when the cluster file differs in size or time (rsync's own check), into the staging folder.
@@ -219,16 +222,17 @@ def snapshot(home):
         print(f'snapshot {sid} is already on the cluster; checking it ...', flush=True)
     else:
         print(f'writing snapshot {sid} to {HOST}:{dst} ...', flush=True)
-        subprocess.run(SSH + [HOST, f'mkdir -p {dst}.partial'], check=True)
+        subprocess.run(SSH + [HOST, f'mkdir -p {SNAPSHOT_ROOT} && chmod 2750 {SNAPSHOT_ROOT} && mkdir -p {dst}.partial'], check=True)
         _write_json(os.path.join(home, 'PINNED.json.snapshot'), pin)
         subprocess.run(['rsync', '-a', '-e', ' '.join(SSH), '--exclude=__pycache__',
                         os.path.join(home, 'tree'), os.path.join(home, 'weights'), f'{HOST}:{dst}.partial/'], check=True)
         subprocess.run(['rsync', '-a', '-e', ' '.join(SSH), os.path.join(home, 'PINNED.json.snapshot'),
                         f'{HOST}:{dst}.partial/PINNED.json'], check=True)
         os.remove(os.path.join(home, 'PINNED.json.snapshot'))
-        # readable by everyone who can read traj_v2, writable by no one; then move into place in one step
-        subprocess.run(SSH + [HOST, f'chmod -R a+rX,a-w {dst}.partial && chmod u+w {dst}.partial && '
-                                    f'mv {dst}.partial {dst} && chmod a-w {dst}'], check=True)
+        # readable by the hai-res group only (whether the weights may be redistributed is still open),
+        # writable by no one; then moved into place in one step
+        subprocess.run(SSH + [HOST, f'chgrp -R hai-res {dst}.partial && chmod -R u+rX,g+rX,o-rwx,a-w {dst}.partial && '
+                                    f'chmod u+w {dst}.partial && mv {dst}.partial {dst} && chmod a-w {dst}'], check=True)
     # check what is on the cluster against the pin, file by file
     out = subprocess.run(SSH + [HOST, f'cd {dst} && find tree -name "*.py" -type f -print0 | xargs -0 sha1sum && '
                                       f'sha1sum weights/{WEIGHTS[1]}'], check=True, capture_output=True, text=True).stdout
