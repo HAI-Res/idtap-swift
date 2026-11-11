@@ -1014,6 +1014,9 @@ void idtap_engine_set_track_gain(idtap_engine* e, int32_t track, int32_t string_
 void idtap_engine_set_voice(idtap_engine* e, int32_t track, float open_phase, float tilt_db,
                             float tract_scale, float bandwidth_scale) {
     if (!e || track < 0 || track >= kMaxTracks) return;
+    // A NaN or infinite parameter (a damaged preset) would silence the track: keep the voice it has.
+    if (!std::isfinite(open_phase) || !std::isfinite(tilt_db) || !std::isfinite(tract_scale) ||
+        !std::isfinite(bandwidth_scale)) return;
     e->voiceOpenPhase[track].store(open_phase, std::memory_order_relaxed);
     e->voiceTiltDb[track].store(tilt_db, std::memory_order_relaxed);
     e->voiceTract[track].store(tract_scale, std::memory_order_relaxed);

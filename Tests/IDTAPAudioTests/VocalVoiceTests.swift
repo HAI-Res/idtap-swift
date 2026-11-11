@@ -40,6 +40,16 @@ final class VocalVoiceTests: XCTestCase {
         XCTAssertEqual(try render(nil), try render(.neutral))
     }
 
+    func testANonFiniteVoiceIsIgnored() throws {
+        XCTAssertEqual(try render(VocalVoice(openPhase: .nan)), try render(.neutral))
+        // The track keeps the voice it had.
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.setVoice(track: 0, VocalVoice(tiltDb: 12))
+        e.setVoice(track: 0, VocalVoice(tiltDb: .infinity))
+        e.load(score: glideScore(instrument: .vocalMale, fromHz: 90, toHz: 200, duration: 2.0, vowel: 0))
+        XCTAssertEqual(e.renderOffline(duration: 2.0), try render(VocalVoice(tiltDb: 12)))
+    }
+
     func testTractScaleMovesTheFormants() throws {
         let base = formantPeaks(try render(.neutral), sampleRate: 48_000, from: 24_000, count: 65_536, smoothHz: 300, minHz: 200)
         let scaled = formantPeaks(try render(VocalVoice(tractScale: 1.2)), sampleRate: 48_000, from: 24_000, count: 65_536,
