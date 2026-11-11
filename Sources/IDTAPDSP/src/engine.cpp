@@ -823,6 +823,20 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 if (done < fadeSamples) env = static_cast<float>(done / fadeSamples);
                 if (auditionRemaining < fadeSamples)
                     env = std::min(env, static_cast<float>(auditionRemaining / fadeSamples));
+                // In the voice of the first track of this instrument (its Make Voice preset, if
+                // it has one), so the audition sounds like playback; neutral without one.
+                float op = 0.7f, tilt = 0.0f, tract = 1.0f, bw = 1.0f;
+                if (program) {
+                    for (size_t ti = 0; ti < program->tracks.size() && ti < kMaxTracks; ++ti) {
+                        if (program->tracks[ti].instrument != auditionInstrument) continue;
+                        op = voiceOpenPhase[ti].load(std::memory_order_relaxed);
+                        tilt = voiceTiltDb[ti].load(std::memory_order_relaxed);
+                        tract = voiceTract[ti].load(std::memory_order_relaxed);
+                        bw = voiceBandwidth[ti].load(std::memory_order_relaxed);
+                        break;
+                    }
+                }
+                auditionKlatt.setVoice(op, tilt, tract, bw);
                 auditionKlatt.beginSubBlock(auditionFreq * ratio, env, n);
                 for (int32_t i = 0; i < n; ++i) {
                     const float y = auditionKlatt.process(noiseBase + i) * kVocalTrim;

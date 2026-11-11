@@ -50,6 +50,24 @@ final class VocalVoiceTests: XCTestCase {
         XCTAssertEqual(e.renderOffline(duration: 2.0), try render(VocalVoice(tiltDb: 12)))
     }
 
+    /// Clicking a dot auditions it in the voice playback uses: the vocal track's preset.
+    func testTheAuditionSingsInTheTracksVoice() throws {
+        func audition(_ voice: VocalVoice?) throws -> [Float] {
+            let e = try AudioEngine(sampleRate: 48_000)
+            e.load(score: glideScore(instrument: .vocalMale, fromHz: 150, toHz: 150, duration: 2.0, vowel: 0))
+            if let voice { e.setVoice(track: 0, voice) }
+            _ = e.renderOffline(duration: 0.02, restart: false)      // swaps the score in (paused: silent)
+            e.audition(instrument: .vocalMale, frequency: 150, duration: 2.0)
+            let out = e.renderOffline(duration: 2.0, restart: false)
+            XCTAssertTrue(allFinite(out))
+            return out
+        }
+        let base = try audition(nil), dark = try audition(VocalVoice(tiltDb: 12))
+        let drop = (bandDb(base, 2_800, 3_200) - bandDb(base, 200, 400)) - (bandDb(dark, 2_800, 3_200) - bandDb(dark, 200, 400))
+        XCTAssertGreaterThan(drop, 5, "3 kHz relative drop \(drop) dB with the track's 12 dB tilt")
+        XCTAssertEqual(try audition(.neutral), base)
+    }
+
     func testTractScaleMovesTheFormants() throws {
         let base = formantPeaks(try render(.neutral), sampleRate: 48_000, from: 24_000, count: 65_536, smoothHz: 300, minHz: 200)
         let scaled = formantPeaks(try render(VocalVoice(tractScale: 1.2)), sampleRate: 48_000, from: 24_000, count: 65_536,
