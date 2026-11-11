@@ -1892,11 +1892,13 @@ struct RootView: View {
                     log("sbtest: (track did not settle at \(expected))")
                 }
                 // Control: the same synthetic click on a mode tile, so a failure below is the bar's.
+                // Only in the web look: there (113, 67) is the Draw tile; in the Mac look it is a
+                // pop-up menu, which opens and blocks the run.
                 let modeBefore = doc.editMode
-                await click(113, 67)
+                if BarAppearance.current == .web { await click(113, 67) }
                 // An inactive window rightly spends a first click on activation; macOS may refuse to
                 // bring a terminal-launched app forward, so the control only counts when active.
-                let tileWorked = doc.editMode != modeBefore || !NSApp.isActive
+                let tileWorked = doc.editMode != modeBefore || !NSApp.isActive || BarAppearance.current != .web
                 log("sbtest: after control click: playing=\(doc.isPlaying) playhead=\(doc.playheadTime)")
                 log("sbtest: \(doc.editMode != modeBefore ? "ok  " : (NSApp.isActive ? "FAIL" : "skip")) control — Draw tile click: mode \(modeBefore) → \(doc.editMode)\(NSApp.isActive ? "" : " (app not frontmost)")")
                 doc.editMode = modeBefore
@@ -1982,8 +1984,56 @@ struct RootView: View {
                 mouse(.leftMouseDragged, ptrack.midX, ptrack.minY); try? await Task.sleep(for: .milliseconds(150))
                 mouse(.leftMouseUp, ptrack.midX, ptrack.minY); try? await Task.sleep(for: .milliseconds(1000))
                 reportPitch("thumb drag to the top", top)
+                // Drag each end of each thumb (issue #12): the span changes along that axis and
+                // the opposite end stays where it was.
+                var endsOK = 0
+                for vertical in [false, true] {
+                    func find(_ v: NSView) -> ScrollTrackView? {
+                        if let t = v as? ScrollTrackView, t.vertical == vertical { return t }
+                        for sub in v.subviews { if let f = find(sub) { return f } }
+                        return nil
+                    }
+                    guard let tv = find(content) else { log("sbtest: FAIL no \(vertical ? "pitch" : "time") track"); continue }
+                    for leading in [false, true] {
+                        // Start from a middle-sized view so either end has room both ways.
+                        var v = doc.viewport
+                        if vertical { v.logFreqMin = 7.5; v.logFreqMax = 9 } else { v.timeStart = 10; v.timeEnd = 25 }
+                        doc.viewport = v
+                        try? await Task.sleep(for: .milliseconds(400))
+                        let t = tv.thumbRect
+                        let p0 = vertical ? CGPoint(x: t.midX, y: leading ? t.minY + 2 : t.maxY - 2)
+                                          : CGPoint(x: leading ? t.minX + 2 : t.maxX - 2, y: t.midY)
+                        let out: CGFloat = leading ? -1 : 1   // drag outward: the view should grow
+                        func send(_ type: NSEvent.EventType, _ q: CGPoint) {
+                            if let e = NSEvent.mouseEvent(with: type, location: tv.convert(q, to: nil), modifierFlags: [],
+                                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: nsw.windowNumber,
+                                                          context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                                NSApp.sendEvent(e)
+                            }
+                        }
+                        let before = doc.viewport
+                        send(.leftMouseDown, p0); try? await Task.sleep(for: .milliseconds(60))
+                        for i in 1...6 {
+                            let d = out * CGFloat(i) * 5
+                            send(.leftMouseDragged, vertical ? CGPoint(x: p0.x, y: p0.y + d) : CGPoint(x: p0.x + d, y: p0.y))
+                            try? await Task.sleep(for: .milliseconds(40))
+                        }
+                        let end = vertical ? CGPoint(x: p0.x, y: p0.y + out * 30) : CGPoint(x: p0.x + out * 30, y: p0.y)
+                        send(.leftMouseUp, end); try? await Task.sleep(for: .milliseconds(400))
+                        let after = doc.viewport
+                        let spanBefore = vertical ? before.logFreqSpan : before.timeSpan
+                        let spanAfter = vertical ? after.logFreqSpan : after.timeSpan
+                        // The end that was not dragged: time start for the trailing (right) end,
+                        // pitch top for the leading (top) end of the pitch bar, and so on.
+                        let heldBefore = vertical ? (leading ? before.logFreqMin : before.logFreqMax) : (leading ? before.timeEnd : before.timeStart)
+                        let heldAfter = vertical ? (leading ? after.logFreqMin : after.logFreqMax) : (leading ? after.timeEnd : after.timeStart)
+                        let ok = spanAfter > spanBefore * 1.02 && abs(heldAfter - heldBefore) < spanBefore * 0.01
+                        if ok { endsOK += 1 }
+                        log("sbtest: \(ok ? "ok  " : "FAIL") \(vertical ? "pitch" : "time") bar, \(leading ? "leading" : "trailing") end dragged out: span \(String(format: "%.3f", spanBefore)) → \(String(format: "%.3f", spanAfter)), other end \(String(format: "%.3f", heldBefore)) → \(String(format: "%.3f", heldAfter))")
+                    }
+                }
                 UserDefaults.standard.removeObject(forKey: TimelineNavigator.storageKey)
-                exit(tileWorked && moved == 4 && pitchMoved == 3 ? 0 : 4)
+                exit(tileWorked && moved == 4 && pitchMoved == 3 && endsOK == 4 ? 0 : 4)
                 #endif
             }
             // IDTAP_KEY_TEST=1: focus a text field and type into it through NSApp.sendEvent, the
