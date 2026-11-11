@@ -70,7 +70,7 @@ struct EditorScreen: View {
         VStack(spacing: 0) {
             // The editor bar (Logic's "Region:" row): selection, Edit / Functions / View, tools,
             // Snap, Drag and zoom. ModeRow (the web's tile row) keeps the tool list.
-            EditorBar(document: document)
+            EditorBar(document: document).equatable()
             if document.isReady {
                 TimelineHost(document: document)
             } else {

@@ -52,8 +52,12 @@ struct BarTheme {
 ///
 ///     Trajectory: Bend ⌄ | Edit ⌄ Functions ⌄ View ⌄ | tools | (draw: Shape ⌄ · points · Commit)
 ///     | Track ⌄ String ⌄ | … status … | Snap: ⏻ Sargam ⌄ | Drag: Joined ⌄ | ↕ ━━ ↔ ━━
-struct EditorBar: View {
+struct EditorBar: View, Equatable {
     @Bindable var document: DocumentSession
+    /// The same document is the same bar: its own observation and settings re-render it when
+    /// something it shows changes. Without this, every re-render of the editor screen (one
+    /// per dot-drag frame) re-rendered the whole bar, ~40 buttons (issue #9).
+    nonisolated static func == (a: EditorBar, b: EditorBar) -> Bool { a.document === b.document }
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
     /// What Snap turns back on after it was switched off.
     @AppStorage("studio.swara.idtap.snapChoice") private var lastSnap = SnapChoice.sargam.rawValue
@@ -112,13 +116,13 @@ struct EditorBar: View {
 
     private var selectionTitle: (label: String, value: String) {
         switch document.editMode {
-        case .meter: return ("Meter", document.meters.isEmpty ? "none" : "\(document.meters.count)")
+        case .meter: return ("Meter", document.pieceInfo.meterCount == 0 ? "none" : "\(document.pieceInfo.meterCount)")
         case .phraseDivisions: return ("Phrase", document.currentPhraseIdx.map { "\($0 + 1)" } ?? "–")
         default: break
         }
         let n = document.selection.count
         if n == 0 { return ("Trajectory", "none selected") }
-        if n == 1, let t = document.selectedTrajectory {
+        if n == 1, let t = document.barSelectedShape {
             return ("Trajectory", t.name + (document.selectedDot.map { " · point \($0 + 1)" } ?? ""))
         }
         return ("Trajectories", "\(n) selected")
@@ -155,7 +159,7 @@ struct EditorBar: View {
             Button("Paste at Playhead  ⌘V") { document.pasteAtPlayhead() }.disabled(document.clipboard == nil)
             Button("Delete  ⌫") { document.deleteSelection() }.disabled(document.selection.isEmpty)
         } label: { Text("Edit") }
-        .disabled(!document.isEditable)
+        .disabled(!document.barEditable)
         .tip("Undo, redo, copy, paste and delete")
     }
 
@@ -165,7 +169,7 @@ struct EditorBar: View {
                 ? [ContextMenuItem("Select a trajectory first", isEnabled: false) {}]
                 : Self.functionItems(document)
         }) { Text("Functions") }
-        .disabled(!document.isEditable)
+        .disabled(!document.barEditable)
         .tip("What can be done to the selected trajectory: change its shape, divide or split it, move it an octave, insert silence or a fixed note beside it")
     }
 
@@ -224,10 +228,11 @@ struct EditorBar: View {
     // MARK: Drawing
 
     private var drawableShapes: [Int] {
-        guard let m = document.piece?.model, m.instrumentation.indices.contains(document.editingTrack) else {
+        let shapes = document.barShapes
+        guard shapes.indices.contains(document.editingTrack) else {
             return Trajectory.names.indices.filter { $0 != 12 }
         }
-        return m.instrumentation[document.editingTrack].possibleTrajectoryIDs
+        return shapes[document.editingTrack]
     }
 
     private var drawControls: some View {
@@ -242,7 +247,7 @@ struct EditorBar: View {
     // MARK: Track and string
 
     @ViewBuilder private var trackAndString: some View {
-        if let tracks = document.piece?.tracks, tracks.count > 1 {
+        if case let tracks = document.barTracks, tracks.count > 1 {
             BarMenu(theme: theme) {
                 Picker("Track", selection: $document.editingTrack) {
                     ForEach(tracks) { Text("\($0.id + 1) · \($0.name)").tag($0.id) }
@@ -253,7 +258,7 @@ struct EditorBar: View {
             }
             .tip("The instrument you draw and paste on")
         }
-        if document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
+        if document.barTracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
             BarMenu(theme: theme) {
                 Picker("String", selection: $document.editingString) {
                     Text("Main").tag(0); Text("Second").tag(1)
@@ -463,7 +468,7 @@ struct ShapeControl: View {
     @State private var open = false
     @State private var hovered: Int?
 
-    private var current: Int { document.selectedTrajectory?.id ?? document.drawShapeID }
+    private var current: Int { document.barSelectedShape?.id ?? document.drawShapeID }
     private func name(_ id: Int) -> String { Trajectory.names.indices.contains(id) ? Trajectory.names[id] : "–" }
 
     var body: some View {
@@ -476,8 +481,8 @@ struct ShapeControl: View {
                     .foregroundStyle(open ? Color.white : theme.secondary)
             }
         }
-        .disabled(!document.isEditable)
-        .tip(document.selectedTrajectory == nil
+        .disabled(!document.barEditable)
+        .tip(document.barSelectedShape == nil
              ? "Shape: \(name(current)). Choose the curve new trajectories are drawn with; with one trajectory selected it changes its shape."
              : "Shape of the selected trajectory: \(name(current)). Click to change it.")
         .popover(isPresented: $open, arrowEdge: .bottom) { palette }
@@ -485,7 +490,7 @@ struct ShapeControl: View {
 
     private var palette: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(document.selectedTrajectory == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
+            Text(document.barSelectedShape == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(50), spacing: 4), count: 4), spacing: 4) {
                 ForEach(shapes, id: \.self) { id in
@@ -507,7 +512,7 @@ struct ShapeControl: View {
 
     private func choose(_ id: Int) {
         document.drawShapeID = id
-        if document.selectedTrajectory.map({ $0.id != id }) == true { document.retypeSelected(to: id) }
+        if document.barSelectedShape.map({ $0.id != id }) == true { document.retypeSelected(to: id) }
         open = false
     }
 }

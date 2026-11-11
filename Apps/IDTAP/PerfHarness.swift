@@ -25,6 +25,8 @@ import IDTAPCore
     /// here includes SwiftUI's update and the redraws it caused.
     static func settle() async {
         for _ in 0..<2 { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
+        // Plot paints are deferred to the frame's commit; commit now so they count.
+        CATransaction.flush()
     }
 
     struct Result {
