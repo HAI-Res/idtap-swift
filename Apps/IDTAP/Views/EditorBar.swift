@@ -386,6 +386,15 @@ struct ZoomSliders: View {
         let pitch = Binding<Double>(get: { -log(max(document.viewport.logFreqSpan, 1e-6)) },
                                     set: { document.setPitchSpan(exp(-$0)) })
         HStack(spacing: 10) {
+            // Logic's two fit buttons, side by side in one box, left of the sliders.
+            HStack(spacing: 0) {
+                FitButton(theme: theme, vertical: true) { document.fitPitch() }
+                    .tip("Fit pitch: zoom the octaves to the notes in view (or to the selection)")
+                Rectangle().fill(theme.secondary.opacity(0.35)).frame(width: 1, height: 14)
+                FitButton(theme: theme, vertical: false) { document.fitTime() }
+                    .tip("Fit time: show the whole piece (or just the selection)")
+            }
+            .background(RoundedRectangle(cornerRadius: theme.corner).fill(theme.sliderTrack.opacity(0.6)))
             ZoomSlider(theme: theme, symbol: "arrow.up.and.down", value: pitch,
                        range: -log(pl.upperBound)...(-log(pl.lowerBound)), width: width)
                 .tip("Pitch zoom: drag right to see fewer octaves, bigger. Click the icon to zoom out step by step. (Also ⌥ pinch, or the − + boxes at the left of the ruler.)")
@@ -393,6 +402,42 @@ struct ZoomSliders: View {
                        range: -log(tl.upperBound)...(-log(tl.lowerBound)), width: width)
                 .tip("Time zoom: drag right to see fewer seconds, wider. Click the icon to zoom out step by step. (Also pinch, ⌘= and ⌘−.)")
         }
+    }
+}
+
+/// One of the fit buttons: |↔| (time) or the same turned upright (pitch), drawn so it matches
+/// Logic's glyphs rather than the nearest SF Symbol.
+struct FitButton: View {
+    let theme: BarTheme
+    let vertical: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            FitGlyph()
+                .stroke(hovering ? theme.text : theme.secondary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+                .frame(width: 13, height: 11)
+                .rotationEffect(vertical ? .degrees(90) : .zero)
+                .frame(width: 26, height: theme.controlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// |↔|: a bar at each side and a double arrow between them.
+struct FitGlyph: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+        p.move(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        let y = r.midY, a = r.width * 0.22, l = r.minX + r.width * 0.2, rt = r.maxX - r.width * 0.2
+        p.move(to: CGPoint(x: l, y: y)); p.addLine(to: CGPoint(x: rt, y: y))
+        p.move(to: CGPoint(x: l + a, y: y - a)); p.addLine(to: CGPoint(x: l, y: y)); p.addLine(to: CGPoint(x: l + a, y: y + a))
+        p.move(to: CGPoint(x: rt - a, y: y - a)); p.addLine(to: CGPoint(x: rt, y: y)); p.addLine(to: CGPoint(x: rt - a, y: y + a))
+        return p
     }
 }
 

@@ -1733,6 +1733,40 @@ final class DocumentSession {
         viewport.logFreqMax = mid + clamped / 2
     }
 
+    /// The editor bar's fit buttons (Logic's |↔| and ↕), one jump each. Time: the selection's
+    /// span with a little room either side, or the whole piece when nothing is selected.
+    func fitTime() {
+        guard let piece else { return }
+        let sel = piece.display.trajectories.filter { selection.contains($0.id) }
+        var lo = 0.0, hi = piece.duration
+        if let first = sel.compactMap({ $0.points.first?.t }).min(), let last = sel.compactMap({ $0.points.last?.t }).max() {
+            let pad = max((last - first) * 0.05, 0.25)
+            lo = first - pad; hi = last + pad
+        }
+        let span = min(max(hi - lo, timeSpanLimits.lowerBound), max(piece.duration, timeSpanLimits.lowerBound))
+        let start = min(max(0, (lo + hi) / 2 - span / 2), max(0, piece.duration - span))
+        viewport.timeStart = start
+        viewport.timeEnd = start + span
+    }
+
+    /// Pitch: the selected trajectories' range, or every sounding trajectory in view, with a
+    /// fifth of an octave of room above and below; within the pitch zoom limits.
+    func fitPitch() {
+        guard let piece else { return }
+        let trajs = piece.display.trajectories.filter { !$0.isSilent }
+        let chosen = selection.isEmpty
+            ? trajs.filter { t in t.points.contains { $0.t >= viewport.timeStart && $0.t <= viewport.timeEnd } }
+            : trajs.filter { selection.contains($0.id) }
+        let inView = selection.isEmpty, t0 = viewport.timeStart, t1 = viewport.timeEnd
+        let lfs = chosen.flatMap { t in t.points.filter { !inView || ($0.t >= t0 && $0.t <= t1) }.map(\.lf) }
+        guard let lo = lfs.min(), let hi = lfs.max() else { return }
+        let pad = 0.2
+        let span = min(max(hi - lo + 2 * pad, Self.pitchSpanLimits.lowerBound), Self.pitchSpanLimits.upperBound)
+        let mid = (lo + hi) / 2
+        viewport.logFreqMin = mid - span / 2
+        viewport.logFreqMax = mid + span / 2
+    }
+
     /// Shift the view by `fraction` of its height (the side buttons use half a view).
     func stepScrollVertical(_ fraction: Double) {
         let span = viewport.logFreqSpan

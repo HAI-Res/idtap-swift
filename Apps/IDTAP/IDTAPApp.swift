@@ -1755,6 +1755,34 @@ struct RootView: View {
                 #endif
                 exit(0)
             }
+            // IDTAP_FIT_TEST=1: the editor bar's fit buttons. Fit time with nothing selected shows
+            // the whole piece; with one trajectory selected, about that trajectory; fit pitch
+            // brackets the notes. Exit 0 if all three hold.
+            if env["IDTAP_FIT_TEST"] != nil {
+                try? await Task.sleep(for: .seconds(1))
+                guard let p = doc.piece else { log("fit: no piece"); exit(2) }
+                var ok = true
+                doc.viewport.timeStart = 5; doc.viewport.timeEnd = 10
+                doc.fitTime()
+                let whole = abs(doc.viewport.timeStart) < 1e-6 && abs(doc.viewport.timeSpan - p.duration) < 1e-6
+                ok = ok && whole
+                log("fit: \(whole ? "ok  " : "FAIL") fit time, nothing selected: \(doc.viewport.timeStart)–\(doc.viewport.timeEnd) of \(p.duration)")
+                if let t = p.display.trajectories.first(where: { !$0.isSilent && ($0.points.last?.t ?? 0) - ($0.points.first?.t ?? 0) > 0.5 }),
+                   let t0 = t.points.first?.t, let t1 = t.points.last?.t {
+                    doc.selection = [t.id]
+                    doc.fitTime()
+                    let around = doc.viewport.timeStart <= t0 && doc.viewport.timeEnd >= t1 && doc.viewport.timeSpan < max(p.duration / 2, 3)
+                    ok = ok && around
+                    log("fit: \(around ? "ok  " : "FAIL") fit time, one selected (\(t0)–\(t1)): \(doc.viewport.timeStart)–\(doc.viewport.timeEnd)")
+                    doc.viewport.logFreqMin = 5; doc.viewport.logFreqMax = 11
+                    doc.fitPitch()
+                    let lo = t.points.map(\.lf).min() ?? 0, hi = t.points.map(\.lf).max() ?? 0
+                    let brackets = doc.viewport.logFreqMin <= lo && doc.viewport.logFreqMax >= hi && doc.viewport.logFreqSpan < 6
+                    ok = ok && brackets
+                    log("fit: \(brackets ? "ok  " : "FAIL") fit pitch, selection \(lo)–\(hi): \(doc.viewport.logFreqMin)–\(doc.viewport.logFreqMax)")
+                }
+                exit(ok ? 0 : 4)
+            }
             // IDTAP_WHEEL_TEST=1: two-finger trackpad scrolls (pixel deltas, as a trackpad sends
             // them) handed to the view under the middle of the plot, which must be the timeline:
             // sideways must move the view in time, up and down in pitch. (A CGEvent-made NSEvent
