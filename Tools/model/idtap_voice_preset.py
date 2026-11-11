@@ -22,11 +22,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model_pin  # noqa: E402
 import atsl_pin  # noqa: E402
+import audio_io  # noqa: E402
 
 # Below this many 4 s chunks, tilt and bandwidth are mostly noise (about 2 minutes of singing).
 LOW_CHUNKS = 30
@@ -46,20 +48,33 @@ def fail(code, exit_code, message):
 
 
 def load(path, librosa):
-    """Mono at 44.1 kHz. librosa 1.0 reads only what libsndfile reads (no m4a/aac), so anything
-    else is decoded by macOS's afconvert first."""
-    try:
-        return librosa.load(path, sr=44100, mono=True)
-    except Exception:                                               # noqa: BLE001
-        with tempfile.TemporaryDirectory() as tmp:
-            wav = os.path.join(tmp, 'decoded.wav')
-            subprocess.run(['/usr/bin/afconvert', '-f', 'WAVE', '-d', 'LEF32', path, wav],
-                           check=True, capture_output=True)
-            return librosa.load(wav, sr=44100, mono=True)
+    """Mono at 44.1 kHz, read the same way as the transcriber reads it (audio_io.py)."""
+    return audio_io.load(path, 44100, librosa)
+
+
+class Args(argparse.ArgumentParser):
+    def error(self, message):                                       # bad arguments: an error event, exit 2
+        fail('arguments', 2, f'Bad arguments: {message}')
+
+
+def check_preset(preset):
+    """What the app reads from atsl's preset, checked before it is used: an error event, not a KeyError."""
+    fields = preset.get('fields') if isinstance(preset, dict) else None
+    problems = []
+    if not isinstance(fields, dict) or not fields:
+        problems.append('no "fields"')
+    else:
+        for k, v in fields.items():
+            if not isinstance(v, dict) or not isinstance(v.get('value', v.get('first_half')), (int, float)):
+                problems.append(f'field {k!r} has no value')
+    if 'render' not in (preset if isinstance(preset, dict) else {}):
+        problems.append('no "render"')
+    if problems:
+        fail('failed', 6, 'The voice model wrote a preset the app cannot use: ' + '; '.join(problems))
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = Args(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--audio', required=True, nargs='+', help='recordings of one singer (pooled)')
     ap.add_argument('--out', required=True)
     ap.add_argument('--name', required=True)
@@ -94,9 +109,13 @@ def main():
             hum = []
             if a.hum_filter == 'auto':
                 emit('phase', phase='hum')
-                hum = hum_filter.detect(y, sr)               # each recording its own hum (room, mic)
-                if hum:
-                    y = hum_filter.remove(y, sr, hum)
+                try:
+                    hum = hum_filter.detect(y, sr)           # each recording its own hum (room, mic)
+                    if hum:
+                        y = hum_filter.remove(y, sr, hum)
+                except Exception as e:                      # noqa: BLE001
+                    traceback.print_exc()
+                    fail('hum', 6, f'The hum check failed on {os.path.basename(path)}: {e}')
             hum_by_file[os.path.basename(path)] = [round(h, 1) for h in hum]
             wav = os.path.join(tmp, f'audio{i}.wav')
             sf.write(wav, np.asarray(y, dtype=np.float32), sr)
@@ -117,18 +136,31 @@ def main():
                 fail('no_singing', 5, 'Not enough singing for a voice: it needs at least two 4-second stretches '
                                       'that are mostly sung (about 8 s of singing). ' + tail[0])
             fail('failed', 6, 'Making the voice failed: ' + tail[0])
-        preset = json.load(open(out))
+        try:
+            preset = json.load(open(out))
+        except (OSError, ValueError) as e:
+            fail('failed', 6, f'The voice model wrote an unreadable preset: {e}')
+        check_preset(preset)
     preset['made_by'] = dict(atsl_commit=pin['commit'], checkpoint_sha1=pin['checkpoint']['sha1'],
                              recordings=[os.path.basename(p) for p in a.audio], hum_removed_hz=hum_by_file)
-    with open(a.out + '.tmp', 'w') as f:
-        json.dump(preset, f, indent=1)
-    os.replace(a.out + '.tmp', a.out)
+    try:
+        with open(a.out + '.tmp', 'w') as f:
+            json.dump(preset, f, indent=1)
+        os.replace(a.out + '.tmp', a.out)
+    except OSError as e:
+        fail('output', 3, f'Could not write the voice: {e}')
+    # first and second half of the singing, where atsl reports them (only shown, never used for sound)
     halves = {k: [round(v['first_half'], 3), round(v['second_half'], 3)] for k, v in preset['fields'].items()
-              if v.get('reliability') in ('voice', 'recording')}
+              if v.get('reliability') in ('voice', 'recording')
+              and isinstance(v.get('first_half'), (int, float)) and isinstance(v.get('second_half'), (int, float))}
     emit('done', out=a.out, render=preset['render'], chunks=preset.get('n_chunks'), recordings=len(a.audio),
          low=bool((preset.get('n_chunks') or 0) < LOW_CHUNKS), halves=halves,
          seconds=round(time.perf_counter() - t0, 1))
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as e:                                          # noqa: BLE001  (anything not caught above)
+        traceback.print_exc()
+        fail('internal', 6, f'Making the voice stopped unexpectedly: {e}')

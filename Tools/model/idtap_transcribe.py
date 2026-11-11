@@ -9,7 +9,9 @@ goes to stderr.
     python idtap_transcribe.py --audio take.wav --out take.json --voice M --title "Take 2" \
         --raga Yaman --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
 
-Exit codes: 0 ok, 2 bad arguments, 3 environment, 4 stale pin, 5 audio/no singing, 6 decoding failed.
+Exit codes: 0 ok, 2 bad arguments, 3 environment (incl. the output can't be written), 4 stale pin,
+5 audio/no singing, 6 processing failed (hum check, Sa, cutting, decoding, or anything unexpected).
+Every failure sends an `error` event first.
 """
 import argparse
 import json
@@ -22,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model_pin  # noqa: E402
 import hum_filter  # noqa: E402
+import audio_io  # noqa: E402
 
 EVENTS = sys.stdout
 sys.stdout = sys.stderr       # library prints go to the log, not the event stream
@@ -61,8 +64,13 @@ def fail(code, exit_code, message):
     sys.exit(exit_code)
 
 
+class Args(argparse.ArgumentParser):
+    def error(self, message):                                       # bad arguments: an error event, exit 2
+        fail('arguments', 2, f'Bad arguments: {message}')
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = Args(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--audio', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--voice', choices=('M', 'F'), required=True)
@@ -85,7 +93,12 @@ def main():
     t_start = time.perf_counter()
 
     home = model_pin.home_dir(a.home)
-    pin = model_pin.read_pin(home)
+    try:
+        pin = model_pin.read_pin(home)
+        built = json.load(open(model_pin.REPO_PIN)) if os.path.exists(model_pin.REPO_PIN) else None
+    except (OSError, ValueError) as e:
+        fail('not_set_up', 3, f'A PINNED.json could not be read ({e}). Run the setup again: bash '
+                              + os.path.join(HERE, 'setup.sh'))
     if pin is None:
         fail('not_set_up', 3, f'The transcription model is not set up in {home} (no PINNED.json). '
                               'Run: bash Tools/model/setup.sh')
@@ -99,8 +112,7 @@ def main():
                  + '. Check with model_pin.py verify, re-pin with model_pin.py update.')
         emit('warning', message='running with a stale pin: ' + '; '.join(problems))
     # Everyone runs the snapshot this app was built with (Tools/model/PINNED.json, shipped next to this file).
-    if os.path.exists(model_pin.REPO_PIN):
-        built = json.load(open(model_pin.REPO_PIN))
+    if built is not None:
         if model_pin.snapshot_id(built) != model_pin.snapshot_id(pin):
             msg = (f'This Mac has model {model_pin.snapshot_id(pin)}, but this copy of IDTAP was built for '
                    f'{model_pin.snapshot_id(built)}. Run the setup again to fetch it: bash '
@@ -137,7 +149,7 @@ def main():
 
     emit('phase', phase='load')
     try:
-        y, _ = librosa.load(a.audio, sr=F.SR, mono=True)
+        y, _ = audio_io.load(a.audio, F.SR, librosa)
     except Exception as e:                                          # noqa: BLE001
         fail('audio', 5, f'Could not read the recording: {e}')
     dur = len(y) / F.SR
@@ -148,13 +160,17 @@ def main():
     hum = []
     if a.hum_filter == 'auto':
         emit('phase', phase='hum')
-        hum = hum_filter.detect(y, F.SR)
-        if hum:
-            filtered = hum_filter.remove(y, F.SR, hum)
-            emit('hum', hz=[round(h, 1) for h in hum], removed_dbfs=round(hum_filter.removed_dbfs(y, filtered), 1))
-            y = filtered
-        else:
-            emit('hum', hz=[], removed_dbfs=None)
+        try:
+            hum = hum_filter.detect(y, F.SR)
+            if hum:
+                filtered = hum_filter.remove(y, F.SR, hum)
+                emit('hum', hz=[round(h, 1) for h in hum], removed_dbfs=round(hum_filter.removed_dbfs(y, filtered), 1))
+                y = filtered
+            else:
+                emit('hum', hz=[], removed_dbfs=None)
+        except Exception as e:                                      # noqa: BLE001
+            traceback.print_exc()
+            fail('hum', 6, f'The hum check failed: {e}')
 
     if a.tonic:
         tonic, estimated = float(a.tonic), False
@@ -164,10 +180,17 @@ def main():
             tonic, estimated = estimate_sa(y, F.SR), True
         except SystemExit:
             fail('no_singing', 5, "Couldn't find enough singing to estimate Sa. Type Sa and try again.")
+        except Exception as e:                                      # noqa: BLE001
+            traceback.print_exc()
+            fail('tonic', 6, f'Estimating Sa failed: {e}. Type Sa and try again.')
     emit('tonic', hz=round(tonic, 2), estimated=estimated)
 
     emit('phase', phase='cut')
-    spans = TS.phrases(y, F.SR, a.cutter)
+    try:
+        spans = TS.phrases(y, F.SR, a.cutter)
+    except Exception as e:                                          # noqa: BLE001
+        traceback.print_exc()
+        fail('cut', 6, f'Cutting the recording into phrases failed: {e}')
     if not spans:
         fail('no_singing', 5, 'No sung phrases were found in the recording.')
     emit('phrases', total=len(spans))
@@ -191,19 +214,22 @@ def main():
         traceback.print_exc()
         fail('decode', 6, f'Transcription failed: {e}')
 
-    tmp = a.out + '.tmp'
-    with open(tmp, 'w') as f:
-        json.dump(js, f, default=str)
-    os.replace(tmp, a.out)
-    audio_sha1 = model_pin.sha1_file(a.audio)
-    if a.decoded_out:
-        # The model's output as decode_phrase returns it (the segment crossing each phrase end kept
-        # whole), before clip_to_span and build_piece: what a fine-tune on edited pieces trains on.
-        with open(a.decoded_out + '.tmp', 'w') as f:
-            json.dump(dict(tonic_hz=tonic, tonic_estimated=estimated, dur_s=dur, audio_sha1=audio_sha1,
-                           model=pin['model'], weights_sha1=pin['weights']['sha1'], tree_sha1=pin['tree_sha1'],
-                           settings=want, hum_hz=[round(h, 1) for h in hum], phrases=raw), f)
-        os.replace(a.decoded_out + '.tmp', a.decoded_out)
+    try:
+        tmp = a.out + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(js, f, default=str)
+        os.replace(tmp, a.out)
+        audio_sha1 = model_pin.sha1_file(a.audio)
+        if a.decoded_out:
+            # The model's output as decode_phrase returns it (the segment crossing each phrase end kept
+            # whole), before clip_to_span and build_piece: what a fine-tune on edited pieces trains on.
+            with open(a.decoded_out + '.tmp', 'w') as f:
+                json.dump(dict(tonic_hz=tonic, tonic_estimated=estimated, dur_s=dur, audio_sha1=audio_sha1,
+                               model=pin['model'], weights_sha1=pin['weights']['sha1'], tree_sha1=pin['tree_sha1'],
+                               settings=want, hum_hz=[round(h, 1) for h in hum], phrases=raw), f)
+            os.replace(a.decoded_out + '.tmp', a.decoded_out)
+    except OSError as e:
+        fail('output', 3, f'Could not write the transcription: {e}')
     # where the app divides the one phrase build_piece makes: in the middle of each pause, so every
     # phrase starts and ends with silence (a sung dot ON a division is locked in the editor,
     # Piece.constrainDragDotTime, as on the web)
@@ -218,4 +244,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as e:                                          # noqa: BLE001  (anything not caught above)
+        traceback.print_exc()
+        fail('internal', 6, f'Transcription stopped unexpectedly: {e}')
