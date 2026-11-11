@@ -34,6 +34,9 @@ struct NewTranscriptionSheet: View {
     @State private var transcribe = false
     @State private var estimateSa = true
     @State private var transcriber = ModelTranscriber()
+    /// After the model is done: dividing, keeping its output and copying the recording, off the
+    /// main thread (a long recording is a few hundred MB). The step under way, or nil.
+    @State private var finishing: String?
     #endif
 
     private var isVocal: Bool { instrument == .vocalM || instrument == .vocalF }
@@ -131,6 +134,12 @@ struct NewTranscriptionSheet: View {
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
+            if let finishing {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView().progressViewStyle(.linear)
+                    Text(finishing).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             #endif
             HStack {
                 Text("Saved on this Mac. Upload it to swara.studio from the library when you like.")
@@ -138,6 +147,7 @@ struct NewTranscriptionSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { cancel() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isFinishing)
                 Button(willTranscribe ? "Transcribe" : "Create") { create() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(isBusy || title.trimmingCharacters(in: .whitespaces).isEmpty || raga.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -179,7 +189,15 @@ struct NewTranscriptionSheet: View {
 
     private var isBusy: Bool {
         #if os(macOS)
-        transcriber.isRunning || downloading
+        transcriber.isRunning || downloading || isFinishing
+        #else
+        false
+        #endif
+    }
+
+    private var isFinishing: Bool {
+        #if os(macOS)
+        finishing != nil
         #else
         false
         #endif
@@ -196,35 +214,7 @@ struct NewTranscriptionSheet: View {
     private func transcriberChanged(_ state: ModelTranscriber.State) {
         switch state {
         case .finished(let out):
-            defer { try? FileManager.default.removeItem(at: out.deletingLastPathComponent()) }
-            do { _ = try ModelTranscriber.dividePhrases(file: out, at: transcriber.phraseDivisions) }
-            catch { self.error = "Transcribed, but it could not be divided into phrases: \(error.localizedDescription)" }
-            if let r = serverRecording,                   // name the swara.studio recording it was made from
-               let data = try? Data(contentsOf: out), var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                obj["audioID"] = r.id
-                try? JSONSerialization.data(withJSONObject: obj).write(to: out, options: .atomic)
-            }
-            let result = model.local.importFiles([out])
-            guard let item = result.imported.first else {
-                error = "The model's transcription could not be added: " + result.errors.joined(separator: "; ")
-                return
-            }
-            // Keep the model's original output, unchanged by later edits, for training pairs
-            // (ModelOutputStore). Invisible in the app; a failure here never blocks the transcription.
-            try? ModelOutputStore.save(piece: out, decoded: transcriber.decodedURL(for: out), transcription: item.url,
-                                       audio: transcriber.audioURL, audioID: serverRecording?.id,
-                                       provenance: transcriber.provenance, phraseDivisions: transcriber.phraseDivisions,
-                                       title: title.trimmingCharacters(in: .whitespaces))
-            do {
-                if let recording { try model.local.attachRecording(recording, to: item.url) }
-            } catch {
-                self.error = "Transcribed, but the recording could not be attached: \(error.localizedDescription)"
-            }
-            model.local.reload()
-            let summary = model.local.items.first { $0.url == item.url }?.summary ?? item.summary
-            model.librarySource = .local
-            dismiss()
-            Task { await window.open(summary) }
+            Task { await finish(out) }
         case .failed(let message):
             error = message
         case .cancelled, .idle, .running:
@@ -232,6 +222,67 @@ struct NewTranscriptionSheet: View {
         }
     }
     #endif
+
+    /// The model's transcription into the library: divided at its pauses, its original output
+    /// kept (ModelOutputStore), the recording copied beside it, then opened. The file work runs
+    /// off the main thread; SHA-1 and copy of a long recording take seconds.
+    private func finish(_ out: URL) async {
+        finishing = "Dividing into phrases…"
+        defer { finishing = nil }
+        let divisions = transcriber.phraseDivisions, audioID = serverRecording?.id
+        let divideError = await Task.detached(priority: .userInitiated) { () -> String? in
+            var problem: String?
+            do { _ = try ModelTranscriber.dividePhrases(file: out, at: divisions) }
+            catch { problem = "Transcribed, but it could not be divided into phrases: \(error.localizedDescription)" }
+            if let audioID,                               // name the swara.studio recording it was made from
+               let data = try? Data(contentsOf: out), var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                obj["audioID"] = audioID
+                try? JSONSerialization.data(withJSONObject: obj).write(to: out, options: .atomic)
+            }
+            return problem
+        }.value
+        if let divideError { error = divideError }
+        let result = model.local.importFiles([out])
+        guard let item = result.imported.first else {
+            try? FileManager.default.removeItem(at: out.deletingLastPathComponent())
+            error = "The model's transcription could not be added: " + result.errors.joined(separator: "; ")
+            return
+        }
+        finishing = recording == nil ? "Keeping the model's output…" : "Copying the recording…"
+        // Keep the model's original output, unchanged by later edits, for training pairs
+        // (ModelOutputStore). Invisible in the app; a failure here never blocks the transcription.
+        let keep = KeptRun(piece: out, decoded: transcriber.decodedURL(for: out), transcription: item.url,
+                           audio: transcriber.audioURL, audioID: audioID, provenance: transcriber.provenance,
+                           phraseDivisions: divisions, title: title.trimmingCharacters(in: .whitespaces))
+        let recording = self.recording
+        let attachError = await Task.detached(priority: .userInitiated) { () -> String? in
+            try? keep.save()
+            defer { try? FileManager.default.removeItem(at: out.deletingLastPathComponent()) }
+            do {
+                if let recording { _ = try LocalLibrary.attachRecording(recording, toFile: item.url) }
+            } catch {
+                return "Transcribed, but the recording could not be attached: \(error.localizedDescription)"
+            }
+            return nil
+        }.value
+        if let attachError { error = attachError }
+        model.local.reload()
+        let summary = model.local.items.first { $0.url == item.url }?.summary ?? item.summary
+        model.librarySource = .local
+        dismiss()
+        Task { await window.open(summary) }
+    }
+
+    /// ModelOutputStore.save's arguments, carried to a background task. The provenance is the
+    /// helper's parsed JSON (plain values), only read there.
+    private struct KeptRun: @unchecked Sendable {
+        let piece: URL, decoded: URL, transcription: URL, audio: URL?, audioID: String?
+        let provenance: [String: Any], phraseDivisions: [Double], title: String
+        func save() throws {
+            try ModelOutputStore.save(piece: piece, decoded: decoded, transcription: transcription, audio: audio, audioID: audioID,
+                                      provenance: provenance, phraseDivisions: phraseDivisions, title: title)
+        }
+    }
 
     private func cancel() {
         #if os(macOS)

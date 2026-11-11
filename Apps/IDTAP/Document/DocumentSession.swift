@@ -1491,8 +1491,13 @@ final class DocumentSession {
         }
         do {
             // Only reached with no playable recording: one in the index that failed to load
-            // is replaced (copy first, then the old one to the Trash).
-            let copy = try LocalLibrary.attachRecording(audio, toFile: file, replacingUnplayable: true)
+            // is replaced (copy first, then the old one to the Trash). The copy runs off the main
+            // thread: a long WAV is a few hundred MB.
+            lastEditMessage = "Copying the recording…"
+            let copy = try await Task.detached(priority: .userInitiated) {
+                try LocalLibrary.attachRecording(audio, toFile: file, replacingUnplayable: true)
+            }.value
+            guard !isClosed else { return }
             guard let engine else { return }
             try await engine.loadRecording(url: copy)
             recordingFileName = copy.lastPathComponent

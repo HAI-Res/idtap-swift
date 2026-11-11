@@ -122,7 +122,7 @@ final class ModelTranscriber {
 
     /// Divide the helper's transcription (one phrase) at each given time, with the editor's own
     /// phrase-division operation (inside a silence it divides at exactly that time).
-    static func dividePhrases(file: URL, at times: [Double]) throws -> Int {
+    nonisolated static func dividePhrases(file: URL, at times: [Double]) throws -> Int {
         var piece = Piece.fromJSON(try JSONValue.parse(Data(contentsOf: file)))
         for t in times.sorted() {
             let i = piece.phraseIdxFromTime(t, track: 0)
