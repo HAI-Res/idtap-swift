@@ -96,7 +96,8 @@ An empty history list (not an error) means the profile works.
    The script:
    - refuses to run without a `Developer ID Application: … (55XHFQJ4X3)` identity, or with a
      notary profile that doesn't work;
-   - refuses a dirty tree, an unpushed commit, or a tag that already exists;
+   - refuses a dirty tree, a commit that is not on `origin/main`, or a version whose tag
+     already exists (locally or on origin) or that already has a GitHub release;
    - builds Release with hardened runtime, the version from the tag, and the commit count as the
      build number;
    - verifies the signature (Developer ID, hardened runtime, secure timestamp, no
