@@ -297,7 +297,7 @@ would all turn plain Western the moment the app reads the default. Options:
    but the rule then lives in both apps forever, and a plain piece can never have a raga.
 3. Accept the change: old pieces show Western note names until someone picks Hindustani on them.
 
-*Raymond: is option 1 what you meant, or did you mean 3?*
+**Decided (Raymond, 2026-11-13): option 1, stamp every existing piece `hindustani`.**
 
 ### Round trip through the web
 
@@ -463,8 +463,8 @@ For Raymond (and the lab):
    recording, with the mode only naming the degrees?
 4. Is the first-guess tree in section 1 right: which subtypes under each system, and is
    Kurmanji/Sorani a subtype of Kurdish or a language setting on any Kurdish node?
-5. Existing pieces under the new "no field = plain Western" default: stamp them all Hindustani
-   once (recommended), infer it, or let them show as Western (section 3)?
+5. ~~Existing pieces under the new default~~ Decided 2026-11-13: stamp them all `hindustani`
+   (section 3).
 6. Is Transcribe on non-Hindustani recordings wanted now (with the warning), or hidden until
    it has been measured?
 7. Are there recordings already on swara.studio in these traditions, and how are they labelled
