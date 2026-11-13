@@ -1,56 +1,79 @@
 # Music systems: labelling a transcription with its tradition
 
-Status: design note, 2026-11-11, session "app · music systems". No code yet. Waiting for
-Raymond's review; the parts marked **Jon** need his agreement because the file format is shared
+Status: design note, 2026-11-11, session "app · music systems"; revised 2026-11-13 after
+Raymond's first comments (no field = plain Western; systems have subtypes). No code yet. Waiting
+for Raymond's review; the parts marked **Jon** need his agreement because the file format is shared
 with swara.studio.
 
 ## Summary
 
-- A transcription gets a **music system**: a tradition (Hindustani, Cantonese, Kurdish), an
-  optional genre within it, and the language that is sung. The tradition picks the defaults for
-  four things: the **pitch set** (the notes and their tuning in cents), the **syllable
-  inventory**, the **section and phrase labels**, and the **metre presets**.
+- A transcription can carry a **music system**, chosen from a tree: a top-level system
+  (Hindustani, Cantonese, Kurdish) with **subtypes** under it (e.g. Cantonese → opera, Cantopop).
+  The top level sets what is broadest, above all the sung language and its syllables; a subtype
+  inherits that and sets or overrides the narrower things. Together they decide four things: the
+  **pitch set** (the notes and their tuning in cents), the **syllable inventory**, the **section
+  and phrase labels**, and the **metre presets**.
+- **No music system is the default** (Raymond, 2026-11-13): a file without the field is plain,
+  "normal Western": 12-TET note names, no tradition-specific syllables or labels.
 - The pitch set of a single piece is still written as the existing `raga` object, so the web can
   open and play every file. The current format already stores any ratio per note, so a Kurdish
   mode with a neutral third, or a Cantonese yifan scale, fits as long as the mode has at most
   twelve notes per octave and at most two on each of seven degrees. Only the labels ("sa",
   "re♭") are wrong for other traditions, and the new field carries the right ones.
-- The new information goes in one new top-level field, `musicSystem`. A file without it is
-  Hindustani, so every existing file keeps its meaning.
+- The new information goes in one new top-level field, `musicSystem`. **Consequence to
+  handle:** every existing transcription is Hindustani in practice and has no field, so under
+  the new default it would turn "Western" (sargam labels become note names). The existing pieces
+  should be stamped `hindustani` once, before the app starts showing plain pieces differently
+  (section 3).
 - The definitions (pitch sets, syllables, section labels) live in **data files** in the repo,
-  one per tradition, read by the app at start-up. Hindustani's is generated from today's tables,
-  so nothing about it changes.
+  one per top-level system with its subtypes inside, read by the app at start-up. Hindustani's
+  is generated from today's tables, so nothing about it changes.
 - Transcribe: the model was trained on Hindustani vocals only. Its pitch output is not tied to a
   raga (Sa plus an offset in ⅓-semitone steps), so it can run on other traditions, but its
   accuracy there is unmeasured, and the Sa estimate and the vowel are Hindustani assumptions. The
   app should allow it with a clear "trained on Hindustani singing" note, and keep those runs as
   labelled training pairs.
-- First PRs are small and change no behaviour for Hindustani pieces: the field and its default,
-  then the Hindustani data file, then labels, then the two new traditions.
+- First PRs are small and keep existing pieces looking the same: the field, then stamping
+  existing pieces Hindustani, then the Hindustani data file, then plain-Western labels and the
+  two new systems.
 
 Before anything is built, Raymond (and whoever in the lab knows these repertoires) needs to say
 **which** Cantonese and Kurdish music is meant. See "Open questions".
 
 ## 1. What "style" means here
 
-### Tradition, genre and language are three different things
+### A tree of systems and subtypes, with nothing as the default
 
-The brief asks whether "style" is a tradition or a genre. The app needs both, and a third axis:
+The brief asks whether "style" is a tradition or a genre. Raymond's answer (2026-11-13): a
+system has **subtypes**, and the sung language is more general than the tradition or genre. So
+the label is a path in a tree, and the language sits at the top of it:
 
-| Axis | What it decides | Hindustani | Cantonese | Kurdish |
-|---|---|---|---|---|
-| **Tradition** | pitch-set family and its labels, section vocabulary, metre presets | Hindustani | Cantonese opera, or Cantopop, or another (to confirm) | Kurdish (regional practices differ, see below) |
-| **Genre** (optional) | finer defaults: which section labels show first, which pitch sets are offered | khyal, dhrupad, thumri, ghazal… (today these are section labels under "Composition Type") | e.g. opera aria vs. song | e.g. dengbêj narrative song vs. strophic song (to confirm) |
-| **Language** | the syllable inventory and how syllables are written | Hindi/Urdu (also Braj, Punjabi…) | Cantonese (Yue) | Kurmanji, Sorani (also Zazaki, Gorani) |
+```
+(none) ─ plain Western: 12-TET note names, no syllable tables, generic section labels
+Hindustani ── language Hindi/Urdu; sargam; ragas
+  ├─ khyal, dhrupad, thumri, ghazal, …   (today: section labels under "Composition Type")
+Cantonese ── language Cantonese (Yue): Jyutping syllables with tones
+  ├─ Cantonese opera                     gongche degrees, its modes (to confirm)
+  └─ Cantopop                            12-TET Western scales
+Kurdish ── language Kurdish
+  ├─ Kurmanji / Sorani                   which alphabet and vowel table (to confirm)
+  └─ dengbêj, strophic song, …           maqam-type modes, section labels (to confirm)
+```
 
-Language is separate because the sung syllables depend on the language, not on the musical
-tradition: a Hindustani bandish can be in Braj or Punjabi, and Kurdish singing is in at least two
-quite different written varieties (Kurmanji, written in Latin script; Sorani, written in an
-Arabic-based script). Tying syllables to the tradition would force a second "Kurdish" for each
-variety.
+How it works:
+- Each node can set any of: language and syllable inventory, pitch-set family and its labels,
+  section and phrase labels, metre presets, instruments offered first.
+- A node inherits whatever it doesn't set from its parent, and the root is the plain Western
+  default. So "Cantonese opera" gets Cantonese syllables from "Cantonese" and sets its own pitch
+  sets; "Cantopop" gets the same syllables and keeps Western pitches.
+- The user picks one node; picking just the top level is fine.
+- The tree above is my first guess at the subtypes, for Raymond and the lab to correct.
 
-Recommendation: store all three, but let the tradition fill in the other two with defaults, so
-the user normally picks one thing.
+Language belongs high in the tree because the syllables depend on it far more than on the genre:
+Cantonese opera and Cantopop share one syllable system and differ in pitch. One open point: a
+language can be split by a lower node too (Kurdish is written in at least two quite different
+varieties: Kurmanji in Latin script, Sorani in an Arabic-based script), so a subtype may also
+override the language.
 
 ### How the three traditions differ
 
@@ -179,9 +202,10 @@ a pitch with a `logOffset` (the model's output already works this way); it just 
 
 ### Built in, or data files?
 
-Recommendation: **data files in the repo, one JSON per tradition**
-(`Resources/MusicSystems/hindustani.json`, `cantonese.json`, `kurdish.json`), plus one JSON per
-language for syllables. Reasons:
+Recommendation: **data files in the repo, one JSON per top-level system**
+(`Resources/MusicSystems/hindustani.json`, `cantonese.json`, `kurdish.json`), each holding its
+subtypes as child nodes that list only what they override, plus one JSON per language for
+syllables. The plain Western root is built into the app. Reasons:
 
 - Musicologists in the lab can review and correct a JSON file without reading Swift.
 - The same files can be shared with the web app later (it could read them from swara.studio, or
@@ -208,8 +232,7 @@ One new top-level field on the piece:
 ```json
 "musicSystem": {
   "version": 1,
-  "tradition": "kurdish",
-  "genre": "dengbej",
+  "path": ["kurdish", "kurmanji", "dengbej"],
   "language": "kmr",
   "pitchSet": {
     "name": "Hicaz",
@@ -223,13 +246,15 @@ One new top-level field on the piece:
 }
 ```
 
-- `tradition`, `genre`: identifiers from the data files (`"hindustani"`, `"cantonese"`,
-  `"kurdish"`).
-- `language`: an ISO 639-3 code (`hin`, `urd`, `yue`, `kmr` Kurmanji, `ckb` Sorani).
-- `pitchSet`: the named set with each pitch's cents and its label in the tradition. For a
+- `path`: the node in the tree, top level first (`["cantonese"]`, `["cantonese", "opera"]`).
+  Identifiers come from the data files. A path the app doesn't know (a newer data file) falls
+  back to its longest known prefix, so a piece never fails to open.
+- `language`: an ISO 639-3 code (`hin`, `urd`, `yue`, `kmr` Kurmanji, `ckb` Sorani). Stored
+  even though the path implies it, so other tools can read it without the data files.
+- `pitchSet`: the named set with each pitch's cents and its label in the system. For a
   Hindustani piece this is omitted: the `raga` object already says everything.
 - Section and phrase labels keep using `sectionCatGrid` and the phrase categorisation; the
-  tradition only decides which tree a new piece starts with.
+  system only decides which label tree a new piece starts with.
 
 ### The `raga` object stays, and stays correct
 
@@ -250,17 +275,35 @@ for (read `musicSystem.pitchSet[].label`).
 
 ### Old files and the default
 
-- No `musicSystem` field → Hindustani. Nothing is rewritten on open.
-- The Swift app writes `musicSystem` for every **new** piece, including Hindustani ones
-  (`{"version": 1, "tradition": "hindustani", "language": "hin"}`), so the label is explicit
-  from now on. Opening and re-saving an old file does not add it unless the user changes the
-  system.
+- **No `musicSystem` field → no system: plain Western** (Raymond, 2026-11-13). Pitches are
+  labelled with 12-TET note names (C, C♯ … relative to the tonic, or as cents off the nearest
+  note when they are off the grid), and there are no syllable tables or tradition labels.
+- A plain piece still writes a `raga` object, because the web needs one: a 12-note chromatic
+  set over the tonic, with a neutral name. *Jon: which name, and is a 12-note "raga" fine?*
+- The Swift app writes `musicSystem` for every new piece that has a system, including
+  Hindustani ones (`{"version": 1, "path": ["hindustani"], "language": "hin"}`).
+
+**Existing files.** Every transcription on swara.studio today is Hindustani in practice (it has
+a raga, sargam labels, Hindustani section labels) and has no field. Under the new default they
+would all turn plain Western the moment the app reads the default. Options:
+
+1. **Recommended: stamp them once.** A one-time server migration (Jon) writes
+   `"musicSystem": {"version": 1, "path": ["hindustani"], "language": "hin"}` into every existing
+   transcription; the Swift app does the same to files under "On this Mac" on first launch of
+   the new version (they are local copies of the same kind of piece). After that, "no field"
+   only ever means plain. The app's switch to Western labels for plain pieces ships after the
+   migration, not before.
+2. Infer it in the loaders: no field **and** a raga with a rule set → Hindustani. No migration,
+   but the rule then lives in both apps forever, and a plain piece can never have a raga.
+3. Accept the change: old pieces show Western note names until someone picks Hindustani on them.
+
+*Raymond: is option 1 what you meant, or did you mean 3?*
 
 ### Round trip through the web
 
 The Swift app keeps unknown keys on every model object (`extra`), so it never loses a field the
 web adds. The web must do the same for `musicSystem`, or a piece edited on swara.studio would
-come back as Hindustani.
+come back with no system, that is, as plain Western.
 
 What I could check (2026-11-11). The web repo (`idtap-platform`) is not on this Mac, so these
 come from Jon's Python client `idtap` 0.1.58, which ports the web's model, and from the Swift
@@ -287,15 +330,18 @@ port's notes on the server. **The two web facts that matter are unverified.**
   chosen.
 
 Until Jon confirms, the safe behaviour is: the field is written by the Swift app, treated as
-optional everywhere, and if it is missing the piece is shown as Hindustani, even if it isn't.
-The cost of losing it is only the label (and the pitch names), because the pitches themselves
-are in `raga`.
+optional everywhere, and if it is missing the piece is shown as plain Western, even if it
+isn't. The cost of losing it is only the label (and the pitch names), because the pitches
+themselves are in `raga`.
 
 ### What Jon must agree to
 
-1. The name and shape of the top-level `musicSystem` field, and the identifiers
-   (`hindustani`, `cantonese`, `kurdish`; ISO 639-3 language codes).
-2. "Missing means Hindustani" as the rule in both apps.
+1. The name and shape of the top-level `musicSystem` field (a `path` in the system tree), and
+   the identifiers (`hindustani`, `cantonese`, `kurdish` and their subtypes; ISO 639-3 language
+   codes).
+2. "Missing means no system, plain Western" as the rule in both apps, and the one-time
+   migration that stamps every existing transcription `hindustani` first. Plus the `raga`
+   object a plain piece writes (a 12-note chromatic set; its name).
 3. The server keeping `musicSystem` on save (check that `updateTranscription` uses `$set` and
    filters no keys), the web's `Piece` keeping it on load and save, and the Python client adding
    it to `_ALLOWED_JSON_KEYS`.
@@ -313,9 +359,10 @@ are in `raga`.
 
 ### Core model (`Sources/IDTAPCore`)
 
-- `MusicSystem` value type (tradition, genre, language, pitch set), with `fromJSON`/`toJSON`;
-  `Piece.musicSystem`, defaulting to Hindustani when absent.
-- A `MusicSystemCatalogue` that loads the data files.
+- `MusicSystem` value type (path, language, pitch set), with `fromJSON`/`toJSON`;
+  `Piece.musicSystem`, `nil` meaning plain Western.
+- A `MusicSystemCatalogue` that loads the data files and resolves a path by inheritance (each
+  node's settings over its parent's, over the plain Western root).
 - Pitch labels go through the music system instead of `Pitch.sargamNames` / `Raga.sargamLetters`
   (`DisplayDescription.sargamLines`, `ScoreBuilder.tuningTones`, the pitch menus). For
   Hindustani it returns exactly today's strings.
@@ -334,9 +381,10 @@ are in `raga`.
 
 ### Editor (app · UI/UX owns these views; changes go through that session)
 
-- New Transcription sheet: a **Tradition** menu above "Raga", which then reads "Raga", "Mode"
-  or "Scale" and lists that tradition's sets; Language under it, defaulted.
-- A small piece-settings panel to change the tradition and pitch set of an existing piece, with
+- New Transcription sheet: a **Music system** menu above "Raga" (None, Hindustani ▸ …,
+  Cantonese ▸ Opera / Cantopop, Kurdish ▸ …). The "Raga" field then reads "Raga", "Mode" or
+  "Scale" and lists that node's sets, or disappears for None.
+- A small piece-settings panel to change the system and pitch set of an existing piece, with
   the cents of each pitch editable (the web has per-swara tuning; the app needs it here anyway).
 - Vowel/consonant menus, the section and phrase label menus, and the metre presets read from
   the music system.
@@ -377,24 +425,27 @@ What that means for Cantonese and Kurdish:
 
 ## 5. Plan
 
-Small PRs, each from main on an issue branch, each changing nothing for Hindustani pieces until
-step 6.
+Small PRs, each from main on an issue branch. Existing pieces must look the same at every step,
+so the plain-Western display waits for the migration (step 2).
 
-1. **Field and default.** `MusicSystem` type, `Piece.musicSystem` (absent → Hindustani),
-   round-trip tests including an old fixture and a file with an unknown `musicSystem` version.
-   No UI. (Needs Jon's OK on the field name and shape first.)
-2. **Hindustani data file.** `hindustani.json` generated from today's tables, the catalogue
+1. **Field.** `MusicSystem` type, `Piece.musicSystem` (absent → `nil`), round-trip tests
+   including an old fixture, an unknown path and an unknown `musicSystem` version. No UI and no
+   display change yet. (Needs Jon's OK on the field name and shape first.)
+2. **Stamp existing pieces `hindustani`.** The app stamps local files on first launch; Jon runs
+   the server migration. Only after both does a missing field show as plain Western.
+3. **Hindustani data file.** `hindustani.json` generated from today's tables, the catalogue
    loader, and a test that the two agree. Pitch labels, section trees and syllable tables go
    through the catalogue; output is byte-identical for every fixture.
-3. **Pitch sets beyond ragas.** The degree-and-form model, writing a set into `raga` and back,
-   tests on a 150-cent neutral interval and a 5-note set. Still no UI.
-4. **Tradition in the New Transcription sheet and piece settings** (with app · UI/UX), plus the
+4. **Plain Western and pitch sets beyond ragas.** Western note-name labels for pieces with no
+   system; the degree-and-form model, writing a set into `raga` and back, tests on a 150-cent
+   neutral interval and a 5-note set. Still no UI.
+5. **Music-system menu in the New Transcription sheet and piece settings** (with app · UI/UX), plus the
    per-pitch cents editor.
-5. **Cantonese and Kurdish data files**, once the lab has said which repertoire and supplied or
+6. **Cantonese and Kurdish data files** (with their subtypes), once the lab has said which repertoire and supplied or
    checked the pitch sets, vowels and labels. Synth vowel mapping by IPA.
-6. **Syllable extras** (tone, character, multi-trajectory syllable), only after Jon agrees to the
+7. **Syllable extras** (tone, character, multi-trajectory syllable), only after Jon agrees to the
    format.
-7. **Transcribe**: tradition in provenance, the "trained on Hindustani" note, typed tonic for
+8. **Transcribe**: music system in provenance, the "trained on Hindustani" note, typed tonic for
    non-Hindustani pieces; then a small accuracy check on hand-annotated non-Hindustani clips
    (with the model sessions).
 
@@ -410,18 +461,22 @@ For Raymond (and the lab):
    files should not ship without that check.
 3. For Kurdish tuning: fixed theoretical values (which theory?), or tunings measured per
    recording, with the mode only naming the degrees?
-4. Is "tradition + optional genre + language" the right shape, or does Raymond want genre to
-   carry more (e.g. its own section labels)?
-5. Is Transcribe on non-Hindustani recordings wanted now (with the warning), or hidden until
+4. Is the first-guess tree in section 1 right: which subtypes under each system, and is
+   Kurmanji/Sorani a subtype of Kurdish or a language setting on any Kurdish node?
+5. Existing pieces under the new "no field = plain Western" default: stamp them all Hindustani
+   once (recommended), infer it, or let them show as Western (section 3)?
+6. Is Transcribe on non-Hindustani recordings wanted now (with the warning), or hidden until
    it has been measured?
-6. Are there recordings already on swara.studio in these traditions, and how are they labelled
+7. Are there recordings already on swara.studio in these traditions, and how are they labelled
    (their "raga" field)?
 
 For Jon (through Raymond):
 
 1. Does `updateTranscription` `$set` the posted fields, or replace the document? Does
    `piece.ts` keep unknown top-level keys?
-2. Is `musicSystem` an acceptable name and shape, and is "absent means Hindustani" right?
+2. Is `musicSystem` (with a `path` in the tree) an acceptable name and shape? Can he run a
+   one-time migration that stamps every existing transcription `hindustani`, so that "absent"
+   can mean plain Western? What `raga` should a plain piece carry?
 3. What does the web do with a raga name that has no rules in the database but a stored
    `ruleSet`?
 4. Would he rather mode catalogues live on swara.studio (like ragas) from the start, or in the
