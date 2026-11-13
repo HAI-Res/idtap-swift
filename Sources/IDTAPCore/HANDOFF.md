@@ -391,7 +391,14 @@ merge code. `SyllableTierTests` covers behaviour the fixtures don't.
   A merge pools both lists. A side without the key brings its in-memory heal, so its text
   survives being projected. A split gives the new phrase the key. A phrase whose `syllables`
   is unreadable (null, or not a list; `hasUnreadableSyllables`) is off-limits: never healed,
-  filled, re-homed into or projected.
+  filled, re-homed into or projected. It reports `syllable-malformed` as the reference does: once
+  for a value that is not a list (null is absent and not reported), and once per entry that is
+  not an object, has no non-empty string `anchor.traj`, or has a `lyric` that is not an object.
+- **Vocal plucks: DIVERGENCES ART-1, open** (to be decided before Swift saves to production).
+  Swift's loader removes plucks on vocal trajectories (the ported `vox` rule). TS keeps them
+  and adds `strokeNickname`. The projection agrees in both: a tier consonant replaces whatever
+  is at `'0.00'`/`'1.00'`. The `project-articulation-overwrite` adapter checks only the keys
+  the tier writes.
   `insertFixedTrajectoryLeft` moves the anchor to the new front trajectory,
   `splitIntoSeparateBends` keeps the original id on the first part. The vowel and consonant editors go through the tier on a phrase that
   carries it, keeping their legacy meaning (cut the syllable around the edited trajectory).

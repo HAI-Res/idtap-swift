@@ -94,7 +94,7 @@ final class ContractSyllableTests: XCTestCase {
     func testSyllableConformance() throws {
         guard Contract.requireFixtures(self) else { return }
         let fixtures = try Contract.fixtures("syllable")
-        XCTAssertGreaterThanOrEqual(fixtures.count, 8)
+        XCTAssertGreaterThanOrEqual(fixtures.count, 10)
         var kinds: Set<String> = []
         for fx in fixtures {
             let kind = fx.json["kind"]?.stringValue ?? ""
@@ -172,6 +172,22 @@ final class ContractSyllableTests: XCTestCase {
         if let nine = e["nineTone"]?.arrayValue, let pack = piece.pack {
             let got = piece.effectiveSyllableGrid().flatMap { $0.flatMap { $0.map { pack.derivedTone($0) } } }
             XCTAssertEqual(got.map { $0.map(JSONValue.string) ?? .null }, nine, "\(fx.name) nineTone")
+        }
+        if let applied = e["appliedArticulations"]?.objectValue {
+            var arts: [String: JSONValue] = [:]
+            for track in saved["phraseGrid"]?.arrayValue ?? [] {
+                for ph in track.arrayValue ?? [] {
+                    for t in ph["trajectoryGrid"]?.arrayValue?.first?.arrayValue ?? [] {
+                        arts[t["uniqueId"]?.stringValue ?? ""] = t.objectValue?["articulations"] ?? .null
+                    }
+                }
+            }
+            // uid -> key -> articulation: only the keys the tier writes (the rest is ART-1)
+            for (uid, keys) in applied {
+                for (key, want) in keys.objectValue ?? [:] {
+                    XCTAssertEqual(arts[uid]?.objectValue?[key], want, "\(fx.name) appliedArticulations[\(uid)][\(key)]")
+                }
+            }
         }
         assertGuardAndViolations(piece, e, fx.name, asLoaded: true)
         // Every stored syllable goes back out exactly as it came.

@@ -492,6 +492,30 @@ final class SyllableTierTests: XCTestCase {
         XCTAssertEqual(p.phraseGrid[0][0].trajectoryGrid[0].first?.vowel, "ā", "not projected")
     }
 
+    /// Contract 623f520 `syllable-malformed` (reference check_invariants), reported where the
+    /// off-limits rule applies; a null `syllables` is absent, not malformed.
+    func testSyllableMalformedIsReported() {
+        func codes(_ syllables: JSONValue) -> [String] {
+            let p = Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1", vowel: "ā")], syllables: syllables)],
+                                              system: Self.hindustani))
+            return p.loadReport.errors.map(\.code)
+        }
+        let ok = Self.syl("t1", ["nucleus": .string("ā"), "lyric": .object(["vowel": .string("ā"), "source": .string("pack")])])
+        // (Every expectation below is the reference's own output for the same piece. A
+        // non-empty value counts as "the track has syllables", hence unanchored-start too.)
+        XCTAssertEqual(codes(.string("not a list")), ["syllable-malformed", "unanchored-start"], "not a list: once for the phrase")
+        XCTAssertEqual(codes(.object(["anchor": .string("t1")])), ["syllable-malformed", "unanchored-start"])
+        XCTAssertEqual(codes(.null), [], "null is absent")
+        XCTAssertEqual(codes(.array([ok, .number(3)])), ["syllable-malformed"], "a non-object entry; the good one still anchors t1")
+        XCTAssertEqual(codes(.array([.object(["anchor": .object(["traj": .string("")]), "lyric": .object(["vowel": .null, "source": .string("pack")])])])),
+                       ["syllable-malformed", "unanchored-start"], "an empty anchor.traj")
+        XCTAssertEqual(codes(.array([.object(["lyric": .object(["vowel": .null, "source": .string("pack")])])])),
+                       ["syllable-malformed", "unanchored-start"], "no anchor")
+        XCTAssertEqual(codes(.array([.object(["anchor": .object(["traj": .string("t1"), "t": .number(0)]), "lyric": .null])])),
+                       ["syllable-malformed", "unanchored-start"], "a lyric that is not an object")
+        XCTAssertEqual(codes(.array([ok])), [], "a well-formed tier reports nothing")
+    }
+
     func testLegacyEditorsAreOfferedOnlyOnHindiUrduPieces() {
         func piece(_ system: JSONValue?) -> Piece { Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1")])], system: system)) }
         XCTAssertTrue(piece(nil).legacyPhonemeEditorsAvailable, "absent system = Hindustani")

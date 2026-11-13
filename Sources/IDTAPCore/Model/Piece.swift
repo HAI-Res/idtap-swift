@@ -632,6 +632,8 @@ public struct Piece: Equatable, Sendable {
         // visible in the document itself.
         for (k, track) in rawPhraseGrid.enumerated() {
             for (p, ph) in (track.arrayValue ?? []).enumerated() {
+                // the reference skips a phrase whose `syllables` is malformed (not a list)
+                if let raw = ph.objectValue?["syllables"], !raw.isNull, raw.arrayValue == nil { continue }
                 let row0 = ph["trajectoryGrid"]?.arrayValue?.first?.arrayValue ?? ph["trajectories"]?.arrayValue ?? []
                 for (i, t) in row0.enumerated() where (t["uniqueId"]?.stringValue ?? "").isEmpty {
                     report.errors.append(SyllableViolation(code: "traj-uid-missing", location: "track \(k) phrase \(p) traj \(i)"))

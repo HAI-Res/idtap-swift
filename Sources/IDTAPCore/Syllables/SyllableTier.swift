@@ -77,6 +77,18 @@ public enum SyllableTier {
     /// Syllable fields the legacy projection can carry.
     static let legacyHoldable: Set<String> = ["anchor", "onset", "nucleus", "coda", "lyric"]
 
+    /// Python truthiness of a JSON value (the reference's `any(ph.get("syllables") ...)`).
+    static func truthy(_ v: JSONValue) -> Bool {
+        switch v {
+        case .null: return false
+        case .bool(let b): return b
+        case .number(let d): return d != 0
+        case .string(let s): return !s.isEmpty
+        case .array(let a): return !a.isEmpty
+        case .object(let o): return !o.isEmpty
+        }
+    }
+
     static func hasPhonetics(_ t: Trajectory) -> Bool {
         t.vowel != nil || t.startConsonant != nil || t.endConsonant != nil
     }
@@ -346,14 +358,34 @@ public extension Piece {
         let pack = self.pack
         for k in phraseGrid.indices {
             let eff = effectiveSyllables(track: k)
-            let anySyl = eff.contains { !$0.isEmpty }
+            // The entries of each phrase as stored: a phrase whose `syllables` this build can't
+            // read (kept in `extra`) is checked from that raw value. nil = not an object.
+            let entries: [[Syllable?]] = phraseGrid[k].indices.map { p in
+                guard let raw = phraseGrid[k][p].extra["syllables"] else { return eff[p].map { $0 } }
+                return (raw.arrayValue ?? []).map { $0.objectValue.map(Syllable.init(json:)) }
+            }
+            let anySyl = phraseGrid[k].indices.contains { p in
+                if let raw = phraseGrid[k][p].extra["syllables"] { return SyllableTier.truthy(raw) }
+                return !eff[p].isEmpty
+            }
             var anchored = Set<String>()
             for (pi, ph) in phraseGrid[k].enumerated() {
+                // syllable-malformed: a `syllables` value that is not a list (null is absent).
+                if let raw = ph.extra["syllables"], !raw.isNull, raw.arrayValue == nil {
+                    add("syllable-malformed", "track \(k) phrase \(pi) syllables")
+                    continue
+                }
                 var idx: [String: (Int, Trajectory)] = [:]
                 for (i, t) in ph.trajectoryGrid[0].enumerated() { idx[t.uniqueId] = (i, t) }
                 var last = -1
-                for (si, s) in eff[pi].enumerated() {
+                for (si, entry) in entries[pi].enumerated() {
                     let w = "track \(k) phrase \(pi) syllable \(si)"
+                    // syllable-malformed: not an object, no non-empty string anchor.traj, or a
+                    // lyric that is not an object.
+                    guard let s = entry, let a = s.json["anchor"]?.objectValue, let traj = a["traj"]?.stringValue,
+                          !traj.isEmpty, s.json["lyric"].map({ $0.objectValue != nil }) ?? true else {
+                        add("syllable-malformed", w); continue
+                    }
                     guard let (i, t) = idx[s.anchorTraj] else { add("anchor-missing", w); continue }
                     if t.id == 12 { add("anchor-silence", w) }
                     if i <= last { add("anchor-order", w) }
