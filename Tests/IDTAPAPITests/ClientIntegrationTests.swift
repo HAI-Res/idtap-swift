@@ -224,7 +224,7 @@ final class ClientIntegrationTests: XCTestCase {
     }
 
     func testClientHeaderIsTheContractVersion() {
-        XCTAssertEqual(Transport.clientHeader, "swift/0.3.0")
+        XCTAssertEqual(Transport.clientHeader, "swift/0.3.1")
     }
 
     /// PROP-8: a write-guard refusal is a typed error, made once and not retried.

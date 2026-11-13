@@ -11,8 +11,9 @@ final class ContractConformanceTests: XCTestCase {
     /// fails here until the port catches up. 0.2.0 is PROP-6: the vibObj v2 heal and the
     /// `id == 13` canonical rule. 0.3.0 is PROP-7/8/9: `system`, the syllable tier (heal,
     /// projection, re-homing, invariants, write guard) and the bundled phoneme packs
-    /// (`ContractSyllableTests`).
-    static let contractVersion = "0.3.0"
+    /// (`ContractSyllableTests`). 0.3.1 is a PROP-9 data patch: display-only pack `hint`s, NFC
+    /// pack keys, the `unreadable` guard reason.
+    static let contractVersion = "0.3.1"
 
     func testContractVersionMatchesExactly() throws {
         guard Contract.requireFixtures(self) else { return }

@@ -23,7 +23,7 @@ public final class Transport: @unchecked Sendable {
     /// `<client>/<contract version>`: the idtap-contract version this build implements, not
     /// the app's version (PROP-8 "Header and refusal"). Bump it with the contract version in
     /// IDTAPCoreTests' `ContractConformanceTests.contractVersion`.
-    public static let clientHeader = "swift/0.3.0"
+    public static let clientHeader = "swift/0.3.1"
 
     public let baseURL: URL
     public let tokenStore: TokenStore

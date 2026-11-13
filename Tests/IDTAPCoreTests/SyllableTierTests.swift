@@ -516,6 +516,37 @@ final class SyllableTierTests: XCTestCase {
         XCTAssertEqual(codes(.array([ok])), [], "a well-formed tier reports nothing")
     }
 
+    // MARK: Contract 0.3.1 (PROP-9 data patch)
+
+    func testPackVersionsAndHintsDecode() throws {
+        XCTAssertEqual(PhonemePack.named("hindi-urdu")?.packVersion, "1.1.0")
+        XCTAssertEqual(PhonemePack.named("jyutping")?.packVersion, "0.2.0")
+        XCTAssertEqual(PhonemePack.named("kurmanji")?.packVersion, "0.2.0")
+        let j = try XCTUnwrap(PhonemePack.named("jyutping"))
+        let tone = try XCTUnwrap(j.hint(.tones, "1"))
+        XCTAssertEqual(tone.status, "proposed")
+        XCTAssertFalse(tone.isReviewed)
+        XCTAssertEqual(tone.example?["romanization"], .string("si1"))
+        XCTAssertEqual(tone.checkedExample?["nineTone"], .number(7))
+        XCTAssertNotNil(PhonemePack.named("kurmanji")?.hint(.vowels, "e"))
+        XCTAssertNil(j.hint(.vowels, "not-a-key"))
+    }
+
+    /// Pack keys are NFC (0.3.1); a stored key in another form still resolves, and is written
+    /// back as it came.
+    func testDecomposedKeysResolveAndRoundTripAsStored() throws {
+        let k = try XCTUnwrap(PhonemePack.named("kurmanji"))
+        let precomposed = "\u{1E35}", decomposed = "k\u{0331}"   // ḵ
+        XCTAssertTrue(k.consonants.keys.contains { $0.unicodeScalars.elementsEqual(precomposed.unicodeScalars) }, "the pack stores NFC")
+        XCTAssertNotNil(k.consonants[decomposed], "a decomposed ḵ finds the NFC entry")
+        let stored: JSONValue = .array([Self.syl("t1", ["onset": .string(decomposed), "nucleus": .string("e"), "coda": .string("r"),
+                                                         "lyric": .object(["vowel": .string("e"), "source": .string("human")])])])
+        let p = Self.tieredPiece("kurmanji", stored.arrayValue!, [Self.traj("t1")])
+        XCTAssertEqual(p.loadReport.errors, [], "no key-unknown")
+        let out = p.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue?.first?["syllables"]?.arrayValue?.first?["onset"]?.stringValue
+        XCTAssertEqual(out.map { Array($0.unicodeScalars) }, Array(decomposed.unicodeScalars), "written back byte for byte")
+    }
+
     func testLegacyEditorsAreOfferedOnlyOnHindiUrduPieces() {
         func piece(_ system: JSONValue?) -> Piece { Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1")])], system: system)) }
         XCTAssertTrue(piece(nil).legacyPhonemeEditorsAvailable, "absent system = Hindustani")

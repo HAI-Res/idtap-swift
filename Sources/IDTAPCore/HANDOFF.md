@@ -413,6 +413,11 @@ merge code. `SyllableTierTests` covers behaviour the fixtures don't.
   guard reason is `pack`.
 - **Packs**: `Packs/*.json` are the contract's files byte for byte (a test enforces this), and
   they are bundled as a resource (`PhonemePack.bundled`). No table is copied into code.
+  0.3.1: `packVersion` is exposed (hindi-urdu 1.1.0, jyutping 0.2.0, kurmanji 0.2.0), and
+  `hint(_:_:)` decodes the display-only "sounds like" hints (`PhonemeHint`; status `proposed`
+  until a speaker reviews it). There is no UI for hints yet. Pack keys are NFC; Swift's String
+  equality is canonical, so a stored key in another form still resolves, and it is written
+  back as stored. The guard answers `(false, ["unreadable"])` for any `syllable-malformed`.
   `deriveIPA` and `derivedTone` (the Jyutping nine-tone count) are computed from them.
 - **Vocal tracks only** (contract PR #8, Jon 2026-11-13): `isVocalTrack(k)` is true only for a
   stored label of `Vocal (M)` or `Vocal (F)`; an empty or missing label is not vocal. On any
