@@ -101,6 +101,12 @@ public struct Piece: Equatable, Sendable {
     /// The `instrumentation` labels as stored. A label this build has no `Instrument` for is
     /// modelled as a sitar (as before) but written back as it came, never as "Sitar".
     var storedInstrumentationLabels: [String] = []
+    /// `phraseGrid` tracks beyond the instrumentation list (a track with no label), kept as
+    /// stored and written back after the modelled ones. They used to be dropped on load.
+    /// Not modelled, drawn or played; never healed or projected (contract: no label = not vocal).
+    public var unmodelledTracks: [JSONValue] = []
+    /// The matching `durArrayGrid` rows, kept the same way.
+    var unmodelledDurArrays: [JSONValue] = []
     public var extra: [String: JSONValue]
 
     // MARK: - Init
@@ -537,7 +543,11 @@ public struct Piece: Equatable, Sendable {
             rows = [.array(legacy)]
             while rows!.count < instrumentation.count { rows!.append(.array([])) }
         }
-        var phraseGrid = (rows ?? []).enumerated().map { trackIdx, row in
+        // Tracks beyond the instrumentation are not modelled; keep them as they came.
+        let modelledCount = Swift.max(instrumentation.count, 1)
+        let unmodelled = Array((rows ?? []).dropFirst(modelledCount))
+        let unmodelledDurs = Array((obj.array("durArrayGrid") ?? []).dropFirst(modelledCount))
+        var phraseGrid = (rows ?? []).prefix(modelledCount).enumerated().map { trackIdx, row in
             let instrument = instrumentation.indices.contains(trackIdx) ? instrumentation[trackIdx] : nil
             return (row.arrayValue ?? []).map {
                 Phrase.fromJSON($0, ratios: ratios, fundamental: fundamental, instrument: instrument)
@@ -599,6 +609,8 @@ public struct Piece: Equatable, Sendable {
         piece.ensureStringSynchronization()
 
         piece.storedInstrumentationLabels = instrumentationLabels
+        piece.unmodelledTracks = unmodelled
+        piece.unmodelledDurArrays = unmodelledDurs
         piece.system = obj.objectValue?["system"].map(TranscriptionSystem.init(json:))
         piece.lyricsTextJSON = obj.objectValue?["lyricsText"]
         piece.loadSyllableTier(rawPhraseGrid: rows ?? [])
@@ -703,8 +715,8 @@ public struct Piece: Equatable, Sendable {
             ("explicitPermissions", explicitPermissions.toJSON()),
             ("soloist", .optional(soloist)),
             ("soloInstrument", .optional(soloInstrument)),
-            ("phraseGrid", .array(phraseGrid.map { row in .array(row.map { $0.toJSON() }) })),
-            ("durArrayGrid", .array(durArrayGrid.map { JSONValue.numbers($0) })),
+            ("phraseGrid", .array(phraseGrid.map { row in .array(row.map { $0.toJSON() }) } + unmodelledTracks)),
+            ("durArrayGrid", .array(durArrayGrid.map { JSONValue.numbers($0) } + unmodelledDurArrays)),
             ("sectionCatGrid", .array(sectionCatGrid.map { JSONValue.array($0) })),
             ("excerptRange", excerptRangeJSON),
             ("adHocSectionCatGrid", .array(adHocSectionCatGrid.map { track in

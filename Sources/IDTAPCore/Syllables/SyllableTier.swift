@@ -150,28 +150,53 @@ public extension Piece {
         TranscriptionSystem.phonology(system) == PhonemePack.legacyPackID
     }
 
+    /// conformance `vocal_track`: syllables live on vocal tracks only (Jon, 2026-11-13). A
+    /// track is vocal when its stored instrumentation label is a vocal one; a missing label
+    /// is not vocal. On any other track nothing is healed or created, the projection never
+    /// runs (its legacy fields stay exactly as stored: the editor's default `a` on an
+    /// instrumental trajectory is not text), and a stored tier is kept, warned about
+    /// (`track-not-vocal`) and not projected.
+    func isVocalTrack(_ k: Int) -> Bool {
+        let labels = instrumentationLabels
+        return k >= 0 && k < labels.count && SyllableTier.vocalInstruments.contains(labels[k])
+    }
+
     /// Whether any row-0 trajectory of the track has a vowel or a consonant.
     func trackHasPhonetics(_ track: Int) -> Bool {
         phraseGrid[track].contains { $0.trajectoryGrid[0].contains(where: SyllableTier.hasPhonetics) }
     }
 
-    /// conformance `heal_piece`, per track: each phrase's persisted syllables, or the heal of
-    /// its legacy fields when it has none (`[]` on a track with no phonetic data).
-    func effectiveSyllables(track: Int) -> [[Syllable]] {
-        // An unbundled phonology is never healed, not even for reads.
-        let phonetic = pack != nil && phraseGrid[track].contains { $0.syllables == nil } ? trackHasPhonetics(track) : false
+    /// conformance `heal_piece`, per track, with nil where the phrase has no `syllables` key
+    /// after the heal: each phrase's persisted syllables, else on a vocal track the heal of its
+    /// legacy fields (`[]` on a track with no phonetic data), else nil (non-vocal tracks and
+    /// unbundled phonologies are never healed, not even for reads).
+    func healedSyllables(track: Int) -> [[Syllable]?] {
+        let heals = pack != nil && isVocalTrack(track)
+        let phonetic = heals && phraseGrid[track].contains { $0.syllables == nil } ? trackHasPhonetics(track) : false
         return phraseGrid[track].map { ph in
-            ph.syllables ?? (phonetic ? SyllableTier.healPhrase(ph.trajectoryGrid[0]) : [])
+            ph.syllables ?? (heals ? (phonetic ? SyllableTier.healPhrase(ph.trajectoryGrid[0]) : []) : nil)
         }
     }
 
-    /// `syllable_grid(heal_piece(piece))`.
+    /// `healedSyllables` with an absent key read as no syllables.
+    func effectiveSyllables(track: Int) -> [[Syllable]] { healedSyllables(track: track).map { $0 ?? [] } }
+
     func effectiveSyllableGrid() -> [[[Syllable]]] { phraseGrid.indices.map { effectiveSyllables(track: $0) } }
+
+    /// `syllable_grid(heal_piece(piece))`, nil = no key, including the tracks beyond the
+    /// instrumentation that this model keeps verbatim (`unmodelledTracks`).
+    func healedSyllableGrid() -> [[[Syllable]?]] {
+        phraseGrid.indices.map { healedSyllables(track: $0) } + unmodelledTracks.map { track in
+            (track.arrayValue ?? []).map { ph in
+                ph["syllables"]?.arrayValue.map { $0.compactMap { $0.objectValue.map(Syllable.init(json:)) } }
+            }
+        }
+    }
 
     /// Persists the heal of every phrase that has no syllables yet (the flag-on load step).
     mutating func persistHealedSyllables() {
         guard pack != nil else { return }
-        for k in phraseGrid.indices {
+        for k in phraseGrid.indices where isVocalTrack(k) {
             let eff = effectiveSyllables(track: k)
             for p in phraseGrid[k].indices where phraseGrid[k][p].syllables == nil {
                 phraseGrid[k][p].syllables = eff[p]
@@ -229,6 +254,11 @@ public extension Piece {
     /// keyed by uniqueId.
     func projection(track: Int, syllables eff: [[Syllable]]? = nil) -> [String: LegacyFields] {
         var res: [String: LegacyFields] = [:]
+        guard isVocalTrack(track) else {
+            // never projected: the stored fields stand
+            for ph in phraseGrid[track] { for t in ph.trajectoryGrid[0] { res[t.uniqueId] = LegacyFields(of: t) } }
+            return res
+        }
         for ph in phraseGrid[track] { for t in ph.trajectoryGrid[0] { res[t.uniqueId] = LegacyFields() } }
         guard let pack else { return res }  // an unknown pack projects nothing, like every non-Hindi one
         let row = phraseGrid[track].map { $0.trajectoryGrid[0] }
@@ -264,7 +294,7 @@ public extension Piece {
     /// fields exactly as loaded: that is "still writes the legacy fields as today".
     mutating func applySyllableProjection(track: Int? = nil) {
         for k in track.map({ [$0] }) ?? Array(phraseGrid.indices) where phraseGrid.indices.contains(k) {
-            guard phraseGrid[k].contains(where: { $0.syllables != nil }) else { continue }
+            guard isVocalTrack(k), phraseGrid[k].contains(where: { $0.syllables != nil }) else { continue }
             let proj = projection(track: k)
             let pack = self.pack
             for p in phraseGrid[k].indices where phraseGrid[k][p].syllables != nil {
@@ -418,10 +448,16 @@ public extension Piece {
             for k in stripped.phraseGrid.indices {
                 for p in stripped.phraseGrid[k].indices { stripped.phraseGrid[k][p].syllables = nil }
             }
-            let rebuilt = stripped.effectiveSyllableGrid()
-            for (ta, tb) in zip(stored, rebuilt) {
+            let rebuilt = stripped.healedSyllableGrid()
+            let storedAll = stored + unmodelledTracks.map { t in (t.arrayValue ?? []).map { ph -> [Syllable]? in
+                ph["syllables"].flatMap { $0.isNull ? nil : ($0.arrayValue ?? []).compactMap { $0.objectValue.map(Syllable.init(json:)) } }
+            } }
+            for (ta, tb) in zip(storedAll, rebuilt) {
                 for (pa, pb) in zip(ta, tb) {
                     guard let pa else { continue }
+                    // a stored tier the heal would not rebuild (a non-vocal track) is lost by
+                    // an old client's save
+                    guard let pb else { reasons.insert("boundary"); continue }
                     if pa.map(\.comparable) != pb.map(\.comparable) { reasons.insert("boundary") }
                 }
             }
@@ -469,7 +505,7 @@ public extension Piece {
             // A stable sort: two syllables on one trajectory keep their order (and stay an
             // anchor-order violation rather than being silently merged).
             let sorted = buckets[p].enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
-            if keepAbsent, phraseGrid[k][p].syllables == nil, sorted.isEmpty, !canCreateSyllables { continue }
+            if keepAbsent, phraseGrid[k][p].syllables == nil, sorted.isEmpty, !(canCreateSyllables && isVocalTrack(k)) { continue }
             phraseGrid[k][p].syllables = sorted
         }
         return dropped
@@ -482,10 +518,11 @@ public extension Piece {
     /// this is what the legacy model would have read), then re-projects.
     mutating func settleSyllables(track: Int? = nil) {
         for k in track.map({ [$0] }) ?? Array(phraseGrid.indices) where phraseGrid.indices.contains(k) {
-            guard canCreateSyllables || phraseGrid[k].contains(where: { $0.syllables != nil }) else { continue }
+            guard (canCreateSyllables && isVocalTrack(k)) || phraseGrid[k].contains(where: { $0.syllables != nil }) else { continue }
             let pool = phraseGrid[k].flatMap { $0.syllables ?? [] }
             distribute(pool, track: k, keepAbsent: true, dropOnSilence: true)
-            if pack != nil { repairUnanchoredStarts(track: k) }
+            // A stored tier on a non-vocal track is kept and re-homed, never repaired or projected.
+            if pack != nil, isVocalTrack(k) { repairUnanchoredStarts(track: k) }
             applySyllableProjection(track: k)
         }
     }
@@ -542,9 +579,10 @@ public extension Piece {
         }
     }
 
-    /// Whether the phrase holding `loc` carries the tier (its legacy fields are projected).
+    /// Whether the phrase holding `loc` carries the tier (its legacy fields are projected):
+    /// persisted syllables on a vocal track.
     func carriesSyllableTier(_ loc: TrajectoryLocation) -> Bool {
-        loc.stringIdx == 0 && phraseGrid.indices.contains(loc.track)
+        loc.stringIdx == 0 && isVocalTrack(loc.track) && phraseGrid.indices.contains(loc.track)
             && phraseGrid[loc.track].indices.contains(loc.phraseIdx)
             && phraseGrid[loc.track][loc.phraseIdx].syllables != nil
     }

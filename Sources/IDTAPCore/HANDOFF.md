@@ -388,6 +388,15 @@ merge code. `SyllableTierTests` covers behaviour the fixtures don't.
 - **Packs**: `Packs/*.json` are the contract's files byte for byte (a test enforces this), and
   they are bundled as a resource (`PhonemePack.bundled`). No table is copied into code.
   `deriveIPA` and `derivedTone` (the Jyutping nine-tone count) are computed from them.
+- **Vocal tracks only** (contract PR #8, Jon 2026-11-13): `isVocalTrack(k)` is true only for a
+  stored label of `Vocal (M)` or `Vocal (F)`; an empty or missing label is not vocal. On any
+  other track nothing is healed or created, not even for reads (`healedSyllables` gives nil).
+  The legacy fields stay exactly as stored (never projected), and the legacy editors edit
+  them directly. A stored tier there is kept and re-homed, but never repaired or projected;
+  it is warned about (`track-not-vocal`) and makes the guard give `boundary`.
+- **Tracks beyond the instrumentation list** (`unmodelledTracks`, plus their `durArrayGrid`
+  rows) are kept verbatim and written back after the modelled tracks. Before this, the loader
+  dropped them. They are not drawn, played, healed or projected.
 - **Instrumentation labels** are kept as stored, so an unknown label is no longer written back
   as "Sitar" (it is still *modelled* as a sitar).
 

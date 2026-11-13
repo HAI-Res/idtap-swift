@@ -285,6 +285,63 @@ final class SyllableTierTests: XCTestCase {
         XCTAssertEqual(again.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue?.first?["syllables"], stored, "verbatim")
     }
 
+    // MARK: Vocal tracks only (contract PR #8, Jon 2026-11-13)
+
+    func testInstrumentalTrackIsNeverHealedOrProjectedEvenWithTheFlagOn() throws {
+        // The editor's default `a` on a sitar, and a stray consonant mirror with no field.
+        var t3 = Self.traj("s3", vowel: "a")
+        if case .object(var o) = t3 {
+            o["articulations"] = .object(["0.00": .object(["name": .string("consonant"), "stroke": .string("ka")])])
+            t3 = .object(o)
+        }
+        let doc = Self.piece([Self.phrase("p1", [Self.traj("s1", vowel: "a"), Self.traj("s2", vowel: "a"), t3])],
+                             system: Self.hindustani, instrument: "Sitar")
+        var p = Piece.fromJSON(doc)
+        XCTAssertNil(p.phraseGrid[0][0].syllables, "no key on a non-vocal track, flag on or off")
+        // As stored: the vowels stay, and the consonant mirror with no field is not removed
+        // (a projection would clear both). The loader filling in the mirror's display copies
+        // is today's normalization, unrelated to the tier.
+        let saved = ContractSyllableTests.legacyByUid(p.toJSON())
+        XCTAssertEqual(["s1", "s2", "s3"].map { saved[$0]?["vowel"] }, [.string("a"), .string("a"), .string("a")])
+        XCTAssertEqual(saved["s3"]?["art0"]?["stroke"], .string("ka"))
+        // Legacy editing there is legacy editing: no syllables appear.
+        try p.setVowel(at: loc(0, 1), "ā")
+        XCTAssertNil(p.phraseGrid[0][0].syllables)
+        XCTAssertEqual(p.phraseGrid[0][0].trajectoryGrid[0][1].vowel, "ā")
+        XCTAssertEqual(p.loadReport.errors, [])
+    }
+
+    func testAStoredTierOnAnInstrumentalTrackIsKeptWarnedAndNotProjected() throws {
+        let stored: JSONValue = .array([.object(["anchor": .object(["traj": .string("s1"), "t": .number(0)]),
+                                                 "nucleus": .string("ī"), "lyric": .object(["vowel": .string("ī"), "source": .string("human")])])])
+        let doc = Self.piece([Self.phrase("p1", [Self.traj("s1", vowel: "a"), Self.traj("s2", vowel: "a")], syllables: stored)],
+                             system: Self.hindustani, instrument: "Sitar")
+        var p = Piece.fromJSON(doc)
+        XCTAssertEqual(p.loadReport.warnings.map(\.code), ["track-not-vocal"])
+        XCTAssertEqual(p.loadReport.legacySafeReasons, ["boundary"], "the heal would not rebuild it")
+        XCTAssertEqual(p.phraseGrid[0][0].trajectoryGrid[0].map(\.vowel), ["a", "a"], "not projected (would be ī)")
+        try p.insertPhraseDivision(track: 0, phraseIdx: 0, at: 0.5)
+        let out = p.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue ?? []
+        XCTAssertEqual(out.first?["syllables"], stored, "kept (and re-homed) through an edit")
+        XCTAssertEqual(ContractSyllableTests.restricted(ContractSyllableTests.legacyByUid(p.toJSON()), to: ContractSyllableTests.legacyByUid(doc)),
+                       ContractSyllableTests.legacyByUid(doc))
+    }
+
+    func testTracksBeyondTheInstrumentationAreKeptVerbatim() throws {
+        var doc = Self.piece([Self.phrase("p1", Self.melisma)], system: Self.hindustani)
+        let extra: JSONValue = .array([Self.phrase("q1", [Self.traj("u1", vowel: "a")])])
+        if case .object(var o) = doc {
+            o["phraseGrid"] = .array([(o["phraseGrid"]?.arrayValue?.first)!, extra])
+            doc = .object(o)
+        }
+        let p = Piece.fromJSON(doc)
+        XCTAssertEqual(p.phraseGrid.count, 1, "not modelled")
+        XCTAssertEqual(p.toJSON()["phraseGrid"]?.arrayValue?.last, extra, "but written back as it came, never dropped")
+        XCTAssertEqual(p.healedSyllableGrid().last, [nil])
+        let again = Piece.fromJSON(try JSONValue.parse(p.toJSON().serializedData()))
+        XCTAssertEqual(again, p)
+    }
+
     func testLegacyEditorsAreOfferedOnlyOnHindiUrduPieces() {
         func piece(_ system: JSONValue?) -> Piece { Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1")])], system: system)) }
         XCTAssertTrue(piece(nil).legacyPhonemeEditorsAvailable, "absent system = Hindustani")

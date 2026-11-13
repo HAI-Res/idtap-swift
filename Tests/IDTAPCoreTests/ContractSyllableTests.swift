@@ -14,6 +14,11 @@ final class ContractSyllableTests: XCTestCase {
         .array(g.map { .array($0.map { .array($0.map { $0.toJSON() }) }) })
     }
 
+    /// `syllable_grid(heal_piece(piece))`: null where the phrase has no key.
+    static func grid(_ g: [[[Syllable]?]]) -> JSONValue {
+        .array(g.map { .array($0.map { $0.map { .array($0.map { $0.toJSON() }) } ?? .null }) })
+    }
+
     /// conformance `legacy_of_traj` over a serialized trajectory.
     static func legacy(ofWire t: JSONValue) -> JSONValue {
         var o: [String: JSONValue] = [:]
@@ -89,7 +94,7 @@ final class ContractSyllableTests: XCTestCase {
     func testSyllableConformance() throws {
         guard Contract.requireFixtures(self) else { return }
         let fixtures = try Contract.fixtures("syllable")
-        XCTAssertEqual(fixtures.count, 8)
+        XCTAssertGreaterThanOrEqual(fixtures.count, 8)
         var kinds: Set<String> = []
         for fx in fixtures {
             let kind = fx.json["kind"]?.stringValue ?? ""
@@ -123,7 +128,7 @@ final class ContractSyllableTests: XCTestCase {
     private func checkHeal(_ fx: Contract.Fixture, _ e: JSONValue) throws {
         let doc = fx.json["pieceJson"] ?? .object([:])
         let piece = Piece.fromJSON(doc)
-        XCTAssertEqual(Self.grid(piece.effectiveSyllableGrid()), e["syllables"], "\(fx.name) syllables")
+        XCTAssertEqual(Self.grid(piece.healedSyllableGrid()), e["syllables"], "\(fx.name) syllables")
         assertGuardAndViolations(piece, e, fx.name, asLoaded: true)
 
         // The same piece with the tier on (what a flag-on load persists), saved for real.
@@ -150,7 +155,7 @@ final class ContractSyllableTests: XCTestCase {
         }
         // Persisted and reloaded, the tier is what was healed.
         let reloaded = Piece.fromJSON(try JSONValue.parse(saved.serializedData()))
-        XCTAssertEqual(Self.grid(reloaded.effectiveSyllableGrid()), e["syllables"], "\(fx.name) after a save")
+        XCTAssertEqual(Self.grid(reloaded.healedSyllableGrid()), e["syllables"], "\(fx.name) after a save")
     }
 
     private func checkProject(_ fx: Contract.Fixture, _ e: JSONValue) throws {
@@ -182,7 +187,7 @@ final class ContractSyllableTests: XCTestCase {
         var out = Piece.fromJSON(fx.json["pieceAfterEdit"] ?? .object([:]))
         let dropped = out.rehomeSyllables(from: before)
         out.applySyllableProjection()
-        XCTAssertEqual(Self.grid(out.effectiveSyllableGrid()), e["syllables"], "\(fx.name) syllables")
+        XCTAssertEqual(Self.grid(out.healedSyllableGrid()), e["syllables"], "\(fx.name) syllables")
         XCTAssertEqual(dropped, wantDropped, "\(fx.name) dropped")
         if e["legacyUnchanged"]?.boolValue == true {
             XCTAssertEqual(out.projection(), before.projection(), "\(fx.name) legacy unchanged")
@@ -199,7 +204,7 @@ final class ContractSyllableTests: XCTestCase {
             let at = afterTrack.count > 1 ? (afterTrack[1]["startTime"]?.doubleValue ?? 0) : 0
             try edited.insertPhraseDivision(track: 0, phraseIdx: 0, at: at)
         }
-        XCTAssertEqual(Self.grid(edited.effectiveSyllableGrid()), e["syllables"], "\(fx.name) via the editor")
+        XCTAssertEqual(Self.grid(edited.healedSyllableGrid()), e["syllables"], "\(fx.name) via the editor")
         XCTAssertEqual(Self.legacyByUid(edited.toJSON()), Self.legacyByUid(before.toJSON()), "\(fx.name) editor legacy unchanged")
         assertGuardAndViolations(edited, e, "\(fx.name) via the editor", asLoaded: false)
     }
