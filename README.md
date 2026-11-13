@@ -3,10 +3,24 @@
 Native macOS editor and iPad player for [IDTAP](https://swara.studio), the Interactive
 Digital Transcription and Analysis Platform for Hindustani music.
 
-## Download and install (macOS)
+## Download for macOS
 
-There is no prebuilt download yet: you build the app from this repository once, and a script
-installs it as an ordinary app in `~/Applications`. It takes about five minutes the first time.
+**[Download the latest release](https://github.com/HAI-Res/idtap-swift/releases/latest)**
+(`IDTAP-macOS.zip`). Open the zip and drag **IDTAP.app** into **Applications**. It needs macOS 15
+or later. The app is signed with a Developer ID and notarized by Apple, so it opens without a
+Gatekeeper warning.
+
+- The repository is private, so the link works only when you are signed in to GitHub with
+  access to HAI-Res/idtap-swift.
+- To update, download the newest release and replace the app.
+- If the link shows no release yet, build the app from source as below.
+- How releases are made: [docs/RELEASING.md](docs/RELEASING.md).
+
+## Build from source and install (macOS)
+
+The alternative to the download, and what to use for a branch or a change of your own: build
+the app from this repository once, and a script installs it as an ordinary app in
+`~/Applications`. It takes about five minutes the first time.
 
 ### 1. What you need
 
