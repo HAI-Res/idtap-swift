@@ -456,6 +456,10 @@ public extension Piece {
     /// The server enforces it on the stored document; `loadReport` holds the answer for the
     /// document as it arrived, and this function answers for the model as it is now.
     func legacySafe() -> (safe: Bool, reasons: [String]) {
+        // A tier the guard cannot read: refuse rather than let an old client drop it (0.3.1).
+        if checkSyllableInvariants().errors.contains(where: { $0.code == "syllable-malformed" }) {
+            return (false, ["unreadable"])
+        }
         var reasons = Set<String>()
         let pack = self.pack
         if pack?.id != PhonemePack.legacyPackID { reasons.insert("pack") }

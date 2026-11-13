@@ -37,14 +37,28 @@ public struct PhonemePack: Sendable, Equatable {
 
     public func flag(_ name: String) -> Bool { json["flags"]?[name]?.boolValue ?? false }
 
-    public enum Table: Sendable { case consonants, vowels, codas }
+    /// The pack's version (`packVersion`, e.g. hindi-urdu "1.1.0").
+    public var packVersion: String? { json["packVersion"]?.stringValue }
+
+    // Keys are NFC in the packs (0.3.1). Swift's String equality and hashing already compare by
+    // canonical equivalence, so a stored key in another normalization form (a decomposed ḵ)
+    // still finds its entry, and the stored string itself is written back as it came.
+
+    public enum Table: Sendable { case consonants, vowels, codas, tones }
 
     public func table(_ t: Table) -> [String: JSONValue] {
         switch t {
         case .consonants: return consonants
         case .vowels: return vowels
         case .codas: return codas
+        case .tones: return tones
         }
+    }
+
+    /// The display-only "sounds like" hint for `key` in `table` (0.3.1), if the pack has one.
+    /// Nothing in the projection, the invariants or the guard reads it.
+    public func hint(_ table: Table, _ key: String) -> PhonemeHint? {
+        self.table(table)[key]?["hint"].flatMap(PhonemeHint.init(json:))
     }
 
     // MARK: Bundled packs
@@ -134,5 +148,29 @@ public extension PhonemePack {
             return nil  // e.g. the new retroflex ṇa: no legacy form
         }
         return (iso, leg["hindi"]?.stringValue, leg["ipa"]?.stringValue, leg["engTrans"]?.stringValue)
+    }
+}
+
+/// PROP-9 (contract 0.3.1): a display-only "sounds like" hint for someone who does not know the
+/// language. `status` is `proposed` until a speaker reviews it, so UI must not present it as
+/// settled. There is no UI for it yet: it is decoded, and the pack keeps it verbatim.
+public struct PhonemeHint: Equatable, Sendable {
+    public var status: String
+    public var en: String
+    /// e.g. {"text": "詩", "romanization": "si1"} (values are strings or integers)
+    public var example: [String: JSONValue]?
+    /// The example on a checked syllable (Jyutping tones), e.g. {"nineTone": 7}.
+    public var checkedExample: [String: JSONValue]?
+    public var json: JSONValue
+
+    public var isReviewed: Bool { status == "reviewed" }
+
+    public init?(json: JSONValue) {
+        guard let status = json["status"]?.stringValue, let en = json["en"]?.stringValue else { return nil }
+        self.status = status
+        self.en = en
+        self.example = json["example"]?.objectValue
+        self.checkedExample = json["checkedExample"]?.objectValue
+        self.json = json
     }
 }
