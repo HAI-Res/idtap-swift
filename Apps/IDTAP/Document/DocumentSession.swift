@@ -1236,6 +1236,13 @@ final class DocumentSession {
             conflictSummary = []
             discardDraft()
             lastEditMessage = "Saved"
+        } catch IDTAPAPIError.writeGuard(let reasons, let minContract) {
+            // PROP-8 write guard: the server keeps a newer client's syllable data from being
+            // overwritten. Nothing is retried; the edits stay here, unsaved.
+            let why = reasons.isEmpty ? "" : " (\(reasons.joined(separator: ", ")))"
+            lastEditMessage = "Not saved: swara.studio refused this save because the stored copy has syllable data "
+                + "this app version cannot keep\(why). It needs a client for contract \(minContract ?? "0.3.0") or later. "
+                + "Your edits are still here."
         } catch {
             lastEditMessage = "Save failed: \(error)"
         }

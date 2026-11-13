@@ -306,8 +306,9 @@ public final class IDTAPClient: IDTAPClientProtocol, @unchecked Sendable {
         try await transport.get("/getAudioRecording", query: [URLQueryItem(name: "_id", value: id)])
     }
 
-    /// Declared for M4. The server takes the whole Piece JSON with `_id` and requires both
-    /// the session cookie and `X-IDTAP-Client` (server.ts:363).
+    /// The server takes the whole Piece JSON with `_id` and requires both the session cookie
+    /// and `X-IDTAP-Client` (server.ts:363). Throws `.writeGuard` when the PROP-8 write
+    /// guard refuses the save; callers must not retry it.
     @discardableResult
     public func updateTranscription(pieceJSON: Data) async throws -> Data {
         try await transport.postJSON("/updateTranscription", body: pieceJSON)
@@ -395,4 +396,16 @@ public enum IDTAPAPIError: Error {
     case http(Int, String)
     case notSignedIn
     case decoding(String)
+    /// The server's PROP-8 write guard refused a save (409 `{"error": "write-guard"}`): the
+    /// stored piece holds syllable data a client below `minContract` would lose. Show it,
+    /// keep the local edits, never retry.
+    case writeGuard(reasons: [String], minContract: String?)
+
+    /// The write-guard refusal in a response, if that is what it is.
+    public static func writeGuard(status: Int, body: Data) -> IDTAPAPIError? {
+        guard status == 409,
+              let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              obj["error"] as? String == "write-guard" else { return nil }
+        return .writeGuard(reasons: obj["reasons"] as? [String] ?? [], minContract: obj["minContract"] as? String)
+    }
 }

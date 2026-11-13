@@ -234,7 +234,7 @@ final class AudioEventsTests: XCTestCase {
         XCTAssertFalse(id.isEmpty)
 
         let req = server.requests(path: "/initializeAudioEvent")[0]
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
         let sent = try body(of: "/initializeAudioEvent")
         XCTAssertEqual(sent["name"] as? String, "New concert")
@@ -411,7 +411,7 @@ final class AudioEventsTests: XCTestCase {
         XCTAssertNil(recording("63445c9edc8b9023a097478a"))
         let req = server.requests(path: "/deleteRecording")[1]
         XCTAssertEqual(req.method, "DELETE")
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
         XCTAssertEqual(try body(of: "/deleteRecording", index: 1)["_id"] as? String, "63445c9edc8b9023a097478a")
 
         // tracks 0, 2, 10 → 0, 1, 2: cached indices are stale after this

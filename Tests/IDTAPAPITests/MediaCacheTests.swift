@@ -145,7 +145,7 @@ final class MediaCacheTests: XCTestCase {
         let media = server.requests.filter { $0.path.hasSuffix(".opus") }
         XCTAssertFalse(media.isEmpty)
         XCTAssertTrue(media.allSatisfy { $0.cookieSID == "session.jwt.v1" })
-        XCTAssertTrue(media.allSatisfy { $0.headers["x-idtap-client"] == "web" })
+        XCTAssertTrue(media.allSatisfy { $0.headers["x-idtap-client"] == Transport.clientHeader })
     }
 
     func testCacheLayoutAndEviction() async throws {

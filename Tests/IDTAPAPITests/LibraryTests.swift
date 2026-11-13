@@ -56,7 +56,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(doc(id)?["title"] as? String, "A new piece")
 
         let req = server.requests(path: "/insertNewTranscription")[0]
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
     }
 
@@ -223,7 +223,7 @@ final class LibraryTests: XCTestCase {
         // [1], not [0] — the refused attempt above was also a request
         let req = server.requests(path: "/oneTranscription")[1]
         XCTAssertEqual(req.method, "DELETE")
-        XCTAssertEqual(req.headers["x-idtap-client"], "web", "a mutation, even as a DELETE")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader, "a mutation, even as a DELETE")
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: req.body) as? [String: Any])
         XCTAssertEqual(body["_id"] as? String, "t-mine", "the id travels in the body, not the query")
     }

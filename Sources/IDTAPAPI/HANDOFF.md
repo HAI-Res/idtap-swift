@@ -221,8 +221,17 @@ redirect for native sign-in`, branch `feat/native-auth-redirect`, worktree
 - **URLSession's cookie store is disabled** and the `Cookie` header is set by hand, so the
   session token can never leak into a WKWebView or another host. The cost is that the sliding
   re-issue has to be caught manually — `Transport.absorbSetCookie` does it on every response.
-- **`X-IDTAP-Client: web` on every request**, not just mutations. Required on mutations
-  (including the DELETEs and the upload), harmless elsewhere, and one code path beats two.
+- **`X-IDTAP-Client: swift/0.3.0` on every request** (`Transport.clientHeader`), not just
+  mutations. Required on mutations (including the DELETEs and the upload), harmless
+  elsewhere, and one code path beats two. Since contract 0.3.0 the value is
+  `<client>/<contract version>` (PROP-8 "Header and refusal"), which the server's CSRF check
+  accepts and its write guard reads. It was bare `web` before; the server that accepts
+  `swift/…` ships before this client (rollout step 5, before Swift at step 7), and today's
+  production server would 403 it.
+- **Write-guard refusal**: `/updateTranscription` answering 409
+  `{"error":"write-guard","reasons":[…],"minContract":"0.3.0"}` is thrown as
+  `IDTAPAPIError.writeGuard(reasons:minContract:)`. The app shows it, keeps the edits, and
+  does not retry. Any other 409 stays `.http`.
 - **Query encoding differs per route.** `/getAllTranscriptions` and `/nameFromUserID`
   `JSON.parse` their query values, so those are JSON literals — quotes on the wire.
   `/getAllTranscriptionsOfAudioFile`, `/getRaagRule`, `/verifySpectrogram` read `req.query`

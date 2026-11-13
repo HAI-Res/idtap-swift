@@ -115,7 +115,7 @@ final class CollectionsTests: XCTestCase {
         XCTAssertEqual(server.collectionDocs[0]["transcriptions"] as? [String], ["t-shared", "t-public"])
 
         let req = server.requests(path: "/addTranscriptionToCollection")[0]
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: req.body) as? [String: Any])
         XCTAssertEqual(body["colID"] as? String, "c-mine")

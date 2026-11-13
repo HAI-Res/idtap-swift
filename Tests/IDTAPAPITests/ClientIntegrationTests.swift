@@ -140,7 +140,7 @@ final class ClientIntegrationTests: XCTestCase {
         await client.signOut()
         let logout = server.requests(path: "/session/logout")
         XCTAssertEqual(logout.count, 1)
-        XCTAssertEqual(logout[0].headers["x-idtap-client"], "web", "logout is a mutation: 403 without it")
+        XCTAssertEqual(logout[0].headers["x-idtap-client"], Transport.clientHeader, "logout is a mutation: 403 without it")
         XCTAssertNil(store.token(for: server.baseURL.absoluteString))
         XCTAssertNil(client.currentUser)
     }
@@ -160,7 +160,7 @@ final class ClientIntegrationTests: XCTestCase {
                        "the STRING \"1\": the server compares the parsed value === '1'")
         XCTAssertEqual(req.query["newPermissions"], "true")
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
         XCTAssertEqual(list.count, 4)
         // The mock sorts the way server.ts:486 does; a numeric sortDir would come back
         // descending and this would fail. The document with no title sorts first, as a
@@ -219,7 +219,31 @@ final class ClientIntegrationTests: XCTestCase {
         let client = makeClient()
         _ = try await client.updateTranscription(pieceJSON: Data(#"{"_id":"abc","title":"edited"}"#.utf8))
         let req = server.requests(path: "/updateTranscription")[0]
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
+    }
+
+    func testClientHeaderIsTheContractVersion() {
+        XCTAssertEqual(Transport.clientHeader, "swift/0.3.0")
+    }
+
+    /// PROP-8: a write-guard refusal is a typed error, made once and not retried.
+    func testWriteGuardRefusalIsTypedAndNotRetried() async throws {
+        store.setToken("session.jwt.v1", for: server.baseURL.absoluteString)
+        server.writeGuardReasons = ["orthography", "tone"]
+        let client = makeClient()
+        do {
+            _ = try await client.updateTranscription(pieceJSON: Data(#"{"_id":"abc"}"#.utf8))
+            XCTFail("expected a write-guard refusal")
+        } catch IDTAPAPIError.writeGuard(let reasons, let minContract) {
+            XCTAssertEqual(reasons, ["orthography", "tone"])
+            XCTAssertEqual(minContract, "0.3.0")
+        }
+        XCTAssertEqual(server.requests(path: "/updateTranscription").count, 1, "never retried")
+    }
+
+    func testOther409IsAnOrdinaryHTTPError() {
+        XCTAssertNil(IDTAPAPIError.writeGuard(status: 409, body: Data(#"{"error":"conflict"}"#.utf8)))
+        XCTAssertNil(IDTAPAPIError.writeGuard(status: 400, body: Data(#"{"error":"write-guard"}"#.utf8)))
     }
 }

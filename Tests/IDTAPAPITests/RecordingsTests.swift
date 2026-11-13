@@ -161,7 +161,7 @@ final class RecordingsTests: XCTestCase {
         XCTAssertEqual(req.query["audioID"], audioID,
                        "a plain string — this route reads req.query directly, no JSON.parse")
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
     }
 
     func testARecordingWithNoTranscriptionsIsAnEmptyList() async throws {
