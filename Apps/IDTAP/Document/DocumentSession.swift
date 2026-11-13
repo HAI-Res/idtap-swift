@@ -1083,7 +1083,9 @@ final class DocumentSession {
             }
             let isVocal = model.instrumentation.indices.contains(loc.track) &&
                 (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)
-            if isVocal {
+            // The legacy phoneme editors exist only for hindi-urdu pieces (Jon, 2026-11-13);
+            // other traditions enter syllables through the syllable editor, not built yet.
+            if isVocal && model.legacyPhonemeEditorsAvailable {
                 items.append(.submenu("Vowel", Trajectory.vIsos.map { v in
                     ContextMenuItem(v, isChecked: t.vowel == v) { [weak self] in sel(); self?.setVowelSelected(v) }
                 }))
@@ -1093,7 +1095,7 @@ final class DocumentSession {
                 let ends = [ContextMenuItem("None", isChecked: t.endConsonant == nil) { [weak self] in sel(); self?.setConsonantSelected(nil, start: false) }]
                     + Trajectory.cIsos.map { c in ContextMenuItem(c, isChecked: t.endConsonant == c) { [weak self] in sel(); self?.setConsonantSelected(c, start: false) } }
                 items.append(.submenu("End Consonant", ends))
-            } else {
+            } else if !isVocal {
                 let damp = t.articulations.values.contains { $0.name == "dampen" }
                 items.append(ContextMenuItem("Dampen", isChecked: damp) { [weak self] in sel(); self?.setDampenSelected(!damp) })
             }

@@ -135,10 +135,8 @@ public extension Piece {
     /// its phonemes in the syllable tier only, whose editor is not built yet, so they are
     /// not editable here (the legacy fields would be wiped by the projection anyway).
     private func requireLegacyEditable(_ loc: TrajectoryLocation) throws {
-        guard carriesSyllableTier(loc) || syllableTierEnabled else { return }
-        let id = pack?.id ?? TranscriptionSystem.phonology(system)
-        if id != PhonemePack.legacyPackID {
-            throw EditError.notEditable("this piece's syllables use the \(id) phoneme pack, which has no editor yet")
+        guard legacyPhonemeEditorsAvailable else {
+            throw EditError.notEditable("this piece's syllables use the \(TranscriptionSystem.phonology(system)) phoneme pack, which has no editor yet")
         }
     }
 

@@ -376,7 +376,10 @@ merge code. `SyllableTierTests` covers behaviour the fixtures don't.
   `splitIntoSeparateBends` keeps the original id on the first part, and paste heals the
   clones into syllables. The vowel and consonant editors go through the tier on a phrase that
   carries it, keeping their legacy meaning (cut the syllable around the edited trajectory).
-  On a non-Hindi pack they throw, since that pack has no editor yet.
+  They are offered only on hindi-urdu pieces (`legacyPhonemeEditorsAvailable`; Jon,
+  2026-11-13). The app's context menu hides them elsewhere and the model throws. The syllable
+  editor is to be the entry method for every tradition; on Hindi pieces the legacy editors
+  retire once it ships.
   **PROVISIONAL** (not settled by the contract; the syllable-UI design may change it): how the
   legacy editors map onto the tier, and the repair of unanchored starts.
 - **Unbundled phonology** (PROVISIONAL, pending Jon): it is never healed (not even for reads)

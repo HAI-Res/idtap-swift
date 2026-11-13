@@ -285,6 +285,18 @@ final class SyllableTierTests: XCTestCase {
         XCTAssertEqual(again.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue?.first?["syllables"], stored, "verbatim")
     }
 
+    func testLegacyEditorsAreOfferedOnlyOnHindiUrduPieces() {
+        func piece(_ system: JSONValue?) -> Piece { Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1")])], system: system)) }
+        XCTAssertTrue(piece(nil).legacyPhonemeEditorsAvailable, "absent system = Hindustani")
+        XCTAssertTrue(piece(Self.hindustani).legacyPhonemeEditorsAvailable)
+        for id in ["jyutping", "kurmanji", "x-unknown"] {
+            var p = piece(.object(["phonology": .string(id)]))
+            XCTAssertFalse(p.legacyPhonemeEditorsAvailable, id)
+            XCTAssertThrowsError(try p.setVowel(at: loc(0, 0), "ā"), id)
+            XCTAssertThrowsError(try p.setStartConsonant(at: loc(0, 0), "ba"), id)
+        }
+    }
+
     func testAnotherPacksPhonemesAreNotEditableWithTheHindiEditors() {
         var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1")], syllables: .array([]))],
                                           system: .object(["phonology": .string("jyutping")])))

@@ -143,6 +143,13 @@ public extension Piece {
     /// pending Jon's decision; it may become a contract case).
     var canCreateSyllables: Bool { syllableTierEnabled && pack != nil }
 
+    /// Whether the legacy vowel / consonant editors are offered: only on a hindi-urdu piece
+    /// (Jon, 2026-11-13). The syllable editor is to be the entry method for every tradition;
+    /// on Hindi pieces the legacy editors stay until it ships, then retire.
+    var legacyPhonemeEditorsAvailable: Bool {
+        TranscriptionSystem.phonology(system) == PhonemePack.legacyPackID
+    }
+
     /// Whether any row-0 trajectory of the track has a vowel or a consonant.
     func trackHasPhonetics(_ track: Int) -> Bool {
         phraseGrid[track].contains { $0.trajectoryGrid[0].contains(where: SyllableTier.hasPhonetics) }
