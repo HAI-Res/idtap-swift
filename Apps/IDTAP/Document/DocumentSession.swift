@@ -251,13 +251,25 @@ final class DocumentSession {
         undoStack.append(HistoryStep(label: label, model: before, date: Date()))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
         redoStack.removeAll()
-        replaceModel(model, changedTrack: track, changedPhrases: phrases)
+        replaceModel(model, changedTrack: track, changedPhrases: Self.widenedForSyllables(phrases, track: track, before: before, after: model))
         isDirty = true
         lastEditMessage = nil
         #if DEBUG
         let problems = newProblems(in: model)
         if !problems.isEmpty { lastEditMessage = "\(label) left \(problems.count) problem(s): \(problems[0])" }
         #endif
+    }
+
+    /// On a track that carries the syllable tier, an edit can change phrases beyond the one it
+    /// names: the re-projection rewrites legacy fields wherever a syllable now spans, and the
+    /// repair can add syllables elsewhere. Redraw every phrase that differs, not only the
+    /// named ones. (When the phrase count changed, the caller's set already means "rebuild".)
+    static func widenedForSyllables(_ phrases: Set<Int>?, track: Int?, before: Piece, after: Piece) -> Set<Int>? {
+        guard var phrases, let t = track, before.phraseGrid.indices.contains(t), after.phraseGrid.indices.contains(t),
+              before.phraseGrid[t].count == after.phraseGrid[t].count,
+              after.phraseGrid[t].contains(where: { $0.syllables != nil }) else { return phrases }
+        for p in after.phraseGrid[t].indices where before.phraseGrid[t][p] != after.phraseGrid[t][p] { phrases.insert(p) }
+        return phrases
     }
 
     // MARK: Drafts (crash safety): every edit writes the model to Application Support; opening a
@@ -1203,7 +1215,8 @@ final class DocumentSession {
                 problemsAtOpen = Set(piece?.model?.validate() ?? [])
                 isDirty = false
                 discardDraft()
-                lastEditMessage = "Saved to this Mac"
+                let warnings = saved.syllableTierWarnings()
+                lastEditMessage = warnings.isEmpty ? "Saved to this Mac" : "Saved to this Mac, with warnings: \(warnings.joined(separator: "; "))"
             } catch {
                 lastEditMessage = "Save failed: \(error.localizedDescription)"
             }
@@ -1237,12 +1250,14 @@ final class DocumentSession {
             isDirty = false
             conflictSummary = []
             discardDraft()
-            lastEditMessage = "Saved"
+            // Syllable-tier problems never block a save in 0.3.0; say what the saved copy has.
+            let warnings = piece?.model?.syllableTierWarnings() ?? []
+            lastEditMessage = warnings.isEmpty ? "Saved" : "Saved, with warnings: \(warnings.joined(separator: "; "))"
         } catch IDTAPAPIError.writeGuard(let reasons, let minContract) {
             // PROP-8 write guard: the server keeps a newer client's syllable data from being
             // overwritten. Nothing is retried; the edits stay here, unsaved.
             let why = reasons.isEmpty ? "" : " (\(reasons.joined(separator: ", ")))"
-            lastEditMessage = "Not saved: swara.studio refused this save because the stored copy has syllable data "
+            lastEditMessage = "Not saved: \(client.baseURL.host ?? "the server") refused this save because the stored copy has syllable data "
                 + "this app version cannot keep\(why). It needs a client for contract \(minContract ?? "0.3.0") or later. "
                 + "Your edits are still here."
         } catch {

@@ -342,6 +342,7 @@ public extension Piece {
         let phrase = phraseGrid[track][phraseIdx]
         var prev = phraseGrid[track][phraseIdx - 1]
         let prevDur = prev.durTot ?? 0
+        let effective = effectiveSyllables(track: track)
         for (key, c) in phrase.chikaris {
             guard let t = jsNumber(key) ?? Double(key) else { continue }
             prev.chikaris[String(format: "%.2f", prevDur + t)] = c
@@ -366,8 +367,13 @@ public extension Piece {
         }
         // The removed phrase's syllables are pooled into the one that absorbs its trajectories
         // (PROP-8: a merge deletes a phrase and its list, so they must not be lost with it).
-        if prev.syllables != nil || phrase.syllables != nil {
-            prev.syllables = (prev.syllables ?? []) + (phrase.syllables ?? [])
+        // When only one of the two carries the tier, the other's text is kept by taking its
+        // in-memory heal along: otherwise its trajectories, now in a phrase that is projected,
+        // would lose their vowels and consonants. A phrase holding an unreadable `syllables`
+        // value is left alone.
+        if (prev.syllables != nil || phrase.syllables != nil), !prev.hasUnreadableSyllables {
+            prev.syllables = (prev.syllables ?? effective[phraseIdx - 1])
+                + (phrase.hasUnreadableSyllables ? [] : (phrase.syllables ?? effective[phraseIdx]))
         }
         for cat in phrase.adHocCategorizationGrid where !prev.adHocCategorizationGrid.contains(cat) {
             prev.adHocCategorizationGrid.append(cat)

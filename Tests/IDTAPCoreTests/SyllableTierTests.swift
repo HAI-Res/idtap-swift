@@ -342,6 +342,156 @@ final class SyllableTierTests: XCTestCase {
         XCTAssertEqual(again, p)
     }
 
+    // MARK: Review of #13 (2026-11-13): regressions
+
+    /// Bug 1: deleting the track's ONLY anchor must not wipe the track's text.
+    func testDeletingTheOnlyAnchorKeepsTheRestOfTheText() throws {
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [
+            Self.traj("t1", vowel: "ā", start: "ba"), Self.traj("t2", vowel: "ā"), Self.traj("t3", vowel: "ā", end: "la"),
+        ])], system: Self.hindustani))
+        XCTAssertEqual(anchors(p), [["t1"]])
+        try p.deleteTrajectory(at: loc(0, 0))
+        XCTAssertEqual(anchors(p), [["t2"]], "repaired from the rest of the syllable")
+        XCTAssertEqual(syllable(p, "t2")?.nucleus, "ā")
+        XCTAssertEqual(syllable(p, "t2")?.coda, .single("la"))
+        XCTAssertEqual(vowels(p).compactMap { $0 }, ["ā", "ā"])
+        XCTAssertEqual(p.phraseGrid[0][0].trajectoryGrid[0].last?.endConsonant, "la")
+        try assertTierSettled(p)
+    }
+
+    /// Bug 1, the other half: on a fresh tier, a drawn trajectory after a silence keeps the
+    /// panel's vowel (there were no syllables before the edit, but there is text now).
+    func testFirstTextOnAnEmptyTierIsKept() throws {
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.silence("s1", dur: 2)])], system: Self.hindustani))
+        var o = NewTrajectoryOptions(); o.vowel = "ā"; o.startConsonant = "ba"
+        let at = try p.insertTrajectory(track: 0, points: [TrajectoryPoint(time: 0.5, logFreq: 8), TrajectoryPoint(time: 0.9, logFreq: 8)],
+                                        id: 0, options: o)
+        let uid = p.trajectory(at: at)!.uniqueId
+        XCTAssertEqual(anchors(p), [[uid]])
+        XCTAssertEqual(p.trajectory(at: at)?.vowel, "ā")
+        XCTAssertEqual(p.trajectory(at: at)?.startConsonant, "ba")
+        try assertTierSettled(p)
+    }
+
+    /// Bug 2: a trajectory drawn snapped onto the end of a sounding one starts its own
+    /// syllable when the legacy model would, keeping the panel's phonemes and leaving the
+    /// previous coda where it was.
+    func testATrajectoryDrawnOntoTheEndOfAnotherKeepsItsOwnPhonemes() throws {
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [
+            Self.traj("t1", vowel: "ā", start: "ba", end: "la"), Self.silence("s1", dur: 1), Self.traj("t5", vowel: "ī"),
+        ])], system: Self.hindustani))
+        var o = NewTrajectoryOptions(); o.vowel = "i"; o.startConsonant = "ka"
+        let at = try p.insertTrajectory(track: 0, points: [TrajectoryPoint(time: 0.5, logFreq: 8), TrajectoryPoint(time: 0.8, logFreq: 8)],
+                                        id: 0, options: o)
+        let new = p.trajectory(at: at)!
+        XCTAssertEqual(at.trajIdx, 1, "snapped onto the end of t1")
+        XCTAssertEqual(syllable(p, new.uniqueId)?.onset, .single("ka"))
+        XCTAssertEqual(syllable(p, new.uniqueId)?.nucleus, "i")
+        XCTAssertEqual(syllable(p, new.uniqueId)?.lyricSource, "human")
+        XCTAssertEqual(new.vowel, "i")
+        XCTAssertEqual(new.startConsonant, "ka")
+        XCTAssertNil(new.endConsonant, "t1's coda did not move onto it")
+        XCTAssertEqual(p.phraseGrid[0][0].trajectoryGrid[0][0].endConsonant, "la")
+        try assertTierSettled(p)
+    }
+
+    /// Bug 2, paste: a pasted run with no phonemes after an end consonant starts a syllable
+    /// (an empty one) instead of inheriting the previous coda.
+    func testPastedRunWithoutPhonemesAfterACodaStartsItsOwnSyllable() throws {
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [
+            Self.traj("t1", vowel: "ā", start: "ba", end: "la"), Self.silence("s1", dur: 1), Self.traj("t5", vowel: "ī"),
+            Self.traj("bare"),
+        ])], system: Self.hindustani))
+        let clip = try p.copyTrajectories(at: [loc(0, 3)])
+        let pasted = try p.pasteTrajectories(clip, track: 0, at: 0.5)
+        let uid = p.trajectory(at: pasted[0])!.uniqueId
+        XCTAssertNotNil(syllable(p, uid))
+        XCTAssertNil(p.trajectory(at: pasted[0])?.endConsonant)
+        XCTAssertEqual(p.phraseGrid[0][0].trajectoryGrid[0][0].endConsonant, "la")
+        try assertTierSettled(p)
+    }
+
+    static func tieredPiece(_ pack: String, _ syls: [JSONValue], _ trajs: [JSONValue]) -> Piece {
+        Piece.fromJSON(piece([phrase("p1", trajs, syllables: .array(syls))], system: .object(["phonology": .string(pack)])))
+    }
+
+    static func syl(_ anchor: String, _ fields: [String: JSONValue]) -> JSONValue {
+        var o = fields
+        o["anchor"] = .object(["traj": .string(anchor), "t": .number(0)])
+        return .object(o)
+    }
+
+    /// Bug 3a: on packs whose legacy fields are empty by design, the repair continues the
+    /// syllable that covered the run, so the piece stays valid.
+    func testNonHindiRepairContinuesTheCoveringSyllable() throws {
+        let lyric: (String) -> JSONValue = { .object(["vowel": .string($0), "source": .string("human")]) }
+        // jyutping sek3 (石) over t1-t3; delete t1.
+        var j = Self.tieredPiece("jyutping", [Self.syl("t1", ["onset": .string("s"), "nucleus": .string("e"), "coda": .string("k"),
+                                                                "tone": .string("3"), "lyric": lyric("e"), "orthography": .string("石")])],
+                                 [Self.traj("t1"), Self.traj("t2"), Self.traj("t3")])
+        XCTAssertEqual(j.checkSyllableInvariants().errors, [])
+        try j.deleteTrajectory(at: loc(0, 0))
+        XCTAssertEqual(anchors(j), [["t2"]])
+        XCTAssertEqual(syllable(j, "t2")?.nucleus, "e")
+        XCTAssertEqual(syllable(j, "t2")?.coda, .single("k"), "the dropped syllable's coda comes along")
+        XCTAssertEqual(syllable(j, "t2")?.tone, "3")
+        XCTAssertEqual(j.checkSyllableInvariants().errors, [], "no final-unknown")
+        // kurmanji: a silence inserted mid-syllable; the part after it continues the vowel.
+        var k = Self.tieredPiece("kurmanji", [Self.syl("t1", ["onset": .string("h"), "nucleus": .string("e"), "coda": .string("r"), "lyric": lyric("e")])],
+                                 [Self.traj("t1"), Self.traj("t2"), Self.traj("t3")])
+        try k.insertSilentTrajectoryLeft(at: loc(0, 2))
+        let t3 = "t3"
+        XCTAssertEqual(syllable(k, t3)?.nucleus, "e")
+        XCTAssertNil(syllable(k, t3)?.coda, "the original syllable still exists and keeps its coda")
+        XCTAssertEqual(k.checkSyllableInvariants().errors, [], "no nucleus-missing")
+    }
+
+    /// Bug 3b: syllable-tier codes are warnings, never a save blocker.
+    func testSyllableTierCodesDoNotBlockASave() throws {
+        let p = Self.tieredPiece("x-unknown", [Self.syl("t1", ["lyric": .object(["vowel": .null, "source": .string("pack")])])],
+                                 [Self.traj("t1"), Self.silence("s1"), Self.traj("t2")])
+        XCTAssertEqual(p.checkSyllableInvariants().errors.map(\.code), ["unanchored-start"])
+        XCTAssertFalse(p.validate().contains { $0.hasPrefix("syllable tier") }, "validate() (the save gate) ignores the tier")
+        XCTAssertEqual(p.syllableTierWarnings(), ["syllable tier: unanchored-start"])
+    }
+
+    /// Nice-to-have 4: flag off, merging an untiered phrase into a tiered one keeps its text.
+    func testFlagOffMergeKeepsTheUntieredPhrasesText() throws {
+        let stored: JSONValue = .array([Self.syl("a1", ["onset": .string("ba"), "nucleus": .string("ā"),
+                                                         "lyric": .object(["vowel": .string("ā"), "source": .string("pack")])])])
+        var p = Piece.fromJSON(Self.piece([Self.phrase("pa", [Self.traj("a1", vowel: "ā", start: "ba")], syllables: stored),
+                                           Self.phrase("pb", [Self.traj("b1", vowel: "ī", start: "ga"), Self.traj("b2", vowel: "u")])]))
+        XCTAssertFalse(p.syllableTierEnabled)
+        try p.deletePhraseDivision(track: 0, phraseIdx: 1)
+        let row = p.phraseGrid[0][0].trajectoryGrid[0]
+        XCTAssertEqual(row.map(\.vowel), ["ā", "ī", "u"])
+        XCTAssertEqual(row.map(\.startConsonant), ["ba", "ga", nil])
+        XCTAssertEqual(anchors(p), [["a1", "b1", "b2"]])
+    }
+
+    /// Nice-to-have 4: the projection reads STORED syllables only (reference `spans`).
+    func testProjectionReadsStoredSyllablesOnly() {
+        let stored: JSONValue = .array([Self.syl("a1", ["nucleus": .string("ā"), "lyric": .object(["vowel": .string("ā"), "source": .string("pack")])])])
+        let p = Piece.fromJSON(Self.piece([Self.phrase("pu", [Self.traj("u1", vowel: "ī")]),
+                                           Self.phrase("ps", [Self.traj("a0", vowel: "ī"), Self.traj("a1", vowel: "ā")], syllables: stored)]))
+        // a0 continues nothing stored: the reference projection clears it, whatever pu's in-memory heal says.
+        XCTAssertEqual(p.projection()["a0"], LegacyFields())
+        XCTAssertEqual(p.projection()["a1"]?.fields["vowel"], "ā")
+    }
+
+    /// Nice-to-have 5: a null `syllables` stays null, flag on, through load and edits.
+    func testNullSyllablesValueIsNeverOverwritten() throws {
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1", vowel: "ā")], syllables: .null),
+                                           Self.phrase("p2", [Self.traj("t2", vowel: "ī")])], system: Self.hindustani))
+        XCTAssertTrue(p.phraseGrid[0][0].hasUnreadableSyllables)
+        XCTAssertNil(p.phraseGrid[0][0].syllables)
+        try p.setSaFrequency(250)
+        try p.deletePhraseDivision(track: 0, phraseIdx: 1)
+        let out = p.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue ?? []
+        XCTAssertEqual(out.first?.objectValue?["syllables"], .null, "the key is still there, still null")
+        XCTAssertEqual(p.phraseGrid[0][0].trajectoryGrid[0].first?.vowel, "ā", "not projected")
+    }
+
     func testLegacyEditorsAreOfferedOnlyOnHindiUrduPieces() {
         func piece(_ system: JSONValue?) -> Piece { Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1")])], system: system)) }
         XCTAssertTrue(piece(nil).legacyPhonemeEditorsAvailable, "absent system = Hindustani")

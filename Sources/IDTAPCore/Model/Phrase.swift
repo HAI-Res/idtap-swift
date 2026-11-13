@@ -55,6 +55,11 @@ public struct Phrase: Equatable, Sendable {
     public var syllables: [Syllable]?
     public var extra: [String: JSONValue]
 
+    /// A `syllables` value this build can't read (null, or not a list of objects), kept
+    /// verbatim in `extra`. Such a phrase is off-limits to the tier: never healed, filled,
+    /// re-homed into or projected, so the stored value goes back out unchanged.
+    public var hasUnreadableSyllables: Bool { extra["syllables"] != nil }
+
     public init(trajectories: [Trajectory] = [],
                 durTot: Double? = nil,
                 durArray: [Double]? = nil,

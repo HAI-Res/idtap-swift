@@ -361,20 +361,39 @@ merge code. `SyllableTierTests` covers behaviour the fixtures don't.
 - **Projection (dual-write)**: in every phrase that carries the tier, the legacy fields are
   its projection, both in memory and on the wire. The loader projects; `settleAfterEdit`
   re-projects; `toJSON` projects a copy. Only hindi-urdu projects anything (its `legacy`
-  blocks); the other packs, and a pack this build doesn't bundle, project nothing.
+  blocks); the other packs, and a pack this build doesn't bundle, project nothing. Spans are
+  read from the STORED syllables only, as the reference `spans` does; a phrase without the key
+  adds no anchors.
 - **Load report** (`piece.loadReport`, not part of equality): the invariant errors and warnings,
   plus the write guard, for the document *as it arrived*. `traj-uid-missing` is read from the
   raw JSON, because the model gives every trajectory an id. `checkSyllableInvariants()` and
-  `legacySafe()` evaluate the model as it is now. `validate()` lists each error code once, so
-  the app's "no new problems" save check refuses a save that adds one.
-- **Edits**: `settleAfterEdit` runs `settleSyllables`. That does four things: re-homes each
-  syllable to the phrase now holding its anchor; drops syllables whose anchor was deleted or
-  became a silence; heals a syllable at every unanchored start from that run's legacy fields
-  (they are the projection, so this reads what the legacy model would); and re-projects.
-  Merges pool the absorbed phrase's list, and splits give the new phrase the key.
+  `legacySafe()` evaluate the model as it is now. Tier codes **never block a save** in 0.3.0
+  (the contract leaves it to the client). `validate()`, the app's save gate, ignores them, and
+  `syllableTierWarnings()` lists them for the save message.
+- **Edits**: `settleAfterEdit` runs `settleSyllables`, which does four things:
+  - re-homes each syllable to the phrase now holding its anchor;
+  - drops syllables whose anchor was deleted or became a silence;
+  - repairs every unanchored start;
+  - re-projects, then records which syllable covers each trajectory (`syllableCoverage`).
+
+  Whether to repair is decided from the tier as it was *before* the edit, or from the track's
+  phonetic data now, so deleting the track's only anchor doesn't wipe the track. On hindi-urdu
+  the repair heals the run from its legacy fields (they are the projection, so this reads what
+  the legacy model would). On other packs, whose legacy fields are empty by design, it
+  continues the syllable that covered the run before the edit: nucleus, lyric and tone, plus
+  the coda when that syllable is gone.
+
+  Drawn and pasted trajectories go through `adoptNewTrajectories`. Wherever `firstTrajIdxs`
+  over the previous trajectory and the new run starts a syllable, one is anchored, healed from
+  the new trajectories' own fields, so a trajectory drawn onto the end of another keeps the
+  panel's phonemes.
+
+  A merge pools both lists. A side without the key brings its in-memory heal, so its text
+  survives being projected. A split gives the new phrase the key. A phrase whose `syllables`
+  is unreadable (null, or not a list; `hasUnreadableSyllables`) is off-limits: never healed,
+  filled, re-homed into or projected.
   `insertFixedTrajectoryLeft` moves the anchor to the new front trajectory,
-  `splitIntoSeparateBends` keeps the original id on the first part, and paste heals the
-  clones into syllables. The vowel and consonant editors go through the tier on a phrase that
+  `splitIntoSeparateBends` keeps the original id on the first part. The vowel and consonant editors go through the tier on a phrase that
   carries it, keeping their legacy meaning (cut the syllable around the edited trajectory).
   They are offered only on hindi-urdu pieces (`legacyPhonemeEditorsAvailable`; Jon,
   2026-11-13). The app's context menu hides them elsewhere and the model throws. The syllable

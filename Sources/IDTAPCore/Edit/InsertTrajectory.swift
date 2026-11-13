@@ -259,6 +259,9 @@ public extension Piece {
         trajs.replaceSubrange(tIdx...endTIdx, with: toInsert)
         phrase.trajectoryGrid[s] = trajs
         phraseGrid[track][pIdx] = phrase
+        // On a phrase that carries the tier, the panel's vowel and consonants become the new
+        // trajectory's syllable wherever the legacy model would start one there (PROP-8).
+        if s == 0 { adoptNewTrajectories(track: track, uids: [newTraj.uniqueId], source: "human") }
         settleAfterEdit(track: track)
         return location(ofTrajectory: newTraj.uniqueId)!
     }

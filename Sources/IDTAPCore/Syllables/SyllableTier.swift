@@ -174,7 +174,8 @@ public extension Piece {
         let heals = pack != nil && isVocalTrack(track)
         let phonetic = heals && phraseGrid[track].contains { $0.syllables == nil } ? trackHasPhonetics(track) : false
         return phraseGrid[track].map { ph in
-            ph.syllables ?? (heals ? (phonetic ? SyllableTier.healPhrase(ph.trajectoryGrid[0]) : []) : nil)
+            if ph.hasUnreadableSyllables { return nil }
+            return ph.syllables ?? (heals ? (phonetic ? SyllableTier.healPhrase(ph.trajectoryGrid[0]) : []) : nil)
         }
     }
 
@@ -199,7 +200,9 @@ public extension Piece {
         for k in phraseGrid.indices where isVocalTrack(k) {
             let eff = effectiveSyllables(track: k)
             for p in phraseGrid[k].indices where phraseGrid[k][p].syllables == nil {
-                phraseGrid[k][p].syllables = eff[p]
+                if let healed = eff[p] as [Syllable]?, !phraseGrid[k][p].hasUnreadableSyllables {
+                    phraseGrid[k][p].syllables = healed
+                }
             }
         }
     }
@@ -228,8 +231,10 @@ public extension Piece {
 
     /// conformance `spans`: each syllable runs from its anchor to the next anchor or a silence,
     /// across phrase boundaries. Also returns the non-silent trajectories no syllable covers.
+    /// By default the spans of the STORED syllables, as the reference `spans` reads
+    /// `phrase.syllables`: a phrase without the key contributes no anchors.
     func syllableSpans(track: Int, syllables eff: [[Syllable]]? = nil) -> (spans: [SyllableSpan], uncovered: [(p: Int, i: Int)]) {
-        let eff = eff ?? effectiveSyllables(track: track)
+        let eff = eff ?? phraseGrid[track].map { $0.syllables ?? [] }
         var anchors: [String: (Syllable, Int)] = [:]
         for (p, list) in eff.enumerated() {
             for s in list { anchors[s.anchorTraj] = (s, p) }  // a later duplicate wins, as a dict does
@@ -491,6 +496,7 @@ public extension Piece {
     internal mutating func distribute(_ pool: [Syllable], track k: Int, keepAbsent: Bool, dropOnSilence: Bool) -> [String] {
         var whereIs: [String: (Int, Int)] = [:]
         for (p, ph) in phraseGrid[k].enumerated() {
+            guard !ph.hasUnreadableSyllables else { continue }
             for (i, t) in ph.trajectoryGrid[0].enumerated() where !(dropOnSilence && t.id == 12) {
                 whereIs[t.uniqueId] = (p, i)
             }
@@ -505,6 +511,7 @@ public extension Piece {
             // A stable sort: two syllables on one trajectory keep their order (and stay an
             // anchor-order violation rather than being silently merged).
             let sorted = buckets[p].enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
+            if phraseGrid[k][p].hasUnreadableSyllables { continue }
             if keepAbsent, phraseGrid[k][p].syllables == nil, sorted.isEmpty, !(canCreateSyllables && isVocalTrack(k)) { continue }
             phraseGrid[k][p].syllables = sorted
         }
@@ -522,15 +529,33 @@ public extension Piece {
             let pool = phraseGrid[k].flatMap { $0.syllables ?? [] }
             distribute(pool, track: k, keepAbsent: true, dropOnSilence: true)
             // A stored tier on a non-vocal track is kept and re-homed, never repaired or projected.
-            if pack != nil, isVocalTrack(k) { repairUnanchoredStarts(track: k) }
+            // Whether to repair is decided from the tier as it was BEFORE the edit: deleting the
+            // track's only anchor leaves no syllables, yet the rest of its text must survive.
+            // A track with phonetic data now also gets one (the heal would build syllables).
+            if pack != nil, isVocalTrack(k), !pool.isEmpty || trackHasPhonetics(k) {
+                repairUnanchoredStarts(track: k)
+            }
             applySyllableProjection(track: k)
+            recordSyllableCoverage(track: k)
+        }
+    }
+
+    /// Notes which syllable covers each row-0 trajectory now (see `syllableCoverage`).
+    internal mutating func recordSyllableCoverage(track: Int? = nil) {
+        while syllableCoverage.count < phraseGrid.count { syllableCoverage.append([:]) }
+        for k in track.map({ [$0] }) ?? Array(phraseGrid.indices) where phraseGrid.indices.contains(k) {
+            var cover: [String: Syllable] = [:]
+            let row = phraseGrid[k].map { $0.trajectoryGrid[0] }
+            for span in syllableSpans(track: k).spans {
+                for (p, i) in span.trajs { cover[row[p][i].uniqueId] = span.syllable }
+            }
+            syllableCoverage[k] = cover
         }
     }
 
     /// Heals a syllable at every non-silent trajectory that starts the track or follows a
     /// silence and has none, from the run's legacy fields, in phrases that carry the tier.
     internal mutating func repairUnanchoredStarts(track k: Int) {
-        guard phraseGrid[k].contains(where: { !($0.syllables ?? []).isEmpty }) else { return }
         let anchored = Set(phraseGrid[k].flatMap { ($0.syllables ?? []).map(\.anchorTraj) })
         var prevSilent = true
         var runs: [(p: Int, from: Int, to: Int)] = []
@@ -551,10 +576,65 @@ public extension Piece {
                 i += 1
             }
         }
+        let legacyPack = pack?.id == PhonemePack.legacyPackID
+        let before = k < syllableCoverage.count ? syllableCoverage[k] : [:]
         for run in runs {
             let row = phraseGrid[k][run.p].trajectoryGrid[0]
-            let healed = SyllableTier.healPhrase(Array(row[run.from...run.to]))
-            insertSyllables(healed, track: k, phraseIdx: run.p)
+            if legacyPack {
+                // hindi-urdu: the legacy fields are the projection, so healing them reads the text.
+                insertSyllables(SyllableTier.healPhrase(Array(row[run.from...run.to])), track: k, phraseIdx: run.p)
+            } else {
+                // Other packs keep their legacy fields empty by design, so a heal would read
+                // nothing: continue the syllable that covered the run's start before the edit.
+                insertSyllables([continuation(of: before[row[run.from].uniqueId], at: row[run.from].uniqueId, track: k)],
+                                track: k, phraseIdx: run.p)
+            }
+        }
+    }
+
+    /// A syllable starting on `uid` that continues `covering` (copying its nucleus, lyric and
+    /// tone, as `splitSyllable` does). Its coda too when `covering` no longer exists, since
+    /// it was then the last of that syllable. With nothing to continue it is an empty
+    /// syllable (lyric.vowel null).
+    private func continuation(of covering: Syllable?, at uid: String, track k: Int) -> Syllable {
+        var new = Syllable(anchor: uid, lyricVowel: nil, source: "pack")
+        guard let s = covering else { return new }
+        for f in ["nucleus", "lyric", "tone"] { if let v = s.json[f] { new.json[f] = v } }
+        let alive = phraseGrid[k].contains { ($0.syllables ?? []).contains { $0.anchorTraj == s.anchorTraj } }
+        if !alive, let coda = s.json["coda"] { new.json["coda"] = coda }
+        return new
+    }
+
+    /// Gives newly made row-0 trajectories (drawn or pasted) the syllables the legacy model
+    /// reads in them: wherever `firstTrajIdxs` over the trajectory before them and the new run
+    /// starts a syllable, one is anchored there, healed from the run's own legacy fields.
+    /// Without it a trajectory drawn onto the end of a sounding one would join that syllable,
+    /// losing its own vowel and consonants and taking the previous coda. hindi-urdu pieces
+    /// only (other packs have no legacy fields to read), on phrases that carry the tier.
+    internal mutating func adoptNewTrajectories(track k: Int, uids: Set<String>, source: String) {
+        guard isVocalTrack(k), pack?.id == PhonemePack.legacyPackID, !uids.isEmpty else { return }
+        var flat: [(p: Int, t: Trajectory)] = []
+        for (p, ph) in phraseGrid[k].enumerated() { for t in ph.trajectoryGrid[0] { flat.append((p, t)) } }
+        var n = 0
+        while n < flat.count {
+            guard uids.contains(flat[n].t.uniqueId) else { n += 1; continue }
+            let p = flat[n].p
+            var m = n
+            while m + 1 < flat.count, flat[m + 1].p == p, uids.contains(flat[m + 1].t.uniqueId) { m += 1 }
+            defer { n = m + 1 }
+            guard phraseGrid[k][p].syllables != nil else { continue }
+            let run = flat[n...m].map(\.t)
+            let prev = n > 0 ? [flat[n - 1].t] : []
+            let starts = SyllableTier.firstTrajIdxs(prev + run).filter { $0 >= prev.count }.map { $0 - prev.count }
+            var made: [Syllable] = []
+            for (si, i) in starts.enumerated() {
+                let stop = si + 1 < starts.count ? starts[si + 1] : run.count
+                let span = run[i..<stop].prefix { $0.id != 12 }
+                guard let first = span.first, let last = span.last else { continue }
+                made.append(Syllable(anchor: first.uniqueId, onset: first.startConsonant, nucleus: first.vowel,
+                                     coda: last.endConsonant, lyricVowel: first.vowel, source: source))
+            }
+            insertSyllables(made, track: k, phraseIdx: p)
         }
     }
 

@@ -98,6 +98,10 @@ public struct Piece: Equatable, Sendable {
     /// About the load, not the document, so two equal documents compare equal whatever
     /// their load reports say.
     @NotCompared public var loadReport = SyllableLoadReport()
+    /// Per track, the syllable that covered each row-0 trajectory (by uniqueId) when the tier
+    /// was last settled. The repair after an edit continues from it on packs whose legacy
+    /// fields are empty by design (everything but hindi-urdu). Bookkeeping, not content.
+    @NotCompared var syllableCoverage: [[String: Syllable]] = []
     /// The `instrumentation` labels as stored. A label this build has no `Instrument` for is
     /// modelled as a sitar (as before) but written back as it came, never as "Sitar".
     var storedInstrumentationLabels: [String] = []
@@ -641,6 +645,7 @@ public struct Piece: Equatable, Sendable {
         loadReport = report
         if syllableTierEnabled { persistHealedSyllables() }
         applySyllableProjection()
+        recordSyllableCoverage()
     }
 
     /// A group's serialized members are stale copies; the live trajectories are the ones at the
