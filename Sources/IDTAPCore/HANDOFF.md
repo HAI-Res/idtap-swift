@@ -496,7 +496,7 @@ merge code. `SyllableTierTests` covers behaviour the fixtures don't.
     the shape (two clicks for a krintin) yields to the shape's default; the web keeps the
     single segment. Pasting re-creates a group only when the clones stay adjacent (the web's
     `new Group` would throw).
-12. **Tracks beyond the instrumentation list** (`Piece.fromJSON`, `unmodelledTracks`): `piece.ts`
+13. **Tracks beyond the instrumentation list** (`Piece.fromJSON`, `unmodelledTracks`): `piece.ts`
    truncates `phraseGrid` to `instrumentation.length`; here the extra tracks (and their
    `durArrayGrid` rows) are kept verbatim and written back, unmodelled. A piece like that,
    edited in both apps, round-trips differently. No production piece has one (2026-11-13).
