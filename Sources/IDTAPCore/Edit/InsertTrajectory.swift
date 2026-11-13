@@ -70,6 +70,8 @@ public extension Piece {
         traj.shortenFromStart(by: dur)
         phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx] = traj
         phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx].insert(newTraj, at: loc.trajIdx)
+        // The new trajectory took over the start, so the syllable starting here starts on it.
+        if loc.stringIdx == 0 { repointSyllableAnchor(track: loc.track, from: traj.uniqueId, to: newTraj.uniqueId) }
         settleAfterEdit(track: loc.track)
     }
 
@@ -257,6 +259,9 @@ public extension Piece {
         trajs.replaceSubrange(tIdx...endTIdx, with: toInsert)
         phrase.trajectoryGrid[s] = trajs
         phraseGrid[track][pIdx] = phrase
+        // On a phrase that carries the tier, the panel's vowel and consonants become the new
+        // trajectory's syllable wherever the legacy model would start one there (PROP-8).
+        if s == 0 { adoptNewTrajectories(track: track, uids: [newTraj.uniqueId], source: "human") }
         settleAfterEdit(track: track)
         return location(ofTrajectory: newTraj.uniqueId)!
     }

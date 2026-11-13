@@ -129,7 +129,10 @@ public extension Piece {
             var t = Trajectory(id: 1, pitches: [traj.pitches[i], traj.pitches[i + 1]], durTot: traj.durTot * da[i],
                                durArray: [1], articulations: arts[i], instrumentation: traj.instrumentation,
                                vowel: traj.vowel, vowelIpa: traj.vowelIpa, vowelHindi: traj.vowelHindi,
-                               vowelEngTrans: traj.vowelEngTrans)
+                               vowelEngTrans: traj.vowelEngTrans,
+                               // The first part keeps the original's identity, so a syllable
+                               // anchored on it stays anchored (PROP-8).
+                               uniqueId: i == 0 ? traj.uniqueId : nil)
             if i == 0 {
                 t.startConsonant = traj.startConsonant
                 t.startConsonantHindi = traj.startConsonantHindi

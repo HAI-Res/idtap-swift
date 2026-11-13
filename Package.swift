@@ -29,7 +29,10 @@ let package = Package(
     ],
     targets: [
         .target(name: "IDTAPScore"),
-        .target(name: "IDTAPCore", dependencies: ["IDTAPScore"], exclude: ["HANDOFF.md"]),
+        // Packs/: the PROP-9 phoneme packs, copied verbatim from idtap-contract/packs (a test
+        // asserts they are byte-identical to the contract's, so they cannot drift).
+        .target(name: "IDTAPCore", dependencies: ["IDTAPScore"], exclude: ["HANDOFF.md"],
+                resources: [.copy("Packs")]),
         .target(
             name: "IDTAPDSP",
             path: "Sources/IDTAPDSP",

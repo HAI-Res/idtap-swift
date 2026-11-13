@@ -84,7 +84,7 @@ final class UploadTests: XCTestCase {
                                                    attachment: .standalone)
         let req = server.requests(path: "/newUploadFile")[0]
         XCTAssertEqual(req.method, "POST")
-        XCTAssertEqual(req.headers["x-idtap-client"], "web", "a mutation like any other")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader, "a mutation like any other")
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
         XCTAssertTrue(req.headers["content-type"]?.hasPrefix("multipart/form-data; boundary=") == true,
                       req.headers["content-type"] ?? "none")

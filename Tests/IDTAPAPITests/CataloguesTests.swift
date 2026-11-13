@@ -172,7 +172,7 @@ final class CataloguesTests: XCTestCase {
         XCTAssertEqual(stored["Instrument"] as? String, "Sitar")
 
         let req = server.requests(path: "/addMusicianToDB")[0]
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
 
         // the list now has it — and "add" never de-duplicates, so a second add is a second row

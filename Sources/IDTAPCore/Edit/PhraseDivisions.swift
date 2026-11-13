@@ -170,8 +170,9 @@ public extension Piece {
         // Snap to the closest trajectory boundary on the whole track (possibleTrajDivs).
         let divs = possibleDivisions(track: track)
         guard !divs.isEmpty else {
-            let newPhrase = Phrase(trajectories: [], raga: phrase.raga ?? raga,
+            var newPhrase = Phrase(trajectories: [], raga: phrase.raga ?? raga,
                                    instrumentation: instrumentation.map(\.rawValue))
+            if phrase.syllables != nil { newPhrase.syllables = [] }
             phraseGrid[track].insert(newPhrase, at: phraseIdx + 1)
             settleAfterEdit(track: track)
             return newPhrase.uniqueId
@@ -193,6 +194,9 @@ public extension Piece {
                              instrumentation: instrumentation.map(\.rawValue))
         phraseB.groupsGrid[0] = movedGroups
         phraseB.isSectionStart = false
+        // The new phrase carries the tier if the one it came from did; settling re-homes the
+        // moved trajectories' syllables into it (PROP-8 re-homing).
+        if phraseA.syllables != nil { phraseB.syllables = [] }
         phraseB.startTime = finalTime
         phraseA.startTime = phraseGrid[track][pIdx].startTime
         phraseGrid[track][pIdx] = phraseA
@@ -236,6 +240,7 @@ public extension Piece {
                                adHocCategorizationGrid: phrase.adHocCategorizationGrid)
         newPhrase.groupsGrid[0] = movedGroups
         newPhrase.isSectionStart = false
+        if phrase.syllables != nil { newPhrase.syllables = [] }
         newPhrase.startTime = time
         phraseGrid[track][phraseIdx] = phrase
         phraseGrid[track].insert(newPhrase, at: phraseIdx + 1)
@@ -337,6 +342,7 @@ public extension Piece {
         let phrase = phraseGrid[track][phraseIdx]
         var prev = phraseGrid[track][phraseIdx - 1]
         let prevDur = prev.durTot ?? 0
+        let effective = effectiveSyllables(track: track)
         for (key, c) in phrase.chikaris {
             guard let t = jsNumber(key) ?? Double(key) else { continue }
             prev.chikaris[String(format: "%.2f", prevDur + t)] = c
@@ -358,6 +364,16 @@ public extension Piece {
             }
         } else {
             prev.trajectories.append(contentsOf: phrase.trajectories)
+        }
+        // The removed phrase's syllables are pooled into the one that absorbs its trajectories
+        // (PROP-8: a merge deletes a phrase and its list, so they must not be lost with it).
+        // When only one of the two carries the tier, the other's text is kept by taking its
+        // in-memory heal along: otherwise its trajectories, now in a phrase that is projected,
+        // would lose their vowels and consonants. A phrase holding an unreadable `syllables`
+        // value is left alone.
+        if (prev.syllables != nil || phrase.syllables != nil), !prev.hasUnreadableSyllables {
+            prev.syllables = (prev.syllables ?? effective[phraseIdx - 1])
+                + (phrase.hasUnreadableSyllables ? [] : (phrase.syllables ?? effective[phraseIdx]))
         }
         for cat in phrase.adHocCategorizationGrid where !prev.adHocCategorizationGrid.contains(cat) {
             prev.adHocCategorizationGrid.append(cat)

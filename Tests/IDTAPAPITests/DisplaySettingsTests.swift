@@ -95,7 +95,7 @@ final class DisplaySettingsTests: XCTestCase {
         let client = makeClient()
         try await client.saveDisplaySettings(Data(Self.preset(id: "preset-a", title: "Dark").utf8))
         let req = server.requests(path: "/saveDisplaySettings")[0]
-        XCTAssertEqual(req.headers["x-idtap-client"], "web", "a mutation: 403 without it")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader, "a mutation: 403 without it")
         XCTAssertEqual(req.cookieSID, "session.jwt.v1")
         // the server reads req.body.settings, not the bare object
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: req.body) as? [String: Any])
@@ -146,7 +146,7 @@ final class DisplaySettingsTests: XCTestCase {
         XCTAssertEqual(list.filter(\.isDefault).map(\.id), ["preset-b"])
 
         let req = server.requests(path: "/setDefaultSettings")[0]
-        XCTAssertEqual(req.headers["x-idtap-client"], "web")
+        XCTAssertEqual(req.headers["x-idtap-client"], Transport.clientHeader)
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: req.body) as? [String: Any])
         XCTAssertEqual(body["settingsID"] as? String, "preset-b")
     }

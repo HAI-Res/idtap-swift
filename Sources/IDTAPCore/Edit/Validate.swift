@@ -120,9 +120,19 @@ public extension Piece {
             let ids = (d.strings("loosePhraseIDs") ?? []) + (d.array("strands") ?? []).flatMap { $0.strings("phraseIDs") ?? [] }
             for id in ids where !phraseIds.contains(id) { out.append("assemblage \(name) names a phrase that does not exist (\(id))") }
         }
+
         return out
     }
 
     /// True when `validate()` finds nothing.
     var isValid: Bool { validate().isEmpty }
+
+    /// The syllable tier's invariant codes (PROP-8), errors and warnings, one line per code.
+    /// Shown, never blocking a save in 0.3.0: the contract leaves to each client what it does
+    /// with an error, and a routine edit on a non-Hindi pack can leave one the user can't fix
+    /// without the syllable editor.
+    func syllableTierWarnings() -> [String] {
+        let v = checkSyllableInvariants()
+        return Set((v.errors + v.warnings).map(\.code)).sorted().map { "syllable tier: \($0)" }
+    }
 }

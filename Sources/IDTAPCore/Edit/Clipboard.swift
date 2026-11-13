@@ -105,6 +105,12 @@ public extension Piece {
             }
         }
         phraseGrid[track][startPIdx] = phrase
+        // On a phrase that carries the syllable tier, the clones' phonemes become syllables
+        // (healed from the legacy fields they were copied with); otherwise the projection
+        // would overwrite them on the next settle.
+        // Each run of clones, with or without phonemes, gets the syllables the legacy model
+        // reads in it, given the trajectory before it.
+        if s == 0 { adoptNewTrajectories(track: track, uids: Set(pastedIds), source: "pack") }
         settleAfterEdit(track: track)
 
         // Groups among the clones (the web builds `new Group` per shared groupId).

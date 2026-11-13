@@ -12,7 +12,7 @@ final class TransportHeaderTests: XCTestCase {
     func testRequestCarriesCookieAndClientHeader() {
         let req = makeTransport(token: "jwt.value.here").makeRequest("GET", path: "/session/me")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Cookie"), "sid=jwt.value.here")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "X-IDTAP-Client"), "web")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-IDTAP-Client"), Transport.clientHeader)
         XCTAssertFalse(req.httpShouldHandleCookies)
         XCTAssertEqual(req.url?.absoluteString, "https://swara.studio/session/me")
     }
@@ -20,7 +20,7 @@ final class TransportHeaderTests: XCTestCase {
     func testSignedOutRequestHasNoCookie() {
         let req = makeTransport().makeRequest("GET", path: "/session/me")
         XCTAssertNil(req.value(forHTTPHeaderField: "Cookie"))
-        XCTAssertEqual(req.value(forHTTPHeaderField: "X-IDTAP-Client"), "web")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-IDTAP-Client"), Transport.clientHeader)
     }
 
     func testJSONEncodedQueryValues() {

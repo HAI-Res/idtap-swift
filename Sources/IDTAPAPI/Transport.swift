@@ -4,8 +4,10 @@
 //   1. Identity is the `sid` cookie, a server-signed JWT (server.ts:205-224). We keep it
 //      ourselves and set the header by hand — URLSession's cookie jar is disabled so the
 //      token can never leak into a WKWebView or another host.
-//   2. `X-IDTAP-Client: web` or every mutation is 403 (requireCsrfHeader, server.ts:246-252).
-//      Harmless on GETs, so it goes on all of them.
+//   2. `X-IDTAP-Client: swift/<contract version>` on every request (`Transport.clientHeader`).
+//      It is the CSRF header (every mutation without it is 403) and, since contract 0.3.0,
+//      what the PROP-8 write guard reads: a save from a client below 0.3.0 is refused with a
+//      409 when the stored piece is not legacy-safe. Harmless on GETs, so it goes on all.
 //   3. Sliding sessions: past half of the 7-day life the server re-issues the cookie on any
 //      response (server.ts:213-222). Miss the `Set-Cookie` and the user is logged out
 //      mid-week, so every response is scanned.
@@ -18,6 +20,11 @@ public struct HTTPResponseInfo: Sendable {
 }
 
 public final class Transport: @unchecked Sendable {
+    /// `<client>/<contract version>`: the idtap-contract version this build implements, not
+    /// the app's version (PROP-8 "Header and refusal"). Bump it with the contract version in
+    /// IDTAPCoreTests' `ContractConformanceTests.contractVersion`.
+    public static let clientHeader = "swift/0.3.0"
+
     public let baseURL: URL
     public let tokenStore: TokenStore
     /// Keychain account: one token per server, so a dev box and swara.studio coexist.
@@ -65,7 +72,7 @@ public final class Transport: @unchecked Sendable {
         // answer only when it finishes, so they need far more than the default minute.
         if let timeout { req.timeoutInterval = timeout }
         req.httpShouldHandleCookies = false
-        req.setValue("web", forHTTPHeaderField: "X-IDTAP-Client")
+        req.setValue(Transport.clientHeader, forHTTPHeaderField: "X-IDTAP-Client")
         if let token, !token.isEmpty { req.setValue("sid=\(token)", forHTTPHeaderField: "Cookie") }
         if let body {
             req.httpBody = body
@@ -116,6 +123,7 @@ public final class Transport: @unchecked Sendable {
         let (data, http) = try await send(request)
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 { throw IDTAPAPIError.notSignedIn }
+            if let refusal = IDTAPAPIError.writeGuard(status: http.statusCode, body: data) { throw refusal }
             let body = String(data: data.prefix(512), encoding: .utf8) ?? ""
             throw IDTAPAPIError.http(http.statusCode, body)
         }

@@ -48,6 +48,8 @@ final class MockServer: @unchecked Sendable {
     var meDocument: [String: Any] = ["_id": "507f1f77bcf86cd799439011", "sub": "google-sub",
                                      "email": "jon@example.com", "name": "Jon Myers"]
     var transcriptionsJSON = "[]"
+    /// When set, `/updateTranscription` answers as the PROP-8 write guard does on a refusal.
+    var writeGuardReasons: [String]?
     var oneTranscriptionJSON = #"{"_id":"abc","title":"one"}"#
     var raagRuleJSON = #"{"rules":{},"updatedDate":"2024-01-01T00:00:00.000Z"}"#
     var audioRecordingJSON = #"{"_id":"rec","duration":1234.5,"title":"a recording"}"#
@@ -314,7 +316,11 @@ final class MockServer: @unchecked Sendable {
                           "/updateAudioRecording", "/updateSaEstimate", "/deleteRecording",
                           "/deleteAudioEvent", "/addMusicianToDB", "/addGharanaToDB",
                           "/addCountryToDB", "/addCityToDB", "/addRaagToDB"].contains(head.path)
-        if isMutation && head.headers["x-idtap-client"] != "web" {
+        // The 0.3.0 CSRF check: bare "web" (tabs from before the deploy) or <client>/<semver>.
+        let client = head.headers["x-idtap-client"] ?? ""
+        let clientOK = client == "web"
+            || client.range(of: #"^(web|python|swift)/\d+\.\d+\.\d+$"#, options: .regularExpression) != nil
+        if isMutation && !clientOK {
             respond(json(403, #"{"error":"missing client header"}"#)); return
         }
 
@@ -1018,6 +1024,10 @@ final class MockServer: @unchecked Sendable {
 
         case ("POST", "/updateTranscription"):
             guard authed else { respond(json(401, #"{"error":"authentication required"}"#)); return }
+            if let reasons = writeGuardReasons {
+                let body = try! JSONSerialization.data(withJSONObject: ["error": "write-guard", "reasons": reasons, "minContract": "0.3.0"])
+                respond(json(409, String(data: body, encoding: .utf8)!)); return
+            }
             respond(json(200, #"{"acknowledged":true,"modifiedCount":1}"#))
 
         case ("HEAD", _), ("GET", _):

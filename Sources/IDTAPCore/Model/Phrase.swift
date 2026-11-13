@@ -50,7 +50,15 @@ public struct Phrase: Equatable, Sendable {
     public var pieceIdx: Int?
     public var uniqueId: String
     public var isSectionStart: Bool?
+    /// PROP-8: the syllable tier of this phrase, on row 0. nil = the key is absent (not healed
+    /// yet); [] = healed, no syllables. See `SyllableTier.swift`.
+    public var syllables: [Syllable]?
     public var extra: [String: JSONValue]
+
+    /// A `syllables` value this build can't read (null, or not a list of objects), kept
+    /// verbatim in `extra`. Such a phrase is off-limits to the tier: never healed, filled,
+    /// re-homed into or projected, so the stored value goes back out unchanged.
+    public var hasUnreadableSyllables: Bool { extra["syllables"] != nil }
 
     public init(trajectories: [Trajectory] = [],
                 durTot: Double? = nil,
@@ -66,8 +74,10 @@ public struct Phrase: Equatable, Sendable {
                 uniqueId: String? = nil,
                 adHocCategorizationGrid: [String]? = nil,
                 isSectionStart: Bool? = nil,
+                syllables: [Syllable]? = nil,
                 extra: [String: JSONValue] = [:]) {
         self.uniqueId = uniqueId ?? UUID().uuidString
+        self.syllables = syllables
         self.startTime = startTime
         self.raga = raga
         self.extra = extra
@@ -324,7 +334,7 @@ public struct Phrase: Equatable, Sendable {
     static let knownKeys: Set<String> = [
         "durTot", "durArray", "chikaris", "startTime", "trajectoryGrid", "trajectories",
         "instrumentation", "groupsGrid", "categorizationGrid", "uniqueId",
-        "adHocCategorizationGrid", "isSectionStart", "raga", "chikariGrid", "pieceIdx",
+        "adHocCategorizationGrid", "isSectionStart", "raga", "chikariGrid", "pieceIdx", "syllables",
     ]
 
     public static func fromJSON(_ obj: JSONValue,
@@ -348,6 +358,18 @@ public struct Phrase: Equatable, Sendable {
             return o.compactMapValues { $0.isNull ? nil : Chikari.fromJSON($0) }
         }
 
+        // `syllables`: a list of objects. Anything else under that key is not a tier this
+        // build can read, so it is kept verbatim (and the phrase counts as not healed).
+        var extra = obj.extras(excluding: knownKeys)
+        var syllables: [Syllable]? = nil
+        if let raw = obj.objectValue?["syllables"] {
+            if let list = raw.arrayValue, list.allSatisfy({ $0.objectValue != nil }) {
+                syllables = list.compactMap { $0.objectValue.map(Syllable.init(json:)) }
+            } else {
+                extra["syllables"] = raw
+            }
+        }
+
         return Phrase(
             trajectories: trajectories ?? [],
             durTot: obj.double("durTot"),
@@ -365,7 +387,8 @@ public struct Phrase: Equatable, Sendable {
             uniqueId: obj.string("uniqueId"),
             adHocCategorizationGrid: obj.strings("adHocCategorizationGrid"),
             isSectionStart: obj.bool("isSectionStart"),
-            extra: obj.extras(excluding: knownKeys)
+            syllables: syllables,
+            extra: extra
         )
     }
 
@@ -391,6 +414,7 @@ public struct Phrase: Equatable, Sendable {
             ("uniqueId", .string(uniqueId)),
             ("adHocCategorizationGrid", .strings(adHocCategorizationGrid)),
             ("isSectionStart", .optional(isSectionStart)),
+            ("syllables", syllables.map { list in .array(list.map { $0.toJSON() }) }),
         ], extra: extra)
     }
 }
