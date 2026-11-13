@@ -108,7 +108,7 @@ public extension Piece {
         // On a phrase that carries the syllable tier, the clones' phonemes become syllables
         // (healed from the legacy fields they were copied with); otherwise the projection
         // would overwrite them on the next settle.
-        if s == 0, phrase.syllables != nil {
+        if s == 0, phrase.syllables != nil, pack != nil {
             let pasted = Set(pastedIds)
             let row = phrase.trajectoryGrid[0]
             var runs: [[Trajectory]] = [[]]

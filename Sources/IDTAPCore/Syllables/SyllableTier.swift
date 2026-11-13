@@ -137,6 +137,12 @@ public extension Piece {
     /// The piece's phoneme pack, or nil when this build does not bundle it.
     var pack: PhonemePack? { PhonemePack.named(TranscriptionSystem.phonology(system)) }
 
+    /// Whether this build may heal or create syllables for the piece: the flag is on and the
+    /// pack is one it bundles. For a phonology it does not know, the stored tier is kept
+    /// verbatim and nothing is healed or created (PROVISIONAL: contract-syllables, 2026-11-13,
+    /// pending Jon's decision; it may become a contract case).
+    var canCreateSyllables: Bool { syllableTierEnabled && pack != nil }
+
     /// Whether any row-0 trajectory of the track has a vowel or a consonant.
     func trackHasPhonetics(_ track: Int) -> Bool {
         phraseGrid[track].contains { $0.trajectoryGrid[0].contains(where: SyllableTier.hasPhonetics) }
@@ -145,7 +151,8 @@ public extension Piece {
     /// conformance `heal_piece`, per track: each phrase's persisted syllables, or the heal of
     /// its legacy fields when it has none (`[]` on a track with no phonetic data).
     func effectiveSyllables(track: Int) -> [[Syllable]] {
-        let phonetic = phraseGrid[track].contains { $0.syllables == nil } ? trackHasPhonetics(track) : false
+        // An unbundled phonology is never healed, not even for reads.
+        let phonetic = pack != nil && phraseGrid[track].contains { $0.syllables == nil } ? trackHasPhonetics(track) : false
         return phraseGrid[track].map { ph in
             ph.syllables ?? (phonetic ? SyllableTier.healPhrase(ph.trajectoryGrid[0]) : [])
         }
@@ -156,6 +163,7 @@ public extension Piece {
 
     /// Persists the heal of every phrase that has no syllables yet (the flag-on load step).
     mutating func persistHealedSyllables() {
+        guard pack != nil else { return }
         for k in phraseGrid.indices {
             let eff = effectiveSyllables(track: k)
             for p in phraseGrid[k].indices where phraseGrid[k][p].syllables == nil {
@@ -454,7 +462,7 @@ public extension Piece {
             // A stable sort: two syllables on one trajectory keep their order (and stay an
             // anchor-order violation rather than being silently merged).
             let sorted = buckets[p].enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
-            if keepAbsent, phraseGrid[k][p].syllables == nil, sorted.isEmpty, !syllableTierEnabled { continue }
+            if keepAbsent, phraseGrid[k][p].syllables == nil, sorted.isEmpty, !canCreateSyllables { continue }
             phraseGrid[k][p].syllables = sorted
         }
         return dropped
@@ -467,10 +475,10 @@ public extension Piece {
     /// this is what the legacy model would have read), then re-projects.
     mutating func settleSyllables(track: Int? = nil) {
         for k in track.map({ [$0] }) ?? Array(phraseGrid.indices) where phraseGrid.indices.contains(k) {
-            guard syllableTierEnabled || phraseGrid[k].contains(where: { $0.syllables != nil }) else { continue }
+            guard canCreateSyllables || phraseGrid[k].contains(where: { $0.syllables != nil }) else { continue }
             let pool = phraseGrid[k].flatMap { $0.syllables ?? [] }
             distribute(pool, track: k, keepAbsent: true, dropOnSilence: true)
-            repairUnanchoredStarts(track: k)
+            if pack != nil { repairUnanchoredStarts(track: k) }
             applySyllableProjection(track: k)
         }
     }

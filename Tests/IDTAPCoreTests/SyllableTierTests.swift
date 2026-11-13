@@ -262,6 +262,29 @@ final class SyllableTierTests: XCTestCase {
         try assertTierSettled(p)
     }
 
+    /// PROVISIONAL (contract-syllables, 2026-11-13, pending Jon): a phonology this build does
+    /// not bundle is never healed and never gains syllables; a stored tier is kept verbatim.
+    func testUnbundledPhonologyNeverHealsOrCreates() throws {
+        let stored: JSONValue = .array([.object(["anchor": .object(["traj": .string("t1"), "t": .number(0)]),
+                                                 "nucleus": .string("q"), "lyric": .object(["vowel": .string("q"), "source": .string("human")])])])
+        let system: JSONValue = .object(["phonology": .string("x-unknown")])
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", Self.melisma, syllables: stored),
+                                           Self.phrase("p2", [Self.traj("u1", vowel: "a"), Self.silence("s9"), Self.traj("u2", vowel: "a")])],
+                                          system: system))
+        XCTAssertNil(p.pack)
+        XCTAssertTrue(p.syllableTierEnabled)
+        XCTAssertNil(p.phraseGrid[0][1].syllables, "not healed on load")
+        XCTAssertEqual(p.effectiveSyllables(track: 0)[1], [], "not healed for reads either")
+        XCTAssertEqual(p.loadReport.legacySafeReasons, ["pack"])
+        try p.deleteTrajectory(at: loc(0, 0))   // drops t1's syllable; nothing is repaired
+        try p.insertPhraseDivision(track: 0, phraseIdx: 1, at: (p.phraseGrid[0][1].startTime ?? 0) + 0.75)
+        let out = p.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue ?? []
+        XCTAssertEqual(out[0]["syllables"], .array([]), "the stored tier is kept (its anchor was deleted)")
+        XCTAssertTrue(out.dropFirst().allSatisfy { $0["syllables"] == nil }, "no phrase gains the key")
+        let again = Piece.fromJSON(Self.piece([Self.phrase("p1", Self.melisma, syllables: stored)], system: system))
+        XCTAssertEqual(again.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue?.first?["syllables"], stored, "verbatim")
+    }
+
     func testAnotherPacksPhonemesAreNotEditableWithTheHindiEditors() {
         var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1")], syllables: .array([]))],
                                           system: .object(["phonology": .string("jyutping")])))
