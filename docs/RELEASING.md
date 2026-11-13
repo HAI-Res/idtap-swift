@@ -5,6 +5,8 @@ to a **draft** GitHub release. Releases are cut on Jon's Mac with `scripts/relea
 The script never publishes anything: the draft is reviewed on GitHub and published by hand.
 
 Signing team: **Chaparral Studios LLC, team ID `55XHFQJ4X3`** (Jon's choice, 2026-11-13).
+Status: the Developer ID Application certificate is installed on Jon's Mac (valid to
+2027-12-13). The `idtap-notary` profile is being set up.
 
 Two one-time steps come first. Both are done by Jon on his own Mac. The script never sees a
 password or a private key: the certificate lives in the login keychain, and notarytool keeps
@@ -38,7 +40,8 @@ the Account Holder has allowed that in the developer account).
 ### Step 2: notarization credentials (a notarytool keychain profile)
 
 Pick **one** of the two options. In both, `notarytool store-credentials` saves the credential in
-the login keychain under a profile name; the script is given only that name.
+the login keychain under a profile name; the script is given only that name. The script expects
+the profile **`idtap-notary`** (override with `IDTAP_NOTARY_PROFILE=<name>`).
 
 **Option A: app-specific password** (simplest)
 
@@ -77,13 +80,17 @@ An empty history list (not an error) means the profile works.
 ## Cutting a release
 
 1. Merge what you are releasing to `main`, pull, and make sure the working tree is clean.
-2. Check that the build works without the certificate (optional, about a minute):
+2. Optional checks, about a minute each. Neither notarizes, uploads or publishes:
    ```bash
-   scripts/release-macos.sh --check-build
+   scripts/release-macos.sh --check-build            # ad-hoc signed; needs no certificate
+   scripts/release-macos.sh --check-build --signed   # Developer ID signed, not notarized
    ```
-3. Release:
+   `--signed` signs exactly as a release does and checks the signature (Developer ID,
+   timestamp, hardened runtime). Gatekeeper still rejects the result as "Unnotarized
+   Developer ID", which is expected.
+3. Release (uses the `idtap-notary` profile unless `IDTAP_NOTARY_PROFILE` says otherwise):
    ```bash
-   IDTAP_NOTARY_PROFILE=idtap-notary scripts/release-macos.sh v0.3.0
+   scripts/release-macos.sh v0.3.0
    ```
    The script:
    - refuses to run without a `Developer ID Application: … (55XHFQJ4X3)` identity, or with a

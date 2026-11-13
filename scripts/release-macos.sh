@@ -3,13 +3,14 @@
 # IDTAP.app, zipped and attached to a DRAFT GitHub release. Nothing is published: a person
 # reviews the draft on GitHub and publishes it by hand. See docs/RELEASING.md.
 #
-#   IDTAP_NOTARY_PROFILE=idtap-notary scripts/release-macos.sh v0.3.0
-#   scripts/release-macos.sh --check-build      # no certificate needed: build + zip only
+#   scripts/release-macos.sh v0.3.0
+#   scripts/release-macos.sh --check-build           # no certificate needed: build + zip only
+#   scripts/release-macos.sh --check-build --signed  # Developer ID signed, not notarized
 #
 # Environment:
-#   IDTAP_NOTARY_PROFILE  (required for a release) the notarytool keychain profile name,
-#                         made once with `xcrun notarytool store-credentials` (RELEASING.md).
-#                         The script never sees a password: notarytool reads the keychain.
+#   IDTAP_NOTARY_PROFILE  the notarytool keychain profile, made once with `xcrun notarytool
+#                         store-credentials` (RELEASING.md). Default `idtap-notary`. The script
+#                         never sees a password: notarytool reads the keychain.
 #   IDTAP_TEAM_ID         Apple team to sign as. Default 55XHFQJ4X3 (Chaparral Studios LLC,
 #                         Jon's choice for now).
 #   IDTAP_SIGN_IDENTITY   a specific "Developer ID Application: ... (TEAM)" identity, when the
@@ -18,22 +19,28 @@
 # --check-build builds the same Release configuration with hardened runtime, but signs it
 # ad hoc, zips it to a scratch folder and stops. Its output is marked NOT FOR RELEASE and can't
 # be uploaded by this script. It is for checking the build and the bundle without the certificate.
+# Add --signed to sign with the Developer ID (and check that signature) the way a release does,
+# still without notarizing, uploading or publishing anything.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 team="${IDTAP_TEAM_ID:-55XHFQJ4X3}"
 check_only=0
+signed_check=0
+notary_profile="${IDTAP_NOTARY_PROFILE:-idtap-notary}"
 version=""
 for arg in "$@"; do
     case "$arg" in
         --check-build) check_only=1 ;;
-        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+        --signed) signed_check=1 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         v[0-9]*.[0-9]*.[0-9]*) version="$arg" ;;
         *) echo "unknown argument: $arg (expected vX.Y.Z or --check-build)" >&2; exit 2 ;;
     esac
 done
 
 die() { echo "release-macos: $*" >&2; exit 1; }
+[ "$signed_check" = 0 ] || [ "$check_only" = 1 ] || die "--signed goes with --check-build"
 need() { command -v "$1" >/dev/null || die "needs $1 ($2)"; }
 
 [ "$(uname)" = Darwin ] || die "macOS only"
@@ -49,12 +56,18 @@ client_header="$(sed -n 's/.*static let clientHeader = "\([^"]*\)".*/\1/p' \
     "$root/Sources/IDTAPAPI/Transport.swift" | head -1)"
 client_header="${client_header:-web}"   # before contract 0.3.0 the header was a literal "web"
 
+# Developer ID signing: every release, and a --check-build --signed.
+signed=0
+if [ "$check_only" = 0 ] || [ "$signed_check" = 1 ]; then signed=1; fi
+
 if [ "$check_only" = 0 ]; then
     [ -n "$version" ] || die "give the version to release, e.g. v0.3.0 (or --check-build)"
     need gh "brew install gh"
     xcrun --find notarytool >/dev/null 2>&1 || die "needs notarytool (Xcode 13 or later)"
     xcrun --find stapler >/dev/null 2>&1 || die "needs stapler (Xcode)"
+fi
 
+if [ "$signed" = 1 ]; then
     # 1. Never ship unsigned: a Developer ID Application identity for the team must exist.
     if [ -n "${IDTAP_SIGN_IDENTITY:-}" ]; then
         identity="$IDTAP_SIGN_IDENTITY"
@@ -77,11 +90,12 @@ if [ "$check_only" = 0 ]; then
 $identities"
         identity="$identities"
     fi
+fi
 
+if [ "$check_only" = 0 ]; then
     # 2. The notarization credentials, checked before a five-minute build.
-    [ -n "${IDTAP_NOTARY_PROFILE:-}" ] || die "set IDTAP_NOTARY_PROFILE to your notarytool keychain profile (docs/RELEASING.md, step 2)"
-    xcrun notarytool history --keychain-profile "$IDTAP_NOTARY_PROFILE" >/dev/null 2>&1 \
-        || die "notarytool profile '$IDTAP_NOTARY_PROFILE' is missing or rejected (docs/RELEASING.md, step 2)"
+    xcrun notarytool history --keychain-profile "$notary_profile" >/dev/null 2>&1 \
+        || die "notarytool profile '$notary_profile' is missing or rejected (set IDTAP_NOTARY_PROFILE, or see docs/RELEASING.md, step 2)"
 
     # 3. A release is built from a clean, pushed commit, so the notes name what was shipped.
     git -C "$root" diff --quiet HEAD -- || die "the working tree has uncommitted changes; commit or stash them first"
@@ -102,7 +116,7 @@ echo "Building IDTAP $marketing ($build_number, $short; contract ${contract:-?})
 cd "$root/Apps"
 xcodegen generate >/dev/null
 sign_settings=(ENABLE_HARDENED_RUNTIME=YES CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)
-if [ "$check_only" = 1 ]; then
+if [ "$signed" = 0 ]; then
     sign_settings+=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=-" DEVELOPMENT_TEAM=)
 else
     sign_settings+=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$identity" "DEVELOPMENT_TEAM=$team"
@@ -121,13 +135,15 @@ fi
 app="$work/IDTAP.app"
 ditto "$work/dd/Build/Products/Release/IDTAP-macOS.app" "$app"
 
-codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tail -2
+verify="$(codesign --verify --deep --strict --verbose=2 "$app" 2>&1)" \
+    || { echo "$verify" >&2; die "codesign --verify --deep --strict failed"; }
+echo "$verify" | tail -2
 sig="$(codesign -dvv "$app" 2>&1)"
 echo "$sig" | grep -q "flags=.*runtime" || die "hardened runtime is not on in the signature"
 if codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q "get-task-allow"; then
     die "the app carries com.apple.security.get-task-allow (a debug entitlement notarization rejects)"
 fi
-if [ "$check_only" = 0 ]; then
+if [ "$signed" = 1 ]; then
     echo "$sig" | grep -q "Authority=Developer ID Application: .*($team)" || die "not signed with the team's Developer ID"
     echo "$sig" | grep -q "^Timestamp=" || die "the signature has no secure timestamp"
 fi
@@ -137,22 +153,27 @@ if [ "$check_only" = 1 ]; then
     zip="$work/IDTAP-macOS-NOT-FOR-RELEASE.zip"
     ditto -c -k --keepParent "$app" "$zip"
     echo
-    echo "Check build OK: hardened runtime on, ad-hoc signed, no debug entitlement."
+    if [ "$signed" = 1 ]; then
+        echo "Check build OK: Developer ID signed ($identity), secure timestamp, hardened runtime, no debug entitlement."
+        echo "NOT FOR RELEASE: not notarized, so Gatekeeper will still block it on other Macs."
+    else
+        echo "Check build OK: hardened runtime on, ad-hoc signed, no debug entitlement."
+        echo "NOT FOR RELEASE: ad-hoc signed and not notarized; Gatekeeper will block it on other Macs."
+    fi
     echo "  app: $app"
     echo "  zip: $zip ($(du -h "$zip" | cut -f1))"
-    echo "NOT FOR RELEASE: ad-hoc signed and not notarized; Gatekeeper will block it on other Macs."
     exit 0
 fi
 
 # 4. Notarize (the service needs a zip), wait, staple the ticket to the app, then zip it again.
 ditto -c -k --keepParent "$app" "$work/notarize.zip"
 echo "Submitting to the Apple notary service (usually a few minutes)..."
-result="$(xcrun notarytool submit "$work/notarize.zip" --keychain-profile "$IDTAP_NOTARY_PROFILE" \
+result="$(xcrun notarytool submit "$work/notarize.zip" --keychain-profile "$notary_profile" \
     --wait --output-format json)" || true
 status="$(printf '%s' "$result" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
 sub_id="$(printf '%s' "$result" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
 if [ "$status" != "Accepted" ]; then
-    [ -n "$sub_id" ] && xcrun notarytool log "$sub_id" --keychain-profile "$IDTAP_NOTARY_PROFILE" "$work/notary-log.json" >/dev/null 2>&1 || true
+    [ -n "$sub_id" ] && xcrun notarytool log "$sub_id" --keychain-profile "$notary_profile" "$work/notary-log.json" >/dev/null 2>&1 || true
     die "notarization status '${status:-unknown}' (submission ${sub_id:-?}); log: $work/notary-log.json"
 fi
 xcrun stapler staple "$app"
