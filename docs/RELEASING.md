@@ -5,8 +5,9 @@ to a **draft** GitHub release. Releases are cut on Jon's Mac with `scripts/relea
 The script never publishes anything: the draft is reviewed on GitHub and published by hand.
 
 Signing team: **Chaparral Studios LLC, team ID `55XHFQJ4X3`** (Jon's choice, 2026-11-13).
-Status: the Developer ID Application certificate is installed on Jon's Mac (valid to
-2027-12-13). The `idtap-notary` profile is being set up.
+Status (2026-11-13): both one-time steps are done on Jon's Mac. The Developer ID Application
+certificate is installed (valid to 2027-12-13), and the `idtap-notary` profile is saved and
+validated. No release has been cut yet.
 
 Two one-time steps come first. Both are done by Jon on his own Mac. The script never sees a
 password or a private key: the certificate lives in the login keychain, and notarytool keeps
