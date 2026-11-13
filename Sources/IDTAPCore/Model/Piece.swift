@@ -544,6 +544,8 @@ public struct Piece: Equatable, Sendable {
             while rows!.count < instrumentation.count { rows!.append(.array([])) }
         }
         // Tracks beyond the instrumentation are not modelled; keep them as they came.
+        // DIVERGENCE (deliberate): piece.ts truncates phraseGrid to instrumentation.length, so
+        // those tracks are lost there; here they round-trip (strict on what is not understood).
         let modelledCount = Swift.max(instrumentation.count, 1)
         let unmodelled = Array((rows ?? []).dropFirst(modelledCount))
         let unmodelledDurs = Array((obj.array("durArrayGrid") ?? []).dropFirst(modelledCount))

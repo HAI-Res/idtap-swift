@@ -397,6 +397,9 @@ merge code. `SyllableTierTests` covers behaviour the fixtures don't.
 - **Tracks beyond the instrumentation list** (`unmodelledTracks`, plus their `durArrayGrid`
   rows) are kept verbatim and written back after the modelled tracks. Before this, the loader
   dropped them. They are not drawn, played, healed or projected.
+  **DIVERGENCE (deliberate) from TS**, which still truncates them: a piece like that, edited
+  in both apps, round-trips differently. No production piece has fewer labels than tracks.
+  Aligning TS is being raised with Jon separately (contract-syllables, 2026-11-13).
 - **Instrumentation labels** are kept as stored, so an unknown label is no longer written back
   as "Sitar" (it is still *modelled* as a sitar).
 
@@ -493,6 +496,10 @@ merge code. `SyllableTierTests` covers behaviour the fixtures don't.
     the shape (two clicks for a krintin) yields to the shape's default; the web keeps the
     single segment. Pasting re-creates a group only when the clones stay adjacent (the web's
     `new Group` would throw).
+12. **Tracks beyond the instrumentation list** (`Piece.fromJSON`, `unmodelledTracks`): `piece.ts`
+   truncates `phraseGrid` to `instrumentation.length`; here the extra tracks (and their
+   `durArrayGrid` rows) are kept verbatim and written back, unmodelled. A piece like that,
+   edited in both apps, round-trips differently. No production piece has one (2026-11-13).
 
 ## Test data
 
