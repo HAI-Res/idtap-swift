@@ -55,6 +55,9 @@ targets:
         CFBundleName: IDTAP
         CFBundleDisplayName: IDTAP
         CFBundleIdentifier: studio.swara.idtap
+        # From the build settings, so scripts/release-macos.sh can stamp the release version.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.music
         NSHumanReadableCopyright: "HAI-Res, MIT"
         CFBundleURLTypes:
@@ -109,6 +112,9 @@ targets:
         CFBundleName: IDTAP
         CFBundleDisplayName: IDTAP
         CFBundleIdentifier: studio.swara.idtap
+        # From the build settings, so scripts/release-macos.sh can stamp the release version.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationLandscapeLeft
