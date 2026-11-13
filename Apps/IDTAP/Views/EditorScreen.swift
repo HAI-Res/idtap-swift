@@ -60,6 +60,7 @@ struct EditorScreen: View {
         .background(WebTheme.black)
         .font(WebTheme.font())
         .sheet(isPresented: $document.showHistory) { EditHistoryView(document: document) }
+        .sheet(isPresented: $document.showTradition) { TraditionSheet(document: document) }
         .navigationTitle(document.summary.title)
         .navigationSubtitle([document.summary.ragaName, document.summary.ownerName].compactMap { $0 }.joined(separator: " · "))
     }

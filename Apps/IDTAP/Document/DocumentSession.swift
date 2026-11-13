@@ -146,6 +146,9 @@ final class DocumentSession {
     static let undoLimit = 200
     /// Edit ▸ Show Edit History (the History sheet).
     var showHistory = false
+    /// "Edit Tradition…" (editors only: a piece this user can save).
+    var showTradition = false
+    var canEditTradition: Bool { canSave && piece?.model != nil }
     private(set) var undoStack: [HistoryStep] = []
     private(set) var redoStack: [HistoryStep] = []
     var canUndo: Bool { !undoStack.isEmpty }
@@ -1095,9 +1098,15 @@ final class DocumentSession {
             }
             let isVocal = model.instrumentation.indices.contains(loc.track) &&
                 (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)
-            // The legacy phoneme editors exist only for hindi-urdu pieces (Jon, 2026-11-13);
-            // other traditions enter syllables through the syllable editor, not built yet.
-            if isVocal && model.legacyPhonemeEditorsAvailable {
+            // The legacy phoneme editors are shown only on pieces with no `system` (Jon,
+            // 2026-11-13); with one set, phonemes live in the syllable tier, whose editor is not
+            // built yet.
+            if isVocal && !model.legacyPhonemeEditorsShown {
+                // A piece that names its tradition keeps its phonemes in the syllable tier;
+                // there is no syllable editor in this app yet (Jon, 2026-11-13).
+                items.append(ContextMenuItem("Syllables are edited on swara.studio for now", isEnabled: false) {})
+            }
+            if isVocal && model.legacyPhonemeEditorsShown && model.legacyPhonemeEditorsAvailable {
                 items.append(.submenu("Vowel", Trajectory.vIsos.map { v in
                     ContextMenuItem(v, isChecked: t.vowel == v) { [weak self] in sel(); self?.setVowelSelected(v) }
                 }))
