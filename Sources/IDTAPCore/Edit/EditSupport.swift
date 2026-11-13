@@ -142,6 +142,9 @@ public extension Piece {
         durArrayFromPhrases()
         ensureStringSynchronization()
         updateStartTimes()
+        // PROP-8: syllables follow their anchor trajectories into whatever phrase now holds
+        // them, and the legacy fields are re-projected.
+        settleSyllables(track: track)
     }
 }
 

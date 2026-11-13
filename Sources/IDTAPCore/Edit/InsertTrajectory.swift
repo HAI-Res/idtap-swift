@@ -70,6 +70,8 @@ public extension Piece {
         traj.shortenFromStart(by: dur)
         phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx][loc.trajIdx] = traj
         phraseGrid[loc.track][loc.phraseIdx].trajectoryGrid[loc.stringIdx].insert(newTraj, at: loc.trajIdx)
+        // The new trajectory took over the start, so the syllable starting here starts on it.
+        if loc.stringIdx == 0 { repointSyllableAnchor(track: loc.track, from: traj.uniqueId, to: newTraj.uniqueId) }
         settleAfterEdit(track: loc.track)
     }
 

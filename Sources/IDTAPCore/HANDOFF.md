@@ -340,6 +340,49 @@ one phrase edited):
   Note for the integrator: the request called this a "per-trajectory row" export; extract.ts is
   the ending-sequences spreadsheet, and that is what was ported.
 
+### Syllable tier, system, phoneme packs (contract 0.3.0: PROP-7, PROP-8, PROP-9)
+
+`Sources/IDTAPCore/Syllables/`. The model layer only: there is no syllable or lyrics UI,
+because it has not been designed yet. Each rule ports the function of the same name in
+idtap-contract `conformance/syllables.py`. `ContractSyllableTests` runs every
+`fixtures/syllable` and `fixtures/system` fixture. The rehome fixtures are run twice: once
+through the reference `rehome(before, after)`, and once through this port's own split and
+merge code. `SyllableTierTests` covers behaviour the fixtures don't.
+
+- **Wire**: `Piece.system` (`TranscriptionSystem`, kept verbatim), `Piece.lyricsTextJSON` /
+  `lyricsText`, `Phrase.syllables: [Syllable]?` (nil = key absent = not healed yet). A
+  `Syllable` *is* its JSON object; the typed properties read and write it. So unknown keys,
+  odd types, a missing `t` and so on round-trip exactly. A `syllables` value that is not a
+  list of objects is kept verbatim in `extra`.
+- **Flag** = `piece.system` present (`syllableTierEnabled`). On: the loader persists the heal.
+  Off: stored syllables are preserved byte-identical, a phrase without the key leaves without
+  it, and its legacy fields are written as they always were. Heal-for-reads is
+  `effectiveSyllables(track:)`.
+- **Projection (dual-write)**: in every phrase that carries the tier, the legacy fields are
+  its projection, both in memory and on the wire. The loader projects; `settleAfterEdit`
+  re-projects; `toJSON` projects a copy. Only hindi-urdu projects anything (its `legacy`
+  blocks); the other packs, and a pack this build doesn't bundle, project nothing.
+- **Load report** (`piece.loadReport`, not part of equality): the invariant errors and warnings,
+  plus the write guard, for the document *as it arrived*. `traj-uid-missing` is read from the
+  raw JSON, because the model gives every trajectory an id. `checkSyllableInvariants()` and
+  `legacySafe()` evaluate the model as it is now. `validate()` lists each error code once, so
+  the app's "no new problems" save check refuses a save that adds one.
+- **Edits**: `settleAfterEdit` runs `settleSyllables`. That does four things: re-homes each
+  syllable to the phrase now holding its anchor; drops syllables whose anchor was deleted or
+  became a silence; heals a syllable at every unanchored start from that run's legacy fields
+  (they are the projection, so this reads what the legacy model would); and re-projects.
+  Merges pool the absorbed phrase's list, and splits give the new phrase the key.
+  `insertFixedTrajectoryLeft` moves the anchor to the new front trajectory,
+  `splitIntoSeparateBends` keeps the original id on the first part, and paste heals the
+  clones into syllables. The vowel and consonant editors go through the tier on a phrase that
+  carries it, keeping their legacy meaning (cut the syllable around the edited trajectory).
+  On a non-Hindi pack they throw, since that pack has no editor yet.
+- **Packs**: `Packs/*.json` are the contract's files byte for byte (a test enforces this), and
+  they are bundled as a resource (`PhonemePack.bundled`). No table is copied into code.
+  `deriveIPA` and `derivedTone` (the Jyutping nine-tone count) are computed from them.
+- **Instrumentation labels** are kept as stored, so an unknown label is no longer written back
+  as "Sitar" (it is still *modelled* as a sitar).
+
 **Not ported (M4 later):** the selection model (app-side by decision).
 
 ## Ported / stubbed / not ported

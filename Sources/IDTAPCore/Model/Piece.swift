@@ -61,7 +61,10 @@ public struct Piece: Equatable, Sendable {
     public var durArrayGrid: [[Double]]
     public var sectionCatGrid: [[JSONValue]]
     public var adHocSectionCatGrid: [[[String]]]
-    public var instrumentation: [Instrument]
+    public var instrumentation: [Instrument] {
+        // Re-pin the labels: a track whose instrument changed is written with its new label.
+        didSet { storedInstrumentationLabels = instrumentationLabels }
+    }
     public var trackTitles: [String]
     public var meters: [Meter]
     public var durTot: Double?
@@ -84,6 +87,20 @@ public struct Piece: Equatable, Sendable {
     /// it through `excerptRange`.
     public var excerptRangeJSON: JSONValue?
     public var assemblageDescriptors: [JSONValue]
+    /// PROP-7: the transcription system, kept as stored (nil = absent = Hindustani). Its
+    /// presence is the syllable tier's feature flag (`syllableTierEnabled`).
+    public var system: TranscriptionSystem?
+    /// PROP-7 `lyricsText`: per-track source text as given, for reference only and never
+    /// parsed. The raw value, kept verbatim; read it through `lyricsText`.
+    public var lyricsTextJSON: JSONValue?
+    /// What the loader found in the syllable tier before it changed anything (invariants and
+    /// the write guard on the document as it arrived). Empty for a piece built in memory.
+    /// About the load, not the document, so two equal documents compare equal whatever
+    /// their load reports say.
+    @NotCompared public var loadReport = SyllableLoadReport()
+    /// The `instrumentation` labels as stored. A label this build has no `Instrument` for is
+    /// modelled as a sitar (as before) but written back as it came, never as "Sitar".
+    var storedInstrumentationLabels: [String] = []
     public var extra: [String: JSONValue]
 
     // MARK: - Init
@@ -137,6 +154,7 @@ public struct Piece: Equatable, Sendable {
         self.soloist = soloist
         self.soloInstrument = soloInstrument
         self.instrumentation = instrumentation
+        self.storedInstrumentationLabels = instrumentation.map(\.rawValue)
         self.excerptRangeJSON = excerptRangeJSON
         self.assemblageDescriptors = assemblageDescriptors ?? []
         self.explicitPermissions = explicitPermissions ?? ExplicitPermissions()
@@ -240,6 +258,24 @@ public struct Piece: Equatable, Sendable {
         }
         set {
             excerptRangeJSON = newValue.map { .object(["start": .number($0.start), "end": .number($0.end)]) }
+        }
+    }
+
+    /// `lyricsText[track]`: a string, or nil for null / absent.
+    public var lyricsText: [String?]? {
+        get { lyricsTextJSON?.arrayValue.map { $0.map(\.stringValue) } }
+        set { lyricsTextJSON = newValue.map { .array($0.map { $0.map(JSONValue.string) ?? .null }) } }
+    }
+
+    /// The instrumentation as written to the wire: each track's stored label while it still
+    /// names the modelled instrument, else the instrument's own label.
+    public var instrumentationLabels: [String] {
+        instrumentation.enumerated().map { i, inst in
+            if i < storedInstrumentationLabels.count {
+                let label = storedInstrumentationLabels[i]
+                if (Instrument(rawValue: label) ?? .sitar) == inst { return label }
+            }
+            return inst.rawValue
         }
     }
 
@@ -474,7 +510,7 @@ public struct Piece: Equatable, Sendable {
         "sectionStarts", "instrumentation", "trackTitles", "meters", "sectionCategorization",
         "explicitPermissions", "soloist", "soloInstrument", "phraseGrid", "phrases",
         "durArrayGrid", "sectionStartsGrid", "sectionCatGrid", "excerptRange",
-        "adHocSectionCatGrid", "assemblageDescriptors", "collections",
+        "adHocSectionCatGrid", "assemblageDescriptors", "collections", "system", "lyricsText",
     ]
 
     /// Loads a transcription document, healing it forward. `ragaRules` is the `/getRaagRule`
@@ -492,8 +528,8 @@ public struct Piece: Equatable, Sendable {
         let ratios = raga.stratifiedRatios
         let fundamental = raga.fundamental
 
-        let instrumentation = (obj.strings("instrumentation") ?? ["Sitar"])
-            .map { Instrument(rawValue: $0) ?? .sitar }
+        let instrumentationLabels = obj.strings("instrumentation") ?? ["Sitar"]
+        let instrumentation = instrumentationLabels.map { Instrument(rawValue: $0) ?? .sitar }
 
         // Legacy single-track documents carry `phrases`, not `phraseGrid`.
         var rows = obj.array("phraseGrid")
@@ -561,7 +597,36 @@ public struct Piece: Equatable, Sendable {
         }
         piece.durArrayFromPhrases()
         piece.ensureStringSynchronization()
+
+        piece.storedInstrumentationLabels = instrumentationLabels
+        piece.system = obj.objectValue?["system"].map(TranscriptionSystem.init(json:))
+        piece.lyricsTextJSON = obj.objectValue?["lyricsText"]
+        piece.loadSyllableTier(rawPhraseGrid: rows ?? [])
         return piece
+    }
+
+    /// PROP-8 on load: report the tier as it arrived (invariants, write guard), persist the
+    /// heal when the flag is on, then make every phrase that carries the tier hold its
+    /// projection in memory, so what is drawn and played is what a save will write.
+    private mutating func loadSyllableTier(rawPhraseGrid: [JSONValue]) {
+        var report = SyllableLoadReport()
+        // The model gives every trajectory a uniqueId on load, so a missing one is only
+        // visible in the document itself.
+        for (k, track) in rawPhraseGrid.enumerated() {
+            for (p, ph) in (track.arrayValue ?? []).enumerated() {
+                let row0 = ph["trajectoryGrid"]?.arrayValue?.first?.arrayValue ?? ph["trajectories"]?.arrayValue ?? []
+                for (i, t) in row0.enumerated() where (t["uniqueId"]?.stringValue ?? "").isEmpty {
+                    report.errors.append(SyllableViolation(code: "traj-uid-missing", location: "track \(k) phrase \(p) traj \(i)"))
+                }
+            }
+        }
+        let found = checkSyllableInvariants()
+        report.errors = (report.errors + found.errors).sorted()
+        report.warnings = found.warnings
+        (report.legacySafe, report.legacySafeReasons) = legacySafe()
+        loadReport = report
+        if syllableTierEnabled { persistHealedSyllables() }
+        applySyllableProjection()
     }
 
     /// A group's serialized members are stale copies; the live trajectories are the ones at the
@@ -609,6 +674,15 @@ public struct Piece: Equatable, Sendable {
     /// `collections` are all stripped: duplicates of the grid forms, or server-managed metadata
     /// the model must not clobber (PIECE-2 / PROP-2).
     public func toJSON() -> JSONValue {
+        // Dual-write (PROP-8): the legacy fields of every phrase that carries the syllable
+        // tier are written as its projection. Settled edits keep the model projected already;
+        // projecting a copy here makes that hold for a save whatever touched the fields.
+        var piece = self
+        piece.applySyllableProjection()
+        return piece.wireJSON()
+    }
+
+    private func wireJSON() -> JSONValue {
         jsonObject([
             ("raga", raga.toJSON()),
             ("durTot", .optional(durTot)),
@@ -623,7 +697,7 @@ public struct Piece: Equatable, Sendable {
             ("name", .optional(name)),
             ("family_name", .optional(familyName)),
             ("given_name", .optional(givenName)),
-            ("instrumentation", .strings(instrumentation.map(\.rawValue))),
+            ("instrumentation", .strings(instrumentationLabels)),
             ("trackTitles", .strings(trackTitles)),
             ("meters", .array(meters.map { $0.toJSON() })),
             ("explicitPermissions", explicitPermissions.toJSON()),
@@ -637,6 +711,16 @@ public struct Piece: Equatable, Sendable {
                 .array(track.map { JSONValue.strings($0) })
             })),
             ("assemblageDescriptors", .array(assemblageDescriptors)),
+            ("system", system?.json),
+            ("lyricsText", lyricsTextJSON),
         ], extra: extra)
     }
+}
+
+/// A stored property that equality ignores (metadata about how a value was made).
+@propertyWrapper
+public struct NotCompared<Value: Sendable>: Equatable, Sendable {
+    public var wrappedValue: Value
+    public init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+    public static func == (_: Self, _: Self) -> Bool { true }
 }

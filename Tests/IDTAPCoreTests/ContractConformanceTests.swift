@@ -9,8 +9,10 @@ final class ContractConformanceTests: XCTestCase {
     /// The contract version this port was built against (idtap-contract README "Versioning").
     /// Bumped only in the commit that implements the new semantics; a minor bump in the contract
     /// fails here until the port catches up. 0.2.0 is PROP-6: the vibObj v2 heal and the
-    /// `id == 13` canonical rule.
-    static let contractVersion = "0.2.0"
+    /// `id == 13` canonical rule. 0.3.0 is PROP-7/8/9: `system`, the syllable tier (heal,
+    /// projection, re-homing, invariants, write guard) and the bundled phoneme packs
+    /// (`ContractSyllableTests`).
+    static let contractVersion = "0.3.0"
 
     func testContractVersionMatchesExactly() throws {
         guard Contract.requireFixtures(self) else { return }

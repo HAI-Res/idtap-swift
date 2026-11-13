@@ -170,8 +170,9 @@ public extension Piece {
         // Snap to the closest trajectory boundary on the whole track (possibleTrajDivs).
         let divs = possibleDivisions(track: track)
         guard !divs.isEmpty else {
-            let newPhrase = Phrase(trajectories: [], raga: phrase.raga ?? raga,
+            var newPhrase = Phrase(trajectories: [], raga: phrase.raga ?? raga,
                                    instrumentation: instrumentation.map(\.rawValue))
+            if phrase.syllables != nil { newPhrase.syllables = [] }
             phraseGrid[track].insert(newPhrase, at: phraseIdx + 1)
             settleAfterEdit(track: track)
             return newPhrase.uniqueId
@@ -193,6 +194,9 @@ public extension Piece {
                              instrumentation: instrumentation.map(\.rawValue))
         phraseB.groupsGrid[0] = movedGroups
         phraseB.isSectionStart = false
+        // The new phrase carries the tier if the one it came from did; settling re-homes the
+        // moved trajectories' syllables into it (PROP-8 re-homing).
+        if phraseA.syllables != nil { phraseB.syllables = [] }
         phraseB.startTime = finalTime
         phraseA.startTime = phraseGrid[track][pIdx].startTime
         phraseGrid[track][pIdx] = phraseA
@@ -236,6 +240,7 @@ public extension Piece {
                                adHocCategorizationGrid: phrase.adHocCategorizationGrid)
         newPhrase.groupsGrid[0] = movedGroups
         newPhrase.isSectionStart = false
+        if phrase.syllables != nil { newPhrase.syllables = [] }
         newPhrase.startTime = time
         phraseGrid[track][phraseIdx] = phrase
         phraseGrid[track].insert(newPhrase, at: phraseIdx + 1)
@@ -358,6 +363,11 @@ public extension Piece {
             }
         } else {
             prev.trajectories.append(contentsOf: phrase.trajectories)
+        }
+        // The removed phrase's syllables are pooled into the one that absorbs its trajectories
+        // (PROP-8: a merge deletes a phrase and its list, so they must not be lost with it).
+        if prev.syllables != nil || phrase.syllables != nil {
+            prev.syllables = (prev.syllables ?? []) + (phrase.syllables ?? [])
         }
         for cat in phrase.adHocCategorizationGrid where !prev.adHocCategorizationGrid.contains(cat) {
             prev.adHocCategorizationGrid.append(cat)

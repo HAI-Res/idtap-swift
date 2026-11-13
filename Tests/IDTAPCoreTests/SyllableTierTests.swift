@@ -1,0 +1,270 @@
+import XCTest
+@testable import IDTAPCore
+
+/// PROP-8 behaviour beyond the contract fixtures: the tier disabled (preserve, never create),
+/// strict round-tripping of what this build does not know, and the editors on a piece that
+/// carries the tier (the projection owns the legacy fields there, so every edit goes through
+/// the syllables).
+final class SyllableTierTests: XCTestCase {
+
+    // MARK: Builders
+
+    static func traj(_ uid: String, vowel: String? = nil, start: String? = nil, end: String? = nil,
+                     dur: Double = 0.5) -> JSONValue {
+        var o: [String: JSONValue] = [
+            "id": .number(0), "durTot": .number(dur), "uniqueId": .string(uid),
+            "pitches": .array([.object(["swara": .number(0), "raised": .bool(true), "oct": .number(0)])]),
+        ]
+        if let vowel { o["vowel"] = .string(vowel) }
+        if let start { o["startConsonant"] = .string(start) }
+        if let end { o["endConsonant"] = .string(end) }
+        return .object(o)
+    }
+
+    static func silence(_ uid: String, dur: Double = 0.5) -> JSONValue {
+        .object(["id": .number(12), "durTot": .number(dur), "uniqueId": .string(uid), "pitches": .array([])])
+    }
+
+    static func phrase(_ uid: String, _ trajs: [JSONValue], syllables: JSONValue? = nil) -> JSONValue {
+        var o: [String: JSONValue] = ["uniqueId": .string(uid), "trajectoryGrid": .array([.array(trajs), .array([])])]
+        if let syllables { o["syllables"] = syllables }
+        return .object(o)
+    }
+
+    static func piece(_ phrases: [JSONValue], system: JSONValue? = nil, instrument: String = "Vocal (F)") -> JSONValue {
+        var o: [String: JSONValue] = ["phraseGrid": .array([.array(phrases)]), "instrumentation": .strings([instrument]),
+                                      "title": .string("t")]
+        if let system { o["system"] = system }
+        return .object(o)
+    }
+
+    /// ba-ā ā | ga-ī-la | silence | ī   (one phrase)
+    static let melisma: [JSONValue] = [
+        traj("t1", vowel: "ā", start: "ba"), traj("t2", vowel: "ā"), traj("t3", vowel: "ā"),
+        traj("t4", vowel: "ī", start: "ga", end: "la"), silence("s1"), traj("t5", vowel: "ī"),
+    ]
+
+    static let hindustani: JSONValue = .object(["phonology": .string("hindi-urdu")])
+
+    func anchors(_ p: Piece, track: Int = 0) -> [[String]] {
+        p.phraseGrid[track].map { ($0.syllables ?? []).map(\.anchorTraj) }
+    }
+
+    func syllable(_ p: Piece, _ anchor: String) -> Syllable? {
+        p.phraseGrid[0].flatMap { $0.syllables ?? [] }.first { $0.anchorTraj == anchor }
+    }
+
+    func vowels(_ p: Piece) -> [String?] { p.phraseGrid[0].flatMap { $0.trajectoryGrid[0].map(\.vowel) } }
+
+    /// After any edit: in-memory legacy fields are the projection, no errors, and a save
+    /// reloads to the same tier and the same document.
+    func assertTierSettled(_ p: Piece, file: StaticString = #filePath, line: UInt = #line) throws {
+        let proj = p.projection()
+        for ph in p.phraseGrid[0] where ph.syllables != nil {
+            for t in ph.trajectoryGrid[0] {
+                XCTAssertEqual(LegacyFields(of: t), proj[t.uniqueId], "\(t.uniqueId) is its projection", file: file, line: line)
+            }
+        }
+        XCTAssertEqual(p.checkSyllableInvariants().errors, [], file: file, line: line)
+        let json = p.toJSON()
+        let again = Piece.fromJSON(try JSONValue.parse(json.serializedData()))
+        XCTAssertEqual(again.toJSON().serialized(), json.serialized(), "save is stable", file: file, line: line)
+        XCTAssertEqual(anchors(again), anchors(p), file: file, line: line)
+    }
+
+    // MARK: Tier disabled (no system): preserve, never create
+
+    func testFlagOffNeverCreatesSyllables() throws {
+        let p = Piece.fromJSON(Self.piece([Self.phrase("p1", Self.melisma)]))
+        XCTAssertFalse(p.syllableTierEnabled)
+        XCTAssertNil(p.phraseGrid[0][0].syllables, "not persisted")
+        XCTAssertEqual(p.effectiveSyllables(track: 0)[0].map(\.anchorTraj), ["t1", "t4", "t5"], "healed for reads")
+        XCTAssertNil(p.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue?.first?["syllables"])
+
+        // A legacy edit stays a legacy edit.
+        var q = p
+        try q.setVowel(at: TrajectoryLocation(track: 0, phraseIdx: 0, trajIdx: 1), "i")
+        XCTAssertNil(q.phraseGrid[0][0].syllables)
+        XCTAssertEqual(vowels(q), ["ā", "i", "ā", "ī", nil, "ī"])
+    }
+
+    func testFlagOffKeepsStoredSyllablesExactlyIncludingWhatItDoesNotKnow() throws {
+        // A syllable from a later writer: unknown keys at three levels, no `t`, a source this
+        // build has never seen, and a value of an unexpected type.
+        let stored: JSONValue = .array([
+            .object(["anchor": .object(["traj": .string("t1"), "x-future": .bool(true)]),
+                     "onset": .string("ba"), "nucleus": .string("ā"),
+                     "lyric": .object(["vowel": .string("ā"), "source": .string("pack"), "confidence": .number(0.5)]),
+                     "x-stress": .number(2)]),
+            .object(["anchor": .object(["traj": .string("t4"), "t": .number(0)]), "onset": .string("ga"),
+                     "nucleus": .string("ī"), "coda": .string("la"),
+                     "lyric": .object(["vowel": .string("ī"), "source": .string("pack")])]),
+            .object(["anchor": .object(["traj": .string("t5"), "t": .number(0)]), "nucleus": .string("ī"),
+                     "lyric": .object(["vowel": .string("ī"), "source": .string("pack")])]),
+        ])
+        let doc = Self.piece([Self.phrase("p1", Self.melisma, syllables: stored), Self.phrase("p2", [Self.traj("u1", vowel: "a")])])
+        let p = Piece.fromJSON(doc)
+        let out = p.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue
+        XCTAssertEqual(out?[0]["syllables"], stored, "re-emitted byte-identical")
+        XCTAssertNil(out?[1]["syllables"], "the phrase that arrived without the key leaves without it")
+        XCTAssertEqual(p.loadReport.legacySafeReasons, ["x-stress"], "an unknown field is not legacy-holdable")
+        // And it survives an edit elsewhere in the track.
+        var q = p
+        try q.setSaFrequency(250)
+        XCTAssertEqual(q.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue?[0]["syllables"], stored)
+    }
+
+    func testMalformedSyllablesValueIsKeptVerbatim() {
+        let doc = Self.piece([Self.phrase("p1", Self.melisma, syllables: .string("not a list"))])
+        let p = Piece.fromJSON(doc)
+        XCTAssertNil(p.phraseGrid[0][0].syllables)
+        XCTAssertEqual(p.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue?.first?["syllables"], .string("not a list"))
+    }
+
+    func testUnknownInstrumentationLabelIsWrittenBackAsItCame() {
+        let doc = Self.piece([Self.phrase("p1", [Self.traj("t1")])], instrument: "Oud")
+        var p = Piece.fromJSON(doc)
+        XCTAssertEqual(p.toJSON()["instrumentation"], .strings(["Oud"]), "never rewritten as Sitar")
+        p.instrumentation = [.violin]
+        XCTAssertEqual(p.toJSON()["instrumentation"], .strings(["Violin"]), "a changed instrument writes its own label")
+    }
+
+    func testLyricsTextAndSystemRoundTrip() {
+        var doc = Self.piece([Self.phrase("p1", [Self.traj("t1")])],
+                             system: .object(["phonology": .string("hindi-urdu"), "x-future": .strings(["a"])]))
+        if case .object(var o) = doc { o["lyricsText"] = .array([.string("बाबुल"), .null]); doc = .object(o) }
+        let p = Piece.fromJSON(doc)
+        XCTAssertEqual(p.lyricsText ?? [], ["बाबुल", nil])
+        XCTAssertEqual(p.toJSON()["lyricsText"], doc["lyricsText"])
+        XCTAssertEqual(p.toJSON()["system"], doc["system"])
+    }
+
+    // MARK: Tier enabled: the heal is persisted
+
+    func testFlagOnPersistsTheHeal() throws {
+        let p = Piece.fromJSON(Self.piece([Self.phrase("p1", Self.melisma)], system: Self.hindustani))
+        XCTAssertEqual(anchors(p), [["t1", "t4", "t5"]])
+        XCTAssertNotNil(p.toJSON()["phraseGrid"]?.arrayValue?.first?.arrayValue?.first?["syllables"])
+        try assertTierSettled(p)
+    }
+
+    // MARK: Editors on a piece that carries the tier
+
+    func loc(_ p: Int, _ i: Int) -> TrajectoryLocation { TrajectoryLocation(track: 0, phraseIdx: p, trajIdx: i) }
+
+    func tierPiece() -> Piece { Piece.fromJSON(Self.piece([Self.phrase("p1", Self.melisma)], system: Self.hindustani)) }
+
+    func testVowelEditMidMelismaCutsTheSyllableAroundIt() throws {
+        var p = tierPiece()
+        try p.setVowel(at: loc(0, 1), "i")
+        XCTAssertEqual(anchors(p), [["t1", "t2", "t3", "t4", "t5"]])
+        XCTAssertEqual(vowels(p), ["ā", "i", "ā", "ī", nil, "ī"], "the legacy meaning: only that trajectory changed")
+        XCTAssertEqual(syllable(p, "t2")?.lyricSource, "human")
+        XCTAssertEqual(syllable(p, "t2")?.nucleus, "i")
+        try assertTierSettled(p)
+        // Same vowel again: nothing to cut.
+        var q = tierPiece()
+        try q.setVowel(at: loc(0, 1), "ā")
+        XCTAssertEqual(anchors(q), [["t1", "t4", "t5"]])
+    }
+
+    func testConsonantEditsStartAndEndSyllables() throws {
+        var p = tierPiece()
+        try p.setStartConsonant(at: loc(0, 2), "ma")           // mid-melisma onset: a new syllable
+        XCTAssertEqual(anchors(p), [["t1", "t3", "t4", "t5"]])
+        XCTAssertEqual(syllable(p, "t3")?.onset, .single("ma"))
+        try p.setEndConsonant(at: loc(0, 0), "na")             // a coda on t1 ends its syllable there
+        XCTAssertEqual(anchors(p), [["t1", "t2", "t3", "t4", "t5"]])
+        XCTAssertEqual(syllable(p, "t1")?.coda, .single("na"))
+        XCTAssertEqual(syllable(p, "t2")?.nucleus, "ā", "the rest keeps the vowel")
+        try p.setEndConsonant(at: loc(0, 3), nil)              // remove la
+        XCTAssertNil(syllable(p, "t4")?.coda)
+        XCTAssertNil(p.phraseGrid[0][0].trajectoryGrid[0][3].endConsonant)
+        try p.setStartConsonant(at: loc(0, 0), nil)            // remove ba
+        XCTAssertNil(syllable(p, "t1")?.onset)
+        XCTAssertNil(p.phraseGrid[0][0].trajectoryGrid[0][0].articulations["0.00"])
+        try assertTierSettled(p)
+    }
+
+    func testDeletingAnAnchorDropsItsSyllableAndTheRestKeepsItsVowel() throws {
+        var p = tierPiece()
+        try p.deleteTrajectory(at: loc(0, 0))
+        // t1 is a silence now: its syllable is gone; t2 starts the track after a silence, so it
+        // gets a syllable healed from its own fields (as the legacy model would read it).
+        XCTAssertEqual(anchors(p), [["t2", "t4", "t5"]])
+        XCTAssertEqual(syllable(p, "t2")?.nucleus, "ā")
+        XCTAssertNil(syllable(p, "t2")?.onset)
+        XCTAssertEqual(vowels(p).compactMap { $0 }, ["ā", "ā", "ī", "ī"])
+        try assertTierSettled(p)
+    }
+
+    func testRetypingAnAnchorToSilenceDropsItsSyllable() throws {
+        var p = tierPiece()
+        try p.retypeTrajectory(at: loc(0, 3), to: 12)
+        XCTAssertFalse(anchors(p)[0].contains("t4"))
+        try assertTierSettled(p)
+    }
+
+    func testInsertFixedLeftMovesTheSyllableStartToTheNewTrajectory() throws {
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [
+            .object(["id": .number(1), "durTot": .number(1), "uniqueId": .string("b1"), "vowel": .string("ā"),
+                     "startConsonant": .string("ba"),
+                     "pitches": .array([.object(["swara": .number(0), "raised": .bool(true), "oct": .number(0)]),
+                                        .object(["swara": .number(1), "raised": .bool(true), "oct": .number(0)])])]),
+        ])], system: Self.hindustani))
+        try p.insertFixedTrajectoryLeft(at: loc(0, 0), duration: 0.2)
+        let row = p.phraseGrid[0][0].trajectoryGrid[0]
+        XCTAssertEqual(anchors(p), [[row[0].uniqueId]])
+        XCTAssertEqual(row[0].startConsonant, "ba")
+        XCTAssertNil(row[1].startConsonant)
+        XCTAssertEqual(row.map(\.vowel), ["ā", "ā"])
+        try assertTierSettled(p)
+    }
+
+    func testSplittingASimpleMultipleKeepsTheAnchor() throws {
+        let pitches: JSONValue = .array((0..<3).map { _ in .object(["swara": .number(0), "raised": .bool(true), "oct": .number(0)]) })
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [
+            .object(["id": .number(6), "durTot": .number(1), "uniqueId": .string("m1"), "vowel": .string("ā"),
+                     "startConsonant": .string("ba"), "endConsonant": .string("la"), "pitches": pitches,
+                     "durArray": .numbers([0.5, 0.5])]),
+        ])], system: Self.hindustani))
+        let ids = try p.splitIntoSeparateBends(at: loc(0, 0))
+        XCTAssertEqual(ids.first, "m1")
+        XCTAssertEqual(anchors(p), [["m1"]])
+        let row = p.phraseGrid[0][0].trajectoryGrid[0]
+        XCTAssertEqual(row.first?.startConsonant, "ba")
+        XCTAssertEqual(row.last?.endConsonant, "la")
+        try assertTierSettled(p)
+    }
+
+    func testPasteIntoATierPhraseBringsItsPhonemes() throws {
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [
+            Self.traj("t1", vowel: "ā", start: "ba"), Self.silence("s1", dur: 2), Self.traj("t2", vowel: "ī"),
+        ])], system: Self.hindustani))
+        let clip = try p.copyTrajectories(at: [loc(0, 0)])
+        let pasted = try p.pasteTrajectories(clip, track: 0, at: 0.75)
+        XCTAssertEqual(pasted.count, 1)
+        let newUid = p.phraseGrid[0][pasted[0].phraseIdx].trajectoryGrid[0][pasted[0].trajIdx].uniqueId
+        XCTAssertEqual(syllable(p, newUid)?.onset, .single("ba"))
+        XCTAssertEqual(p.trajectory(at: pasted[0])?.vowel, "ā")
+        try assertTierSettled(p)
+    }
+
+    func testSplitAndMergeOfATierPhrase() throws {
+        var p = tierPiece()
+        try p.insertPhraseDivision(track: 0, phraseIdx: 0, at: 1.0)   // between t2 and t3, mid-melisma
+        XCTAssertEqual(p.phraseGrid[0].count, 2)
+        XCTAssertEqual(anchors(p), [["t1"], ["t4", "t5"]])
+        XCTAssertEqual(vowels(p), ["ā", "ā", "ā", "ī", nil, "ī"], "the extent crosses the boundary")
+        try assertTierSettled(p)
+        try p.deletePhraseDivision(track: 0, phraseIdx: 1)
+        XCTAssertEqual(anchors(p), [["t1", "t4", "t5"]])
+        try assertTierSettled(p)
+    }
+
+    func testAnotherPacksPhonemesAreNotEditableWithTheHindiEditors() {
+        var p = Piece.fromJSON(Self.piece([Self.phrase("p1", [Self.traj("t1")], syllables: .array([]))],
+                                          system: .object(["phonology": .string("jyutping")])))
+        XCTAssertThrowsError(try p.setVowel(at: loc(0, 0), "ā"))
+    }
+}

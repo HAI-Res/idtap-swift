@@ -120,6 +120,13 @@ public extension Piece {
             let ids = (d.strings("loosePhraseIDs") ?? []) + (d.array("strands") ?? []).flatMap { $0.strings("phraseIDs") ?? [] }
             for id in ids where !phraseIds.contains(id) { out.append("assemblage \(name) names a phrase that does not exist (\(id))") }
         }
+
+        // The syllable tier's error-level invariants (PROP-8), one line per code: a code the
+        // document already had when it was opened does not block a save, a new one does.
+        // Locations are left out because they move with every phrase edit.
+        for code in Set(checkSyllableInvariants().errors.map(\.code)).sorted() {
+            out.append("syllable tier: \(code)")
+        }
         return out
     }
 

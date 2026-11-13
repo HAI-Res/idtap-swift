@@ -105,6 +105,18 @@ public extension Piece {
             }
         }
         phraseGrid[track][startPIdx] = phrase
+        // On a phrase that carries the syllable tier, the clones' phonemes become syllables
+        // (healed from the legacy fields they were copied with); otherwise the projection
+        // would overwrite them on the next settle.
+        if s == 0, phrase.syllables != nil {
+            let pasted = Set(pastedIds)
+            let row = phrase.trajectoryGrid[0]
+            var runs: [[Trajectory]] = [[]]
+            for t in row { if pasted.contains(t.uniqueId) { runs[runs.count - 1].append(t) } else if !runs[runs.count - 1].isEmpty { runs.append([]) } }
+            for run in runs where run.contains(where: SyllableTier.hasPhonetics) {
+                insertSyllables(SyllableTier.healPhrase(run), track: track, phraseIdx: startPIdx)
+            }
+        }
         settleAfterEdit(track: track)
 
         // Groups among the clones (the web builds `new Group` per shared groupId).
