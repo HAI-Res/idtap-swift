@@ -304,6 +304,20 @@ final class LocalLibrary {
         (try? Data(contentsOf: locationsIndexURL)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
     }
 
+    /// Transcription Info on a file in the library (#18), without opening it: title, singer and
+    /// location written into the file at once (dateModified too), as ⌘S would.
+    nonisolated static func setInfo(of url: URL, title: String, singer: String, location: String) throws {
+        var p = Piece.fromJSON(try JSONValue.parse(Data(contentsOf: url)))
+        let t = title.trimmingCharacters(in: .whitespaces), s = singer.trimmingCharacters(in: .whitespaces)
+        let l = location.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty { p.title = t }
+        p.soloist = s.isEmpty ? nil : s
+        // Untouched, the field keeps what it had (the web's default stays the default).
+        if l != Self.location(file: p.location, recordingLabel: nil) { p.location = l }
+        p.dateModified = Date()
+        try p.toJSON().serializedData().write(to: url, options: .atomic)
+    }
+
     /// A transcription's `location` field when it says something (#18): not empty, and not the
     /// web's default "Santa Cruz", which every transcription made there carries unasked.
     nonisolated static func meaningfulLocation(_ s: String?) -> String? {

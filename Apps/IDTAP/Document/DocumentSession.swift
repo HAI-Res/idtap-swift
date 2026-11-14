@@ -726,6 +726,10 @@ final class DocumentSession {
             items.append(.separator)
             items.append(ContextMenuItem("Edit Phrases (Phrases tool, ⌘3)") { [weak self] in self?.editMode = .phraseDivisions })
         }
+        if isEditable {
+            items.append(.separator)
+            items.append(ContextMenuItem("Transcription Info…  (⌘I)") { [weak self] in self?.showInfo = true })
+        }
         return items
     }
 
@@ -1154,6 +1158,8 @@ final class DocumentSession {
             items.append(ContextMenuItem(String(format: "Add Phrase Division at %.2f s", time)) { [weak self] in self?.insertPhraseDivision(at: time) })
             items.append(ContextMenuItem(String(format: "Add Chikari at %.2f s", time)) { [weak self] in self?.insertChikari(at: time) })
         }
+        items.append(.separator)
+        items.append(ContextMenuItem("Transcription Info…  (⌘I)") { [weak self] in self?.showInfo = true })
         return items
     }
 

@@ -380,6 +380,15 @@ struct RootView: View {
             d.setInfo(location: "")
             check("a location cleared to nothing stays cleared (\"\(d.location)\")", d.location.isEmpty)
             d.undo()
+            // Right-click: the canvas and the ruler offer it; the item shows the sheet.
+            let canvasItem = d.contextMenu(trajectory: nil, marker: nil, time: 50, logFreq: log2(220)).first { $0.title.hasPrefix("Transcription Info") }
+            let rulerItem = d.rulerMenu(time: 50, tolerance: 0.1).first { $0.title.hasPrefix("Transcription Info") }
+            check("right-clicking the canvas or the ruler offers Transcription Info…", canvasItem != nil && rulerItem != nil)
+            canvasItem?.action()
+            try? await Task.sleep(for: .milliseconds(600))
+            check("and it shows the sheet", window.nsWindow?.attachedSheet != nil && d.showInfo)
+            d.showInfo = false
+            try? await Task.sleep(for: .milliseconds(400))
             await d.save()          // leave it as saved, so the next file opens in this window
         } else { check("#18: the reopened file has its recording", false) }
         // 3. With a recording from the start: the recording's length.
@@ -392,6 +401,16 @@ struct RootView: View {
               abs((d2?.piece?.model?.durTot ?? 0) - 24) < 0.1 && d2?.recordingFileName != nil)
         check("raga and Sa as asked (\(d2?.piece?.model?.raga.name ?? "-"), \(d2?.piece?.model?.raga.fundamental ?? -1))",
               d2?.piece?.model?.raga.name == "Bhairavi" && abs((d2?.piece?.model?.raga.fundamental ?? 0) - 233) < 1e-6)
+        // #18: the library's right-click Transcription Info… on a file no window has open.
+        do {
+            try LocalLibrary.setInfo(of: item.url, title: "From the library", singer: "Lib Singer", location: "Lib Room")
+            app.local.reload()
+            let r = app.local.items.first { $0.url == item.url }?.summary
+            let f = (try? Data(contentsOf: item.url)).flatMap { try? JSONValue.parse($0) }.map { Piece.fromJSON($0) }
+            check("the library's Transcription Info writes the closed file (\(r?.title ?? "-"), \(r?.soloist ?? "-"), \(r?.location ?? "-"))",
+                  r?.title == "From the library" && r?.soloist == "Lib Singer" && r?.location == "Lib Room"
+                  && f?.phraseGrid.first?.first?.trajectories.contains { $0.id == 1 } == true)
+        } catch { check("the library's Transcription Info writes the closed file (\(error))", false) }
         exit(ok ? 0 : 1)
     }
 
@@ -1206,6 +1225,7 @@ struct RootView: View {
                 let titles = menu.items.map(\.title).filter { !$0.isEmpty }
                 log("del: menu: \(titles)")
                 check("the row menu has Move to Trash…", titles.contains("Move to Trash…"))
+                check("and Transcription Info… (#18)", titles.contains("Transcription Info…"))
                 let before = Set(app.local.items.map(\.url.lastPathComponent))
                 if let i = menu.items.firstIndex(where: { $0.title == "Move to Trash…" }) { menu.performActionForItem(at: i) }
                 check("it asks first (clicked Move to Trash on the prompt)", await RootView.clickPromptButton("Move to Trash", on: nsw))

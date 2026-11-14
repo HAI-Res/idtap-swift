@@ -13,6 +13,8 @@ struct LibraryView: View {
     @Environment(WindowModel.self) private var window
     @Environment(\.openWindow) private var openWindow
     @State private var renameTarget: TranscriptionSummary?
+    /// Right-click ▸ Transcription Info… on a file on this Mac that no window has open (#18).
+    @State private var infoTarget: LocalLibrary.Item?
     @State private var cloneTarget: TranscriptionSummary?
     @State private var deleteTarget: TranscriptionSummary?
     @State private var uploadTarget: LocalLibrary.Item?
@@ -77,6 +79,16 @@ struct LibraryView: View {
             else if model.library.isEmpty { await model.refreshLibrary() }
             await model.loadEditableCollections()
             model.local.reload()
+        }
+        .sheet(item: $infoTarget) { item in
+            TranscriptionInfoSheet(initial: .init(title: item.summary.title, singer: item.summary.soloist ?? "",
+                                                  location: item.summary.location ?? ""),
+                                   canChange: true) { info in
+                do {
+                    try LocalLibrary.setInfo(of: item.url, title: info.title, singer: info.singer, location: info.location)
+                    model.local.reload()
+                } catch { model.lastError = "Transcription Info not saved: \(error.localizedDescription)" }
+            }
         }
         .alert("Rename transcription", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
             TextField("Title", text: $newTitle)
@@ -316,6 +328,7 @@ struct LibraryView: View {
     private func onlineMenu(_ row: TranscriptionSummary) -> some View {
         Button("Open") { Task { await window.open(row) } }
         Button("Open in New Window") { openInNewWindow(row) }
+        Button("Transcription Info…") { showInfo(row) }
         Button("Clone…") { newTitle = row.title + " (copy)"; cloneTarget = row }
         if row.canEdit {
             Button("Rename…") { newTitle = row.title; renameTarget = row }
@@ -343,6 +356,9 @@ struct LibraryView: View {
     private func localMenu(_ item: LocalLibrary.Item) -> some View {
         Button("Open") { Task { await window.open(item.summary) } }
         Button("Open in New Window") { openInNewWindow(item.summary) }
+        Button("Transcription Info…") {
+            if model.window(showing: item.id) != nil { showInfo(item.summary) } else { infoTarget = item }
+        }
         Divider()
         Button(item.uploadedID == nil ? "Upload to swara.studio…" : "Upload Again to swara.studio…") { uploadTarget = item }
             .disabled(model.user == nil)
@@ -374,6 +390,20 @@ struct LibraryView: View {
         if NSEvent.modifierFlags.contains(.command) { openInNewWindow(s); return }
         #endif
         Task { await window.open(s) }
+    }
+
+    /// Transcription Info… in the window that has the piece open, or after opening it here: the
+    /// sheet then edits the open copy (one undoable edit, ⌘S saves), so there is never a second.
+    private func showInfo(_ s: TranscriptionSummary) {
+        if let other = model.window(showing: s.id) {
+            other.bringToFront()
+            other.document?.showInfo = true
+            return
+        }
+        Task {
+            await window.open(s)
+            window.document?.showInfo = true
+        }
     }
 
     /// A new window for the piece, or the window already showing it.

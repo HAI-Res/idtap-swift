@@ -5,13 +5,26 @@ import IDTAPCore
 /// who sings, and where it was recorded — edited together as one undoable edit (⌘S saves it).
 /// The window title shows them as "Raga · Singer · Location".
 struct TranscriptionInfoSheet: View {
-    let document: DocumentSession
+    struct Info: Equatable { var title = "", singer = "", location = "" }
+    let initial: Info
+    let canChange: Bool
+    let apply: (Info) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var singer = ""
     @State private var location = ""
 
-    private var canChange: Bool { document.canSave }
+    /// The open transcription: one undoable edit, saved with ⌘S.
+    init(document: DocumentSession) {
+        initial = Info(title: document.displayTitle, singer: document.singer, location: document.location)
+        canChange = document.canSave
+        apply = { document.setInfo(title: $0.title, singer: $0.singer, location: $0.location) }
+    }
+
+    /// Any transcription, e.g. a file in the library (written at once).
+    init(initial: Info, canChange: Bool, apply: @escaping (Info) -> Void) {
+        self.initial = initial; self.canChange = canChange; self.apply = apply
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -39,7 +52,7 @@ struct TranscriptionInfoSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("OK") {
-                    document.setInfo(title: title, singer: singer, location: location)
+                    apply(Info(title: title, singer: singer, location: location))
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -49,9 +62,9 @@ struct TranscriptionInfoSheet: View {
         .padding(20)
         .frame(width: 440)
         .onAppear {
-            title = document.displayTitle
-            singer = document.singer
-            location = document.location
+            title = initial.title
+            singer = initial.singer
+            location = initial.location
         }
     }
 }
