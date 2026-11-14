@@ -135,10 +135,10 @@ final class DocumentSession {
             refreshBarSelection()
         }
     }
-    /// The one trajectory whose dots can be dragged (issue #12). In Select a click only
-    /// selects; pressing a shape (the bar's Shape menu or the panel's grid) with one trajectory
-    /// selected changes it to that shape and puts it here. Cleared when the selection changes
-    /// and on Esc.
+    /// The trajectory being edited (issue #12). A selected trajectory shows its dots; a click
+    /// only selects, and the first drag of one of its dots (or its orientation dot) puts it here,
+    /// as does pressing a shape (the bar's Shape menu, the shape card, keys 1–8). Cleared when
+    /// the selection changes and on Esc.
     var editingTrajectoryID: String?
     /// Put the single selected trajectory in edit, so its dots can be dragged.
     func editSelected() {
@@ -499,7 +499,7 @@ final class DocumentSession {
         if editMode == .draw {
             return pendingPoints.enumerated().map { DragHandle(trajectoryID: "pending", index: $0.offset, time: $0.element.time, logFreq: $0.element.logFreq) }
         }
-        guard selection.count == 1, let id = selection.first, id == editingTrajectoryID, let model = piece?.model,
+        guard selection.count == 1, let id = selection.first, let model = piece?.model,
               let loc = model.location(ofTrajectory: id), let traj = model.trajectory(at: loc),
               traj.id != 12 else { return [] }
         let times = model.dragDotTimes(at: loc)
@@ -547,8 +547,15 @@ final class DocumentSession {
 
     /// The dot drag shown live: the move is applied to the model from before the drag and
     /// drawn (not played, not undoable) at most ~40 times a second; `endHandleDrag` commits it.
+    /// Dragging a trajectory's dot (or its orientation dot) puts that trajectory in edit.
+    private func enterEdit(for handle: DragHandle) {
+        let id = handle.trajectoryID.hasPrefix("slope:") ? String(handle.trajectoryID.dropFirst(6)) : handle.trajectoryID
+        if editingTrajectoryID != id, selection == [id] { editingTrajectoryID = id }
+    }
+
     func previewHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
         guard !handle.trajectoryID.hasPrefix("meter:"), handle.trajectoryID != "pending" else { return }
+        enterEdit(for: handle)
         let now = Date()
         guard now.timeIntervalSince(lastDragPreview) > 1.0 / 40 else { return }
         lastDragPreview = now
@@ -607,6 +614,7 @@ final class DocumentSession {
     }
 
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        if !handle.trajectoryID.hasPrefix("meter:"), handle.trajectoryID != "pending" { enterEdit(for: handle) }
         if handle.trajectoryID.hasPrefix("slope:") {
             let id = String(handle.trajectoryID.dropFirst(6))
             guard let model = dragBase ?? piece?.model, let loc = model.location(ofTrajectory: id),

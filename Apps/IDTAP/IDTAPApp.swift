@@ -1963,14 +1963,22 @@ struct RootView: View {
                 }
                 doc.selectTrajectory(target.id, extend: false)
                 try? await Task.sleep(for: .milliseconds(300))
-                check(doc.dragHandles.isEmpty && tv.dragHandles.isEmpty, "Select: a selected trajectory shows no dots")
-                // Press on the end dot's spot and drag: nothing may move.
+                check(!doc.dragHandles.isEmpty && !tv.dragHandles.isEmpty && doc.editingTrajectoryID == nil,
+                      "Select: a selected trajectory shows its dots (\(doc.dragHandles.count)) and is not in edit")
+                // A click on the end dot only picks it: no edit, nothing moves.
                 let end = target.points.last!
                 let before = doc.piece?.display.trajectories.first { $0.id == target.id }?.points
+                mouse(.leftMouseDown, pt(end.t, end.lf)); mouse(.leftMouseUp, pt(end.t, end.lf)); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.editingTrajectoryID == nil && doc.piece?.display.trajectories.first { $0.id == target.id }?.points == before,
+                      "Select: a click on a dot moves nothing and does not enter edit")
+                // Dragging it enters edit and moves it, as one undo step.
                 mouse(.leftMouseDown, pt(end.t, end.lf))
                 for i in 1...5 { mouse(.leftMouseDragged, pt(end.t, end.lf + 0.04 * Double(i))); try? await Task.sleep(for: .milliseconds(30)) }
-                mouse(.leftMouseUp, pt(end.t, end.lf + 0.2)); try? await Task.sleep(for: .milliseconds(300))
-                check(doc.piece?.display.trajectories.first { $0.id == target.id }?.points == before, "Select: dragging where a dot is moves nothing")
+                mouse(.leftMouseUp, pt(end.t, end.lf + 0.2)); try? await Task.sleep(for: .milliseconds(400))
+                let moved = doc.piece?.display.trajectories.first { $0.id == target.id }?.points != before
+                check(doc.editingTrajectoryID == target.id && moved, "Select: dragging a dot enters edit and moves it (editing \(doc.editingTrajectoryID == target.id))")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.piece?.display.trajectories.first { $0.id == target.id }?.points == before, "one ⌘Z takes the drag back")
                 // Press Sloped Start.
                 doc.selectTrajectory(target.id, extend: false)
                 doc.pickShape(2)
@@ -2004,7 +2012,8 @@ struct RootView: View {
                 }
                 doc.selectTrajectory(other.id, extend: false)
                 try? await Task.sleep(for: .milliseconds(200))
-                check(doc.editingTrajectoryID == nil && doc.dragHandles.isEmpty, "selecting another trajectory ends edit")
+                check(doc.editingTrajectoryID == nil && doc.dragHandles.allSatisfy { $0.trajectoryID == other.id || $0.trajectoryID == "slope:" + other.id },
+                      "selecting another trajectory ends edit; its own dots show")
                 // A plain drag on empty space (no Shift) draws a box that selects what it touches;
                 // a click there without a drag still clears the selection.
                 doc.editMode = .select
