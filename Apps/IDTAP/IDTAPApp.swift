@@ -2040,6 +2040,93 @@ struct RootView: View {
                 exit(ok ? 0 : 4)
                 #endif
             }
+            // IDTAP_DRAW_TEST=1 (issue #12): Draw, with real mouse events. Dots: a click places a
+            // dot, ⌘Z takes it back and ⇧⌘Z puts it again; the second dot makes the trajectory
+            // (one undo step). Curve: a drag draws a freehand line that becomes a Simple
+            // Multiple (a level one a Fixed note); a click draws nothing. Exit 0 if all held.
+            if env["IDTAP_DRAW_TEST"] != nil {
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(1.2))
+                guard let nsw = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let content = nsw.contentView,
+                      let model = doc.piece?.model else { log("draw: no window or model"); exit(2) }
+                func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                guard let tv = all(content).first(where: { $0 is IDTAPCanvas.TimelineView }) as? IDTAPCanvas.TimelineView else { log("draw: no timeline"); exit(2) }
+                var ok = true
+                func check(_ cond: Bool, _ what: String) { ok = ok && cond; log("draw: \(cond ? "ok  " : "FAIL") \(what)") }
+                @MainActor func mouse(_ type: NSEvent.EventType, _ q: CGPoint) {
+                    if let e = NSEvent.mouseEvent(with: type, location: tv.convert(q, to: nil), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: nsw.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                        switch type {
+                        case .leftMouseDown: tv.mouseDown(with: e)
+                        case .leftMouseDragged: tv.mouseDragged(with: e)
+                        default: tv.mouseUp(with: e)
+                        }
+                    }
+                }
+                @MainActor func pt(_ t: Double, _ lf: Double) -> CGPoint {
+                    CGPoint(x: doc.viewport.x(forTime: t, in: tv.bounds), y: doc.viewport.y(forLogFreq: lf, in: tv.bounds))
+                }
+                @MainActor func sounding() -> Int { doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).filter { $0.id != 12 }.count ?? 0 }
+                // A silence of at least 0.45 s on track 1, brought into view.
+                var gap: (Double, Double)? = nil
+                for ph in model.phraseGrid[0] {
+                    for t in ph.trajectories where t.id == 12 && t.durTot >= 0.45 && gap == nil {
+                        let a = (ph.startTime ?? 0) + (t.startTime ?? 0)
+                        gap = (a, a + t.durTot)
+                    }
+                }
+                guard let (g0, g1) = gap else { log("draw: no silence in the piece"); exit(2) }
+                doc.viewport.timeStart = max(0, g0 - 1); doc.viewport.timeEnd = g1 + 1
+                try? await Task.sleep(for: .milliseconds(400))
+                log("draw: silence \(g0)–\(g1), view \(doc.viewport.timeStart)–\(doc.viewport.timeEnd)")
+                let t0 = g0 + 0.08, t1 = min(g1 - 0.08, t0 + 1.0)
+                let lf = (doc.viewport.logFreqMin + doc.viewport.logFreqMax) / 2
+                doc.editMode = .draw
+                doc.drawStyle = .dots
+                doc.drawShapeID = 1
+                let n0 = sounding()
+                try? await Task.sleep(for: .milliseconds(300))
+                mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf)); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.pendingPoints.count == 1 && sounding() == n0, "Dots: a click places one dot (\(doc.pendingPoints.count))")
+                check(doc.undoTitle == "Undo Dot", "Edit ▸ Undo names it (\(doc.undoTitle))")
+                doc.undo()
+                check(doc.pendingPoints.isEmpty, "⌘Z takes the dot back")
+                doc.redo()
+                check(doc.pendingPoints.count == 1, "⇧⌘Z puts it again")
+                mouse(.leftMouseDown, pt(t1, lf + 0.3)); mouse(.leftMouseUp, pt(t1, lf + 0.3)); try? await Task.sleep(for: .milliseconds(300))
+                let made = doc.selectedTrajectory
+                check(doc.pendingPoints.isEmpty && sounding() == n0 + 1 && made?.id == 1, "the second dot makes a Bend (\(made.map { Trajectory.names[$0.id] } ?? "-"))")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(sounding() == n0, "one ⌘Z takes the trajectory back")
+                // Curve.
+                doc.drawStyle = .curve
+                doc.selection = []
+                try? await Task.sleep(for: .milliseconds(300))
+                mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf)); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.pendingPoints.isEmpty && sounding() == n0, "Curve: a click draws nothing")
+                mouse(.leftMouseDown, pt(t0, lf))
+                for i in 1...40 {
+                    let f = Double(i) / 40
+                    mouse(.leftMouseDragged, pt(t0 + (t1 - t0) * f, lf + 0.25 * sin(f * 2 * .pi)))
+                }
+                mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
+                let curve = doc.selectedTrajectory
+                check(sounding() == n0 + 1 && curve?.id == 6 && (curve?.pitches.count ?? 0) >= 3,
+                      "a wavy drag makes a Simple Multiple (\(curve.map { "\(Trajectory.names[$0.id]), \($0.pitches.count) pitches" } ?? "-"))")
+                if let c = curve {
+                    let hi = c.logFreqs.max() ?? 0, lo = c.logFreqs.min() ?? 0
+                    check(hi > lf + 0.15 && lo < lf - 0.15, String(format: "it follows the line: %.2f…%.2f around %.2f", lo, hi, lf))
+                }
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(sounding() == n0, "one ⌘Z takes the curve back")
+                mouse(.leftMouseDown, pt(t0, lf))
+                for i in 1...20 { mouse(.leftMouseDragged, pt(t0 + (t1 - t0) * Double(i) / 20, lf)) }
+                mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
+                check(doc.selectedTrajectory?.id == 0, "a level drag makes a Fixed note (\(doc.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))")
+                exit(ok ? 0 : 4)
+                #endif
+            }
             // IDTAP_FIT_TEST=1: the editor bar's fit buttons. Fit time with nothing selected shows
             // the whole piece; with one trajectory selected, about that trajectory; fit pitch
             // brackets the notes. Exit 0 if all three hold.

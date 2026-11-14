@@ -87,7 +87,11 @@ final class DocumentSession {
     var legendText: String? {
         guard piece != nil else { return nil }
         var lines = ["Mode: \(editMode.rawValue)"]
-        if editMode == .draw { lines.append("\(pendingPoints.count) points · \(Trajectory.names[drawShapeID]) · ⏎ commits") }
+        if editMode == .draw {
+            if drawStyle == .curve { lines.append("Curve · drag to draw") }
+            else if let n = Self.referenceDotCount(drawShapeID) { lines.append("\(pendingPoints.count) of \(n) dots · \(Trajectory.names[drawShapeID]) · ⌘Z takes a dot back") }
+            else { lines.append("\(pendingPoints.count) points · \(Trajectory.names[drawShapeID]) · ⏎ commits") }
+        }
         if !selection.isEmpty { lines.append("\(selection.count) selected" + (selectedDot.map { " · dot \($0)" } ?? "")) }
         if let r = loopRegion { lines.append(String(format: "Loop %.2f–%.2f s", r.0, r.1)) }
         if isDirty { lines.append("unsaved changes") }
@@ -107,8 +111,51 @@ final class DocumentSession {
         return f.string(from: d)
     }
 
-    /// Draw mode: clicked points waiting for Return (committed through insertTrajectory).
-    var pendingPoints: [TrajectoryPoint] = []
+    /// Draw mode: clicked points waiting to become a trajectory (insertTrajectory). Every
+    /// change is one step of its own undo (⌘Z takes back the last dot), until it is committed.
+    var pendingPoints: [TrajectoryPoint] = [] {
+        didSet {
+            guard !restoringPending, pendingPoints != oldValue else { return }
+            pendingUndo.append(oldValue)
+            pendingRedo = []
+        }
+    }
+    @ObservationIgnored private var restoringPending = false
+    private(set) var pendingUndo: [[TrajectoryPoint]] = []
+    private(set) var pendingRedo: [[TrajectoryPoint]] = []
+    /// Drop the pending dots and their undo steps (after a commit, on Esc).
+    private func resetPending() {
+        restoringPending = true
+        pendingPoints = []
+        restoringPending = false
+        pendingUndo = []
+        pendingRedo = []
+    }
+    private func restorePending(_ pts: [TrajectoryPoint]) {
+        restoringPending = true
+        pendingPoints = pts
+        restoringPending = false
+    }
+
+    /// How Draw draws: two reference dots (the trajectory is made as soon as the shape has
+    /// its dots) or a freehand curve (drag; made on release).
+    enum DrawStyle: String, CaseIterable { case dots = "Dots", curve = "Curve" }
+    static let drawStyleKey = "studio.swara.idtap.drawStyle"
+    var drawStyle: DrawStyle = DrawStyle(rawValue: UserDefaults.standard.string(forKey: DocumentSession.drawStyleKey) ?? "") ?? .dots {
+        didSet {
+            UserDefaults.standard.set(drawStyle.rawValue, forKey: Self.drawStyleKey)
+            if drawStyle == .curve { resetPending() }
+        }
+    }
+    /// Dots a shape is made from in Dots: start and end (a ladle also its turn); nil for the
+    /// shapes made of any number of dots (Simple Multiple, the krintins), which wait for ⏎.
+    static func referenceDotCount(_ id: Int) -> Int? {
+        switch id {
+        case 0, 1, 2, 3, 13: return 2
+        case 4, 5: return 3
+        default: return nil
+        }
+    }
     /// Shape id used when committing pending points (Trajectory.names index).
     var drawShapeID: Int = 1
     /// The Pluck / Dampen checkboxes when nothing is selected: what a newly drawn sitar
@@ -194,11 +241,11 @@ final class DocumentSession {
     var canEditTradition: Bool { canSave && piece?.model != nil }
     private(set) var undoStack: [HistoryStep] = []
     private(set) var redoStack: [HistoryStep] = []
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    var canUndo: Bool { !undoStack.isEmpty || !pendingUndo.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty || !pendingRedo.isEmpty }
     /// "Undo Drag dot" / "Redo Delete" for the Edit menu.
-    var undoTitle: String { undoStack.last.map { "Undo \($0.label)" } ?? "Undo" }
-    var redoTitle: String { redoStack.last.map { "Redo \($0.label)" } ?? "Redo" }
+    var undoTitle: String { !pendingUndo.isEmpty ? "Undo Dot" : (undoStack.last.map { "Undo \($0.label)" } ?? "Undo") }
+    var redoTitle: String { !pendingRedo.isEmpty ? "Redo Dot" : (redoStack.last.map { "Redo \($0.label)" } ?? "Redo") }
     var isEditable: Bool { piece?.model != nil }
     var canSave: Bool {
         guard barEditable else { return false }
@@ -386,6 +433,12 @@ final class DocumentSession {
     }
 
     func undo() {
+        // Dots placed but not yet a trajectory come off one at a time first.
+        if let prev = pendingUndo.popLast() {
+            pendingRedo.append(pendingPoints)
+            restorePending(prev)
+            return
+        }
         guard let current = piece?.model, let prev = undoStack.popLast() else { return }
         redoStack.append(HistoryStep(label: prev.label, model: current, date: prev.date))
         replaceModel(prev.model)
@@ -393,6 +446,11 @@ final class DocumentSession {
     }
 
     func redo() {
+        if let next = pendingRedo.popLast() {
+            pendingUndo.append(pendingPoints)
+            restorePending(next)
+            return
+        }
         guard let current = piece?.model, let next = redoStack.popLast() else { return }
         undoStack.append(HistoryStep(label: next.label, model: current, date: next.date))
         replaceModel(next.model)
@@ -631,8 +689,9 @@ final class DocumentSession {
         }
         if handle.trajectoryID == "pending" {
             guard pendingPoints.indices.contains(handle.index) else { return }
-            pendingPoints[handle.index] = TrajectoryPoint(time: time, logFreq: logFreq)
-            pendingPoints.sort { $0.time < $1.time }
+            var pts = pendingPoints
+            pts[handle.index] = TrajectoryPoint(time: time, logFreq: logFreq)
+            pendingPoints = pts.sorted { $0.time < $1.time }
             return
         }
         guard let model = dragBase ?? piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { cancelDragPreview(); return }
@@ -660,7 +719,9 @@ final class DocumentSession {
         if handle.trajectoryID.hasPrefix("meter:") { seek(to: handle.time); return }
         if handle.isOrientation { return }
         if handle.trajectoryID == "pending" {
-            pendingPoints.remove(at: handle.index)   // click a pending point to drop it
+            var pts = pendingPoints
+            pts.remove(at: handle.index)   // click a pending point to drop it
+            pendingPoints = pts
             return
         }
         selectedDot = selectedDot == handle.index ? nil : handle.index
@@ -842,35 +903,63 @@ final class DocumentSession {
         case .meter:
             break   // the canvas draws the region and reports it through onRegionChange
         case .draw:
-            pendingPoints.append(TrajectoryPoint(time: time, logFreq: logFreq))
-            pendingPoints.sort { $0.time < $1.time }
+            guard drawStyle == .dots else { return }   // Curve draws by dragging
+            pendingPoints = (pendingPoints + [TrajectoryPoint(time: time, logFreq: logFreq)]).sorted { $0.time < $1.time }
             auditionPitch(track: editingTrack, logFreq: logFreq)
+            if let n = Self.referenceDotCount(drawShapeID), pendingPoints.count >= n { commitPendingPoints() }
         }
     }
 
     /// Commit the pending points as a new trajectory of `drawShapeID` on the editing track.
     func commitPendingPoints() {
         guard pendingPoints.count >= 2 else { lastEditMessage = "Click at least two points"; return }
-        let pts = pendingPoints
-        let track = editingTrack, id = drawShapeID
+        if insertDrawn(pendingPoints, id: drawShapeID, label: "Draw trajectory") { resetPending() }
+    }
+
+    /// Draw ▸ Curve: a freehand stroke's key points (left to right) become one trajectory: a
+    /// Fixed note when it stays on one pitch, a simple Bend for two points, else a Simple
+    /// Multiple through them. Points closer than 30 ms are merged.
+    func commitCurve(_ raw: [(time: Double, logFreq: Double)]) {
+        guard editMode == .draw, drawStyle == .curve, isEditable else { return }
+        var pts: [TrajectoryPoint] = []
+        for p in raw {
+            let q = TrajectoryPoint(time: p.time, logFreq: p.logFreq)
+            if let last = pts.last, q.time - last.time < 0.03 {
+                if p.time == raw.last?.time, pts.count > 1 { pts[pts.count - 1] = q }   // keep the real end
+                continue
+            }
+            pts.append(q)
+        }
+        guard pts.count >= 2 else { lastEditMessage = "Draw a longer curve"; return }
+        let flat = pts.allSatisfy { abs($0.logFreq - pts[0].logFreq) < 0.02 }
+        if flat {
+            let lf = pts.map(\.logFreq).reduce(0, +) / Double(pts.count)
+            pts = [TrajectoryPoint(time: pts[0].time, logFreq: lf), TrajectoryPoint(time: pts[pts.count - 1].time, logFreq: lf)]
+        }
+        let id = flat ? 0 : (pts.count == 2 ? 1 : 6)
+        _ = insertDrawn(pts, id: id, label: "Draw curve")
+    }
+
+    /// One drawn trajectory on the editing track, as one undo step; it becomes the selection.
+    @discardableResult
+    private func insertDrawn(_ pts: [TrajectoryPoint], id: Int, label: String) -> Bool {
+        let track = editingTrack
         var opts = NewTrajectoryOptions()
         opts.stringIdx = editingString
         opts.pluck = drawPluck
         opts.dampen = drawDampen
         var made: TrajectoryLocation? = nil
-        applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
-        if made != nil {
-            pendingPoints = []
-            if let loc = made, let t = piece?.model?.trajectory(at: loc) { selection = [t.uniqueId] }
-        }
+        applyEdit(label) { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
+        if let loc = made, let t = piece?.model?.trajectory(at: loc) { selection = [t.uniqueId] }
+        return made != nil
     }
 
-    func clearPendingPoints() { pendingPoints = [] }
+    func clearPendingPoints() { resetPending() }
 
     /// Escape: out of whatever is going on, in one press. Drops pending Draw points, the
     /// selected dot and the selection, and returns to the Select tool.
     func escapeKey() {
-        pendingPoints = []
+        resetPending()
         selectedDot = nil
         editingTrajectoryID = nil
         selection = []

@@ -120,6 +120,14 @@ public final class TimelineView: TimelinePlatformView {
     public var plainDragSelects = false
     /// The rubber band of a plain drag has not yet moved far enough to be a drag.
     private var selectionRectIsPlainPress = false
+    /// Freehand drawing (the app's Draw ▸ Curve): a drag draws a stroke, and on release the
+    /// stroke's key points (simplified to within `freehandTolerance` pt, left to right) are
+    /// reported as (time, log2 frequency). A press without a drag is an ordinary click.
+    public var freehandDraws = false
+    public var freehandTolerance: CGFloat = 3
+    public var onFreehandStroke: (([(time: Double, logFreq: Double)]) -> Void)?
+    private var freehandPoints: [CGPoint] = []
+    private let freehandLayer = CAShapeLayer()
     /// The loop / speed region, in musical time. Set by the app, or by a drag when
     /// `regionMode` is on (or a drag on the TimeAxisView, which reports through its own
     /// `onRegionChange`).
@@ -338,6 +346,13 @@ public final class TimelineView: TimelinePlatformView {
         timeGuideLayer.lineDashPattern = [5, 4]
         timeGuideLayer.fillColor = nil
         overlayLayer.addSublayer(timeGuideLayer)
+        freehandLayer.actions = noImplicitActions
+        freehandLayer.isHidden = true
+        freehandLayer.lineWidth = 2
+        freehandLayer.fillColor = nil
+        freehandLayer.lineCap = .round
+        freehandLayer.lineJoin = .round
+        overlayLayer.addSublayer(freehandLayer)
         plateLayer.actions = noImplicitActions
         plateDelegate.view = self
         plateLayer.delegate = plateDelegate
@@ -1069,6 +1084,42 @@ public final class TimelineView: TimelinePlatformView {
     /// Hit-test a point and fire the matching callback, as a click would.
     public func performClick(at point: CGPoint) { handleClick(at: point) }
 
+    /// Ramer–Douglas–Peucker: the points that keep the polyline within `tolerance`.
+    static func simplify(_ pts: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
+        guard pts.count > 2 else { return pts }
+        let a = pts[0], b = pts[pts.count - 1]
+        let dx = b.x - a.x, dy = b.y - a.y, len = max(hypot(dx, dy), 1e-9)
+        var worst = 0, dmax: CGFloat = 0
+        for i in 1..<(pts.count - 1) {
+            let d = abs(dy * pts[i].x - dx * pts[i].y + b.x * a.y - b.y * a.x) / len
+            if d > dmax { dmax = d; worst = i }
+        }
+        guard dmax > tolerance else { return [a, b] }
+        let left = simplify(Array(pts[...worst]), tolerance: tolerance)
+        let right = simplify(Array(pts[worst...]), tolerance: tolerance)
+        return left.dropLast() + right
+    }
+
+    /// The stroke as key points left to right: a part drawn backwards in time is skipped.
+    func freehandKeyPoints(_ stroke: [CGPoint]) -> [(time: Double, logFreq: Double)] {
+        var forward: [CGPoint] = []
+        for p in stroke where forward.last.map({ p.x > $0.x }) ?? true { forward.append(p) }
+        return Self.simplify(forward, tolerance: freehandTolerance).map { p in
+            (viewport.time(forX: p.x, in: bounds), viewport.logFreq(forY: p.y, in: bounds))
+        }
+    }
+
+    private func updateFreehandLayer() {
+        withoutImplicitAnimations {
+            let path = CGMutablePath()
+            if let f = freehandPoints.first { path.move(to: f); for p in freehandPoints.dropFirst() { path.addLine(to: p) } }
+            freehandLayer.frame = overlayLayer.bounds
+            freehandLayer.path = path
+            freehandLayer.strokeColor = style.previewColor
+            freehandLayer.isHidden = freehandPoints.count < 2
+        }
+    }
+
     private func handleClick(at point: CGPoint) {
         if placesTimes {
             if let marker = marker(at: point) { onMarkerClick?(marker); return }
@@ -1179,6 +1230,10 @@ public final class TimelineView: TimelinePlatformView {
             dragGhost = p
             return
         }
+        if freehandDraws, onFreehandStroke != nil {
+            freehandPoints = [p]
+            return
+        }
         if let edge = regionEdge(at: p), !event.modifierFlags.contains(.shift) {
             beginRegionEdgeDrag(edge, at: p)
             return
@@ -1210,6 +1265,10 @@ public final class TimelineView: TimelinePlatformView {
 
     public override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if !freehandPoints.isEmpty {
+            if let last = freehandPoints.last, hypot(p.x - last.x, p.y - last.y) >= 1 { freehandPoints.append(p); updateFreehandLayer() }
+            return
+        }
         if draggingRegionEdge != nil {
             updateRegionEdgeDrag(to: p)
             return
@@ -1241,6 +1300,14 @@ public final class TimelineView: TimelinePlatformView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        if let first = freehandPoints.first {
+            let stroke = freehandPoints
+            freehandPoints = []
+            updateFreehandLayer()
+            let far = stroke.contains { abs($0.x - first.x) >= 3 || abs($0.y - first.y) >= 3 }
+            if far { onFreehandStroke?(freehandKeyPoints(stroke)) } else { handleClick(at: first) }
+            return
+        }
         if draggingRegionEdge != nil {
             endRegionEdgeDrag(at: convert(event.locationInWindow, from: nil))
             return

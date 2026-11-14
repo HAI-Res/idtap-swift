@@ -240,10 +240,24 @@ struct EditorBar: View, Equatable {
 
     private var drawControls: some View {
         HStack(spacing: 6) {
-            Text("\(document.pendingPoints.count) points").foregroundStyle(theme.secondary).lineLimit(1)
-            BarButton(theme: theme, on: false, action: { document.commitPendingPoints() }) { Text("Commit ⏎") }
-                .disabled(document.pendingPoints.count < 2)
-                .tip("Make a trajectory from the clicked points (⏎)")
+            HStack(spacing: 0) {
+                ForEach(DocumentSession.DrawStyle.allCases, id: \.self) { style in
+                    BarButton(theme: theme, on: document.drawStyle == style, action: { document.drawStyle = style }) { Text(style.rawValue) }
+                        .tip(style == .dots
+                             ? "Dots: click the start and end of the trajectory (a ladle also its turn); it is made as soon as the shape has its dots. ⌘Z takes a dot back."
+                             : "Curve: drag to draw the line freehand; on release it becomes a trajectory through its key points (a Fixed note if it stays level).")
+                }
+            }
+            if document.drawStyle == .dots {
+                let n = DocumentSession.referenceDotCount(document.drawShapeID)
+                Text(n.map { "\(document.pendingPoints.count) of \($0) dots" } ?? "\(document.pendingPoints.count) points")
+                    .foregroundStyle(theme.secondary).lineLimit(1)
+                if n == nil {
+                    BarButton(theme: theme, on: false, action: { document.commitPendingPoints() }) { Text("Commit ⏎") }
+                        .disabled(document.pendingPoints.count < 2)
+                        .tip("Make a trajectory from the clicked points (⏎)")
+                }
+            }
         }
     }
 

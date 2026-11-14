@@ -84,6 +84,9 @@ struct TimelineHost: View {
         c.reverseWheelDirection = reverseScroll
         // Select: a plain drag on empty space draws a box that selects what it touches.
         c.plainDragSelects = document.editMode == .select
+        // Draw ▸ Curve: a drag draws a freehand stroke that becomes a trajectory on release.
+        c.freehandDraws = document.isEditable && document.editMode == .draw && document.drawStyle == .curve
+        c.onFreehandStroke = { [document] pts in document.commitCurve(pts) }
         c.placesTimes = document.isEditable && (document.editMode == .phraseDivisions || document.editMode == .chikaris)
         if document.editMode == .phraseDivisions { c.timeGuideSnap = { [document] t in document.phraseDivisionTime(at: t) } }
         return c
