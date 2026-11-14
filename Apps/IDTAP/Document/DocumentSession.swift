@@ -146,6 +146,8 @@ final class DocumentSession {
     static let undoLimit = 200
     /// Edit ▸ Show Edit History (the History sheet).
     var showHistory = false
+    /// File ▸ Transcription Info… (TranscriptionInfoSheet, #18).
+    var showInfo = false
     /// "Edit Tradition…" (editors only: a piece this user can save).
     var showTradition = false
     var canEditTradition: Bool { canSave && piece?.model != nil }
@@ -1386,10 +1388,15 @@ final class DocumentSession {
     /// The singer of this transcription (its `soloist`). Transcriptions on this Mac with the same
     /// singer share open phase and bandwidth, the voice fields, made from all their recordings.
     var singer: String { piece?.model?.soloist?.trimmingCharacters(in: .whitespaces) ?? "" }
-    /// Where this transcription's recording was made (room, mic, source). Recordings of the
+    /// Where this transcription's recording was made (room, mic, source): the file's own
+    /// `location` (#18), else the label this Mac keeps for the recording. Recordings of the
     /// singer at the same location share tilt and tract scale, which follow the recording chain
     /// rather than the singer (atsl TWO_PASS.md §5).
-    private(set) var location = ""
+    var location: String {
+        LocalLibrary.location(file: piece?.model?.location, recordingLabel: recordingLocation.isEmpty ? nil : recordingLocation)
+    }
+    /// This Mac's location label for the recording (from before locations were kept in files).
+    private(set) var recordingLocation = ""
 
     /// Where the voice playing now came from.
     enum VoiceSource: Equatable { case none, recording, pooled(singer: String, location: String) }
@@ -1414,7 +1421,7 @@ final class DocumentSession {
 
     private func loadRecordingVoice(for rec: URL) {
         voiceRecording = rec
-        location = LocalLibrary.location(ofRecording: rec) ?? ""
+        recordingLocation = LocalLibrary.location(ofRecording: rec) ?? ""
         reloadVoice()
     }
 
@@ -1439,21 +1446,46 @@ final class DocumentSession {
     }
 
     /// Label this transcription with its singer (an undoable edit; ⌘S saves it).
-    func setSinger(_ name: String) {
-        let clean = name.trimmingCharacters(in: .whitespaces)
-        guard clean != singer else { return }
-        applyEdit("Singer") { $0.soloist = clean.isEmpty ? nil : clean }
-        reloadVoice()
+    func setSinger(_ name: String) { setInfo(singer: name) }
+
+    /// Label where the recording was made: the file's `location` (an undoable edit; ⌘S saves
+    /// it), and this Mac's label for the recording, which voice pooling also reads.
+    func setLocation(_ name: String) { setInfo(location: name) }
+
+    /// Transcription Info (#18): title, singer and location as one undoable edit. nil leaves
+    /// a field as it is.
+    func setInfo(title: String? = nil, singer newSinger: String? = nil, location newLocation: String? = nil) {
+        let clean = { (s: String?) in s?.trimmingCharacters(in: .whitespaces) }
+        let t = clean(title).flatMap { $0.isEmpty || $0 == displayTitle ? nil : $0 }
+        let s = clean(newSinger).flatMap { $0 == singer ? nil : $0 }
+        let l = clean(newLocation).flatMap { $0 == location ? nil : $0 }
+        guard t != nil || s != nil || l != nil else { return }
+        let label = [t.map { _ in "Title" }, s.map { _ in "Singer" }, l.map { _ in "Location" }].compactMap { $0 }
+        applyEdit(label.count == 1 ? label[0] : "Transcription info") { m in
+            if let t { m.title = t }
+            if let s { m.soloist = s.isEmpty ? nil : s }
+            if let l { m.location = l }
+        }
+        // "Santa Cruz" typed on purpose reads as the web's default in the file; this Mac's label
+        // for the recording keeps it from falling back to an older one.
+        if let l, l == LocalLibrary.webDefaultLocation, let rec = voiceRecording {
+            LocalLibrary.setLocation(l, ofRecording: rec)
+            recordingLocation = l
+        }
+        if s != nil || l != nil { reloadVoice() }
     }
 
-    /// Label where the recording was made (kept with the recording at once; not an edit).
-    func setLocation(_ name: String) {
-        guard let rec = voiceRecording else { return }
-        let clean = name.trimmingCharacters(in: .whitespaces)
-        guard clean != location else { return }
-        LocalLibrary.setLocation(clean, ofRecording: rec)
-        location = clean
-        reloadVoice()
+    /// The window's title: the transcription's own title, else the library's.
+    var displayTitle: String {
+        let t = piece?.model?.title.trimmingCharacters(in: .whitespaces) ?? ""
+        return t.isEmpty || t.lowercased() == "untitled" ? summary.title : t
+    }
+
+    /// Under the window title: raga · singer · location, and the owner when it isn't you.
+    func subtitle(currentUserID: String?) -> String {
+        var parts = [piece?.model?.raga.name ?? summary.ragaName ?? "", singer, location]
+        if let owner = summary.ownerName, let uid = summary.userID, uid != currentUserID { parts.append(owner) }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     #if os(macOS)

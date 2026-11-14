@@ -18,6 +18,7 @@ struct EditorScreen: View {
     /// The window's own scheme (the Mac's Appearance), read outside the override below so
     /// Match System follows it.
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         let _ = PerfBodies.hit("EditorScreen")
@@ -60,9 +61,13 @@ struct EditorScreen: View {
         .background(WebTheme.black)
         .font(WebTheme.font())
         .sheet(isPresented: $document.showHistory) { EditHistoryView(document: document) }
+        .sheet(isPresented: $document.showInfo) { TranscriptionInfoSheet(document: document) }
         .sheet(isPresented: $document.showTradition) { TraditionSheet(document: document) }
-        .navigationTitle(document.summary.title)
-        .navigationSubtitle([document.summary.ragaName, document.summary.ownerName].compactMap { $0 }.joined(separator: " · "))
+        // The transcription's labels (#18): its title, then raga · singer · location.
+        .navigationTitle(document.displayTitle)
+        #if os(macOS)
+        .navigationSubtitle(document.subtitle(currentUserID: app.user?.uid))
+        #endif
     }
 
     /// Renderer.vue: the mode-tile row, then the plot with the x axis on top and the y axis on

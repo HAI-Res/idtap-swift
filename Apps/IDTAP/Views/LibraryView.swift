@@ -238,7 +238,8 @@ struct LibraryView: View {
                     .width(min: 160, ideal: 260)
                 TableColumn("Raga", value: \LibraryRow.raga) { Text($0.raga) }
                 TableColumn("Instrumentation", value: \LibraryRow.instruments) { Text($0.instruments) }
-                TableColumn("Artist", value: \LibraryRow.artist) { Text($0.artist) }
+                TableColumn("Singer", value: \LibraryRow.artist) { Text($0.artist) }
+                TableColumn("Location", value: \LibraryRow.location) { Text($0.location) }
                 TableColumn("Owner", value: \LibraryRow.owner) { Text($0.owner) }
                 TableColumn("Length", value: \LibraryRow.length) { Text(clock($0.length)).monospacedDigit() }
                     .width(min: 50, ideal: 60)
@@ -262,6 +263,8 @@ struct LibraryView: View {
                 TableColumn("Title", value: \LibraryRow.title) { row in titleCell(row) }
                     .width(min: 160, ideal: 300)
                 TableColumn("Raga", value: \LibraryRow.raga) { Text($0.raga) }
+                TableColumn("Singer", value: \LibraryRow.artist) { Text($0.artist) }
+                TableColumn("Location", value: \LibraryRow.location) { Text($0.location) }
                 TableColumn("Instrumentation", value: \LibraryRow.instruments) { Text($0.instruments) }
                 TableColumn("Length", value: \LibraryRow.length) { Text(clock($0.length)).monospacedDigit() }
                     .width(min: 50, ideal: 60)
