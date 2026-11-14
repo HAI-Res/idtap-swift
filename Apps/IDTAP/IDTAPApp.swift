@@ -775,6 +775,10 @@ struct RootView: View {
         d.applyEdit("Draw", track: 1) { _ = try $0.insertTrajectory(track: 1, points: [TrajectoryPoint(time: 2, logFreq: lf), TrajectoryPoint(time: 3, logFreq: lf + 0.25)], id: 1) }
         let handSung = d.piece?.model?.phraseGrid[1].flatMap(\.trajectories).filter { $0.id != 12 }.count ?? 0
         check("drawing goes into the hand track (\(handSung) sung)", handSung == 1)
+        d.renameTrack(1, title: "Hand (renamed)")
+        check("Rename Track renames it in the bar (\(d.barTracks.map(\.name)))", d.barTracks.last?.name == "Hand (renamed)")
+        d.undo()
+        check("undo restores the title", d.barTracks.last?.name == "Hand")
         // Transcribe into New Track, as the sheet does it.
         guard let audio = d.transcribableRecording else { check("multi-track: the recording can be transcribed", false); return }
         let t = ModelTranscriber()

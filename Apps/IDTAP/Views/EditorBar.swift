@@ -60,6 +60,8 @@ struct EditorBar: View, Equatable {
     nonisolated static func == (a: EditorBar, b: EditorBar) -> Bool { a.document === b.document }
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
     @Environment(AppModel.self) private var app
+    @State private var renamingTrack = false
+    @State private var trackTitle = ""
     /// What Snap turns back on after it was switched off.
     @AppStorage("studio.swara.idtap.snapChoice") private var lastSnap = SnapChoice.sargam.rawValue
 
@@ -260,6 +262,9 @@ struct EditorBar: View, Equatable {
                 .pickerStyle(.inline).labelsHidden()
                 Divider()
             }
+            Button("Rename Track…") { trackTitle = document.editingTrackTitle; renamingTrack = true }
+                .disabled(!document.isEditable)
+            Divider()
             Button("Add Empty Track") { [document] in document.addEmptyTrack(title: app.user?.name ?? NSFullUserName()) }
                 .disabled(!document.isEditable)
             #if os(macOS)
@@ -273,6 +278,11 @@ struct EditorBar: View, Equatable {
             }
         }
         .tip("The track you draw and paste on, and adding a track (empty, or the model's transcription)")
+        .alert("Rename track \(document.editingTrack + 1)", isPresented: $renamingTrack) {
+            TextField("Title", text: $trackTitle)
+            Button("Rename") { [document] in document.renameTrack(document.editingTrack, title: trackTitle) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Leave it empty to show the instrument.") }
         if document.barTracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
             BarMenu(theme: theme) {
                 Picker("String", selection: $document.editingString) {

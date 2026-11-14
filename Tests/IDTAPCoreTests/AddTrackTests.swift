@@ -81,4 +81,15 @@ final class AddTrackTests: XCTestCase {
         XCTAssertEqual(back.validate(), [])
         XCTAssertEqual(try reload(back).validate(), [])
     }
+
+    func testRenamingATrackSurvivesItsFile() throws {
+        var p = try modelPiece(duration: 30)
+        p.addTrack(instrument: .vocalM, title: "Model")
+        p.renameTrack(0, title: " Raymond ")
+        p.renameTrack(1, title: "Model (rerank)")
+        p.renameTrack(5, title: "nothing")
+        XCTAssertEqual(p.trackTitles, ["Raymond", "Model (rerank)"])
+        XCTAssertEqual(try reload(p).trackTitles, ["Raymond", "Model (rerank)"])
+        XCTAssertEqual(try reload(p).validate(), [])
+    }
 }

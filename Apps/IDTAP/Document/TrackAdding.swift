@@ -16,6 +16,19 @@ extension DocumentSession {
         if let index { editingTrack = index }
     }
 
+    /// Track ▸ Rename Track…
+    func renameTrack(_ track: Int, title: String) {
+        guard let m = piece?.model, m.instrumentation.indices.contains(track),
+              (m.trackTitles.indices.contains(track) ? m.trackTitles[track] : "") != title.trimmingCharacters(in: .whitespaces) else { return }
+        applyEdit("Rename track") { $0.renameTrack(track, title: title) }
+    }
+
+    /// The editing track's own title ("" when it shows its instrument).
+    var editingTrackTitle: String {
+        guard let m = piece?.model, m.trackTitles.indices.contains(editingTrack) else { return "" }
+        return m.trackTitles[editingTrack]
+    }
+
     /// Add the model's transcription (its Piece JSON, phrases already divided) as a new track
     /// titled "Model" and switch to it. Returns the track's index and its phrases as added (JSON),
     /// for the training-pair store.

@@ -56,4 +56,12 @@ public extension Piece {
         durTot = total
         return index
     }
+
+    /// Give a track a title (#17), e.g. "Model" or the transcriber's name. An empty title
+    /// shows the track's instrument instead, as the web does.
+    mutating func renameTrack(_ track: Int, title: String) {
+        guard instrumentation.indices.contains(track) else { return }
+        while trackTitles.count < instrumentation.count { trackTitles.append("") }
+        trackTitles[track] = title.trimmingCharacters(in: .whitespaces)
+    }
 }
