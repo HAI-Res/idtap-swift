@@ -123,7 +123,7 @@ struct EditorBar: View, Equatable {
         let n = document.selection.count
         if n == 0 { return ("Trajectory", "none selected") }
         if n == 1, let t = document.barSelectedShape {
-            return ("Trajectory", t.name + (document.selectedDot.map { " · point \($0 + 1)" } ?? ""))
+            return ("Trajectory", t.name + (document.editingTrajectoryID != nil ? " · editing" : "") + (document.selectedDot.map { " · point \($0 + 1)" } ?? ""))
         }
         return ("Trajectories", "\(n) selected")
     }
@@ -556,8 +556,7 @@ struct ShapeControl: View {
     }
 
     private func choose(_ id: Int) {
-        document.drawShapeID = id
-        if document.barSelectedShape.map({ $0.id != id }) == true { document.retypeSelected(to: id) }
+        document.pickShape(id)
         open = false
     }
 }

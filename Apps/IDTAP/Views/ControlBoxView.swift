@@ -212,13 +212,12 @@ struct TrajSelectPanelView: View {
                         .aspectRatio(1, contentMode: .fit)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            document.drawShapeID = id
-                            if document.editMode == .select, !document.selection.isEmpty { document.retypeSelected(to: id) }
+                            document.pickShape(id)
                         }
                         .onHover { inside in
                             if inside { hoveredShape = id } else if hoveredShape == id { hoveredShape = nil }
                         }
-                        .tip("\(Trajectory.names[id]). Click: new trajectories are drawn with this curve; in Select mode it also changes the selected trajectory's shape.")
+                        .tip("\(Trajectory.names[id]). Click: new trajectories are drawn with this curve; in Select mode it also gives the selected trajectory this shape and lets you drag its dots.")
                 }
             }
             // The name of the hovered tile, else the highlighted one.

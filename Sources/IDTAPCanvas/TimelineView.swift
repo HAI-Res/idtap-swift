@@ -642,6 +642,16 @@ public final class TimelineView: TimelinePlatformView {
             guard viewport.containsTime(h.time) else { continue }
             let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds), y: viewport.y(forLogFreq: h.logFreq, in: bounds))
             let rect = CGRect(x: p.x - handleRadius, y: p.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
+            if h.isOrientation {
+                // A hollow diamond, a little larger than a dot, so it reads as a different handle.
+                let r = handleRadius + 1.5
+                let d = CGMutablePath()
+                d.move(to: CGPoint(x: p.x, y: p.y - r)); d.addLine(to: CGPoint(x: p.x + r, y: p.y))
+                d.addLine(to: CGPoint(x: p.x, y: p.y + r)); d.addLine(to: CGPoint(x: p.x - r, y: p.y)); d.closeSubpath()
+                ctx.addPath(d); ctx.setFillColor(style.background); ctx.fillPath()
+                ctx.addPath(d); ctx.setStrokeColor(style.playheadColor); ctx.setLineWidth(2); ctx.strokePath()
+                continue
+            }
             let selected = h.index == selectedHandleIndex
             let rr = selected ? rect.insetBy(dx: -2, dy: -2) : rect
             ctx.setFillColor(selected ? style.sectionStartColor : style.playheadColor)

@@ -128,7 +128,31 @@ final class DocumentSession {
     @ObservationIgnored private var loadedRules: JSONValue?
 
     // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
-    var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil }; refreshBarSelection() } }
+    var selection: Set<String> = [] {
+        didSet {
+            if selection.count != 1 { selectedDot = nil }
+            if let e = editingTrajectoryID, selection != [e] { editingTrajectoryID = nil }
+            refreshBarSelection()
+        }
+    }
+    /// The one trajectory whose dots can be dragged (issue #12). In Select a click only
+    /// selects; pressing a shape (the bar's Shape menu or the panel's grid) with one trajectory
+    /// selected changes it to that shape and puts it here. Cleared when the selection changes
+    /// and on Esc.
+    var editingTrajectoryID: String?
+    /// Put the single selected trajectory in edit, so its dots can be dragged.
+    func editSelected() {
+        guard selection.count == 1, let id = selection.first, piece?.model?.location(ofTrajectory: id) != nil else { return }
+        editingTrajectoryID = id
+    }
+    /// A shape pressed in the bar's Shape menu or the panel's grid: the shape new trajectories
+    /// get, and with one trajectory selected in Select, that trajectory's new shape and edit.
+    func pickShape(_ id: Int) {
+        drawShapeID = id
+        guard editMode == .select, selection.count == 1 else { return }
+        if barSelectedShape?.id != id { retypeSelected(to: id) }
+        editSelected()
+    }
     /// Index of the selected control point of the single selected trajectory (arrow keys nudge it).
     var selectedDot: Int?
     var isDirty = false
@@ -439,16 +463,46 @@ final class DocumentSession {
         if editMode == .draw {
             return pendingPoints.enumerated().map { DragHandle(trajectoryID: "pending", index: $0.offset, time: $0.element.time, logFreq: $0.element.logFreq) }
         }
-        guard selection.count == 1, let id = selection.first, let model = piece?.model,
+        guard selection.count == 1, let id = selection.first, id == editingTrajectoryID, let model = piece?.model,
               let loc = model.location(ofTrajectory: id), let traj = model.trajectory(at: loc),
               traj.id != 12 else { return [] }
         let times = model.dragDotTimes(at: loc)
         var xs = [0.0]
         var acc = 0.0
         for d in traj.durArray ?? [1] { acc += d; xs.append(acc) }
-        return zip(times, xs).enumerated().map { i, pair in
+        var handles = zip(times, xs).enumerated().map { i, pair in
             DragHandle(trajectoryID: id, index: i, time: pair.0, logFreq: traj.compute(min(1, max(0, pair.1)), logScale: true))
         }
+        if let seg = Self.slopeSegment(traj), times.indices.contains(seg.dots.1) {
+            // The orientation dot sits on the curve halfway through its sloped part.
+            let t = (times[seg.dots.0] + times[seg.dots.1]) / 2
+            let x = (xs[seg.dots.0] + xs[seg.dots.1]) / 2
+            handles.append(DragHandle(trajectoryID: "slope:" + id, index: 0, time: t,
+                                      logFreq: traj.compute(min(1, max(0, x)), logScale: true), isOrientation: true))
+        }
+        return handles
+    }
+
+    /// The sloped part of a sloped shape: its two end dots, the pitches at them, and whether
+    /// it eases out (Sloped Start, Ladle: `id2`) or in (Sloped End, Reverse Ladle: `id3`).
+    static func slopeSegment(_ traj: Trajectory) -> (dots: (Int, Int), easesOut: Bool, lf: (Double, Double))? {
+        let l = traj.logFreqs
+        switch traj.id {
+        case 2 where l.count >= 2: return ((0, 1), true, (l[0], l[1]))
+        case 3 where l.count >= 2: return ((0, 1), false, (l[0], l[1]))
+        case 4 where l.count >= 3: return ((0, 1), true, (l[0], l[1]))
+        case 5 where l.count >= 3: return ((1, 2), false, (l[1], l[2]))
+        default: return nil
+        }
+    }
+
+    /// The slope that puts the sloped part's midpoint at `logFreq` (0.1–10).
+    static func slope(for traj: Trajectory, logFreq: Double) -> Double? {
+        guard let seg = slopeSegment(traj), abs(seg.lf.1 - seg.lf.0) > 1e-6 else { return nil }
+        let f = min(max((logFreq - seg.lf.0) / (seg.lf.1 - seg.lf.0), 0.001), 0.999)
+        // id2 at x = ½: a + (b − a)(1 − ½^s); id3: a + (b − a)·½^s.
+        let s = seg.easesOut ? log(1 - f) / log(0.5) : log(f) / log(0.5)
+        return min(max(s, 0.1), 10)
     }
 
     /// The model from before a dot drag began, while the drag is shown live (nil otherwise).
@@ -463,6 +517,14 @@ final class DocumentSession {
         guard now.timeIntervalSince(lastDragPreview) > 1.0 / 40 else { return }
         lastDragPreview = now
         if dragBase == nil { dragBase = piece?.model }
+        if handle.trajectoryID.hasPrefix("slope:") {
+            let id = String(handle.trajectoryID.dropFirst(6))
+            guard var m = dragBase, let loc = m.location(ofTrajectory: id), let traj = m.trajectory(at: loc),
+                  let s = Self.slope(for: traj, logFreq: logFreq), (try? m.setSlope(at: loc, s)) != nil else { return }
+            piece = LoadedPiece.make(from: m, previous: piece?.description, changedTrack: loc.track, changedPhrases: [loc.phraseIdx],
+                                     reusingScore: piece?.score)
+            return
+        }
         guard var m = dragBase, let loc = m.location(ofTrajectory: handle.trajectoryID) else { return }
         // While dragging, the curve follows the pointer exactly; the Sargam Magnet snaps it to
         // a note only on release.
@@ -509,6 +571,13 @@ final class DocumentSession {
     }
 
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        if handle.trajectoryID.hasPrefix("slope:") {
+            let id = String(handle.trajectoryID.dropFirst(6))
+            guard let model = dragBase ?? piece?.model, let loc = model.location(ofTrajectory: id),
+                  let traj = model.trajectory(at: loc), let s = Self.slope(for: traj, logFreq: logFreq) else { cancelDragPreview(); return }
+            applyEdit("Slope", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setSlope(at: loc, s) }
+            return
+        }
         if handle.trajectoryID.hasPrefix("meter:") {
             let parts = handle.trajectoryID.split(separator: ":").map(String.init)
             guard parts.count == 3 else { return }
@@ -545,6 +614,7 @@ final class DocumentSession {
     func clickHandle(_ handle: DragHandle) {
         cancelDragPreview()
         if handle.trajectoryID.hasPrefix("meter:") { seek(to: handle.time); return }
+        if handle.isOrientation { return }
         if handle.trajectoryID == "pending" {
             pendingPoints.remove(at: handle.index)   // click a pending point to drop it
             return
@@ -754,6 +824,7 @@ final class DocumentSession {
     func escapeKey() {
         pendingPoints = []
         selectedDot = nil
+        editingTrajectoryID = nil
         selection = []
         if editMode != .select { editMode = .select }
     }

@@ -776,15 +776,15 @@ struct RootView: View {
         var dead = 0, total = 0
         func points() -> [SIMDPoint] { doc.piece?.display.trajectories.first { $0.id == tid }?.points ?? [] }
         for shape in ids {
-            doc.selectTrajectory(tid, extend: false)
+            doc.selectTrajectory(tid, extend: false); doc.editSelected()
             doc.retypeSelected(to: shape)
-            doc.selectTrajectory(tid, extend: false)
-            let handles = doc.dragHandles
+            doc.selectTrajectory(tid, extend: false); doc.editSelected()
+            let handles = doc.dragHandles.filter { !$0.isOrientation }
             var line = "sweep: shape \(shape) (\(Trajectory.names[shape])) \(handles.count) dots:"
             for h in handles {
                 let span = (handles.last!.time - handles.first!.time)
                 for (name, dt, dlf) in [("up", 0.0, 0.08), ("down", 0.0, -0.08), ("left", -span * 0.1, 0.0), ("right", span * 0.1, 0.0)] {
-                    doc.selectTrajectory(tid, extend: false)
+                    doc.selectTrajectory(tid, extend: false); doc.editSelected()
                     let before = points()
                     doc.lastEditMessage = nil
                     doc.endHandleDrag(h, time: h.time + dt, logFreq: h.logFreq + dlf)
@@ -1452,8 +1452,8 @@ struct RootView: View {
                 }
                 log("demo: phrases before=\(p0) afterInsert=\(p1) afterDelete=\(p2) msg=\(doc.lastEditMessage ?? "-")")
                 if let third = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
-                    doc.selectTrajectory(third.id, extend: false)
-                    if let h = doc.dragHandles.last {
+                    doc.selectTrajectory(third.id, extend: false); doc.editSelected()
+                    if let h = doc.dragHandles.last(where: { !$0.isOrientation }) {
                         doc.endHandleDrag(h, time: h.time - 0.05, logFreq: h.logFreq + 0.1)
                         let moved = doc.dragHandles.last
                         doc.selectedDot = doc.dragHandles.count - 1
@@ -1625,9 +1625,9 @@ struct RootView: View {
                     guard let m = doc.piece?.model, m.phraseGrid[0].indices.contains(phraseIdx) else { continue }
                     let target = m.phraseGrid[0][phraseIdx].trajectories[trajIdx]
                     doc.editMode = .select
-                    doc.selectTrajectory(target.uniqueId, extend: false)
+                    doc.selectTrajectory(target.uniqueId, extend: false); doc.editSelected()
                     try? await Task.sleep(for: .milliseconds(500))
-                    let handles = doc.dragHandles
+                    let handles = doc.dragHandles.filter { !$0.isOrientation }
                     guard let h = dotLast ? handles.last : handles.first else { log("drag: no handles"); allOK = false; continue }
                     let before = spans()
                     // What the VIEW holds (and draws), not the document's copy.
@@ -1754,6 +1754,83 @@ struct RootView: View {
                 await PerfHarness.run(doc: doc)
                 #endif
                 exit(0)
+            }
+            // IDTAP_EDIT_TEST=1 (issue #12): Select vs edit. A selected trajectory shows no dots
+            // and a press where its dot is only selects; pressing Sloped Start puts it in edit
+            // with its dots and an orientation dot; dragging that dot with real mouse events
+            // changes the slope and only the slope; selecting another trajectory ends edit.
+            if env["IDTAP_EDIT_TEST"] != nil {
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(1.2))
+                guard let nsw = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let content = nsw.contentView,
+                      let p = doc.piece, let model = p.model else { log("edit: no window or model"); exit(2) }
+                func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                guard let tv = all(content).first(where: { $0 is IDTAPCanvas.TimelineView }) as? IDTAPCanvas.TimelineView else { log("edit: no timeline"); exit(2) }
+                var ok = true
+                func check(_ cond: Bool, _ what: String) { ok = ok && cond; log("edit: \(cond ? "ok  " : "FAIL") \(what)") }
+                // A sounding trajectory with two distinct pitches near the middle of the view.
+                let lo = doc.viewport.timeStart, hi = doc.viewport.timeEnd
+                let sounding = p.display.trajectories.filter { t in
+                    !t.isSilent && t.points.count > 4 && t.points.first!.t >= lo && t.points.last!.t <= hi
+                        && abs((t.points.first?.lf ?? 0) - (t.points.last?.lf ?? 0)) > 0.05
+                }
+                guard let target = sounding.first, let other = sounding.dropFirst().first else { log("edit: no suitable trajectories"); exit(2) }
+                @MainActor func mouse(_ type: NSEvent.EventType, _ q: CGPoint) {
+                    if let e = NSEvent.mouseEvent(with: type, location: tv.convert(q, to: nil), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: nsw.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                        switch type {
+                        case .leftMouseDown: tv.mouseDown(with: e)
+                        case .leftMouseDragged: tv.mouseDragged(with: e)
+                        default: tv.mouseUp(with: e)
+                        }
+                    }
+                }
+                @MainActor func pt(_ t: Double, _ lf: Double) -> CGPoint {
+                    CGPoint(x: doc.viewport.x(forTime: t, in: tv.bounds), y: doc.viewport.y(forLogFreq: lf, in: tv.bounds))
+                }
+                doc.selectTrajectory(target.id, extend: false)
+                try? await Task.sleep(for: .milliseconds(300))
+                check(doc.dragHandles.isEmpty && tv.dragHandles.isEmpty, "Select: a selected trajectory shows no dots")
+                // Press on the end dot's spot and drag: nothing may move.
+                let end = target.points.last!
+                let before = doc.piece?.display.trajectories.first { $0.id == target.id }?.points
+                mouse(.leftMouseDown, pt(end.t, end.lf))
+                for i in 1...5 { mouse(.leftMouseDragged, pt(end.t, end.lf + 0.04 * Double(i))); try? await Task.sleep(for: .milliseconds(30)) }
+                mouse(.leftMouseUp, pt(end.t, end.lf + 0.2)); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.piece?.display.trajectories.first { $0.id == target.id }?.points == before, "Select: dragging where a dot is moves nothing")
+                // Press Sloped Start.
+                doc.selectTrajectory(target.id, extend: false)
+                doc.pickShape(2)
+                try? await Task.sleep(for: .milliseconds(300))
+                let traj = doc.piece?.model.flatMap { m in m.location(ofTrajectory: target.id).flatMap { m.trajectory(at: $0) } }
+                let orient = doc.dragHandles.filter(\.isOrientation)
+                check(traj?.id == 2 && doc.editingTrajectoryID == target.id, "pressing Sloped Start retypes it and puts it in edit (shape \(traj?.id ?? -1))")
+                check(doc.dragHandles.count >= 3 && orient.count == 1 && tv.dragHandles.contains(where: \.isOrientation), "edit: \(doc.dragHandles.count - orient.count) dots and \(orient.count) orientation dot")
+                if let out = env["IDTAP_EDIT_SNAPSHOT"], let img = tv.snapshotImage(scale: 2),
+                   let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dest, img, nil); CGImageDestinationFinalize(dest)
+                }
+                if let h = orient.first, let slope0 = traj?.slope {
+                    let dots0 = doc.dragHandles.filter { !$0.isOrientation }
+                    let p0 = pt(h.time, h.logFreq)
+                    // Toward the second pitch: the curve should get there sooner (a larger slope).
+                    let toward: CGFloat = (traj!.logFreqs[1] > traj!.logFreqs[0]) ? -1 : 1
+                    mouse(.leftMouseDown, p0)
+                    for i in 1...6 { mouse(.leftMouseDragged, CGPoint(x: p0.x, y: p0.y + toward * CGFloat(i) * 3)); try? await Task.sleep(for: .milliseconds(40)) }
+                    mouse(.leftMouseUp, CGPoint(x: p0.x, y: p0.y + toward * 18)); try? await Task.sleep(for: .milliseconds(400))
+                    let after = doc.piece?.model.flatMap { m in m.location(ofTrajectory: target.id).flatMap { m.trajectory(at: $0) } }
+                    let dots1 = doc.dragHandles.filter { !$0.isOrientation }
+                    check((after?.slope ?? slope0) > slope0 + 0.05, String(format: "orientation dot drag changes the slope: %.2f → %.2f", slope0, after?.slope ?? -1))
+                    check(dots1 == dots0, "the ordinary dots stay where they were")
+                    check(doc.canUndo, "one undo step")
+                }
+                doc.selectTrajectory(other.id, extend: false)
+                try? await Task.sleep(for: .milliseconds(200))
+                check(doc.editingTrajectoryID == nil && doc.dragHandles.isEmpty, "selecting another trajectory ends edit")
+                _ = model
+                exit(ok ? 0 : 4)
+                #endif
             }
             // IDTAP_FIT_TEST=1: the editor bar's fit buttons. Fit time with nothing selected shows
             // the whole piece; with one trajectory selected, about that trajectory; fit pitch
