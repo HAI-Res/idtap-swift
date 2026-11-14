@@ -19,6 +19,7 @@ struct NewTranscriptionSheet: View {
     @State private var raga = "Yaman"
     @State private var ragaNames: [String] = []
     @State private var instrument: Instrument = .vocalM
+    @State private var tradition: Tradition = .hindustani
     @State private var sa: Double = 220
     @State private var minutes: Double = 1
     @State private var recording: URL?
@@ -42,7 +43,8 @@ struct NewTranscriptionSheet: View {
     private var isVocal: Bool { instrument == .vocalM || instrument == .vocalF }
     #if os(macOS)
     private var hasRecording: Bool { recording != nil || serverRecording != nil }
-    private var willTranscribe: Bool { transcribe && hasRecording && isVocal }
+    /// The model writes Hindi vowels, so it starts only Hindustani transcriptions.
+    private var willTranscribe: Bool { transcribe && hasRecording && isVocal && tradition == .hindustani }
     #else
     private var willTranscribe: Bool { false }
     #endif
@@ -52,14 +54,23 @@ struct NewTranscriptionSheet: View {
             Text("New Transcription").font(.title3.weight(.semibold))
             Form {
                 TextField("Title", text: $title, prompt: Text("e.g. Yaman ālāp, take 2"))
+                Picker("Tradition", selection: $tradition) {
+                    ForEach(Tradition.allCases) { Text($0.label).tag($0) }
+                }
+                .accessibilityIdentifier("tradition")
                 HStack {
-                    TextField("Raga", text: $raga)
+                    TextField(tradition == .hindustani ? "Raga" : "Tuning (raga)", text: $raga)
                     if !ragaNames.isEmpty {
                         Menu("Choose") {
                             ForEach(ragaNames, id: \.self) { name in Button(name) { raga = name } }
                         }
                         .fixedSize()
                     }
+                }
+                if tradition != .hindustani {
+                    Text("Pitch is still described with a raga for now; other pitch systems come later. "
+                         + "Syllables are edited on swara.studio for now.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("Instrument", selection: $instrument) {
                     ForEach(Instrument.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -101,10 +112,11 @@ struct NewTranscriptionSheet: View {
                 #if os(macOS)
                 Toggle(isOn: $transcribe) {
                     Text("Transcribe the recording with the model")
-                    Text(transcribeHint).foregroundStyle(.secondary)
+                    Text(tradition == .hindustani ? transcribeHint : "Hindustani only for now: the model writes Hindi vowels.")
+                        .foregroundStyle(.secondary)
                 }
                 .accessibilityIdentifier("transcribe-with-model")
-                .disabled(transcriber.isRunning)
+                .disabled(transcriber.isRunning || tradition != .hindustani)
                 .help("Runs the trajectory model (rg_world_tx, greedy decoding) on this Mac and starts the transcription from its result.")
                 #endif
             }
@@ -365,7 +377,7 @@ struct NewTranscriptionSheet: View {
             let item = try model.local.createTranscription(
                 title: title.trimmingCharacters(in: .whitespaces), ragaName: raga.trimmingCharacters(in: .whitespaces),
                 fundamental: sa, instrument: instrument, duration: serverRecording?.duration ?? minutes * 60,
-                recording: recording, audioID: serverRecording?.id)
+                recording: recording, audioID: serverRecording?.id, tradition: tradition)
             model.librarySource = .local
             dismiss()
             Task { await window.open(item.summary) }

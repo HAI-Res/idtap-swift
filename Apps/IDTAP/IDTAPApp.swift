@@ -177,6 +177,9 @@ struct EditorCommands: Commands {
                 .keyboardShortcut(.tab, modifiers: [.shift])
                 .disabled(document == nil)
             Divider()
+            Button("Edit Tradition…") { document?.showTradition = true }
+                .disabled(!(document?.canEditTradition ?? false))
+            Divider()
             Button("Escape: Clear Selection, Back to Select") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.escapeKey() } }
                 .keyboardShortcut(.escape, modifiers: [])
         }
