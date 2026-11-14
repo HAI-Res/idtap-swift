@@ -13,6 +13,9 @@ struct LibraryRow: Identifiable {
     var raga: String { summary.ragaName ?? "" }
     var instruments: String { summary.instrumentation.joined(separator: ", ") }
     var artist: String { summary.soloist ?? "" }
+    /// Where it was recorded (#18); the web's default "Santa Cruz" shows as nothing.
+    /// A file on this Mac has the rule applied already (LocalLibrary.reload).
+    var location: String { localItem != nil ? (summary.location ?? "") : (LocalLibrary.meaningfulLocation(summary.location) ?? "") }
     var owner: String { summary.ownerName ?? "" }
     var length: Double { summary.durTot ?? 0 }
     var created: Date { summary.dateCreated ?? .distantPast }
@@ -27,7 +30,7 @@ struct LibraryRow: Identifiable {
 
     /// The text of each column, as searched.
     var searchFields: [String] {
-        var f = [title, raga, instruments, artist, owner, summary.location ?? ""]
+        var f = [title, raga, instruments, artist, owner, location]
         let day = DateFormatter()
         day.dateFormat = "yyyy-MM-dd"
         if let d = summary.dateModified { f.append(day.string(from: d)) }

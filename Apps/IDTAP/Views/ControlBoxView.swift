@@ -112,14 +112,8 @@ struct ControlBoxView: View {
     /// predictor, HAI-Res/autotranscribe-synth-loss), made on this Mac — from all recordings of
     /// the transcription's Singer pooled, or from this recording alone when it has no singer.
     @ViewBuilder private var voiceRows: some View {
-        LabelField(title: "Singer", value: document.singer, known: LocalLibrary.singers(),
-                   help: "Who sings in this recording. Transcriptions with the same singer share open phase and bandwidth, made from all their recordings together.") {
-            document.setSinger($0)
-        }
-        LabelField(title: "Location", value: document.location, known: LocalLibrary.locations(),
-                   help: "Where this recording was made: room, mic or source (e.g. \"Memorial Dr\", \"AIR broadcast\"). Tilt and vocal-tract scale follow the recording chain more than the singer, so they are made from the singer's recordings at this location only.") {
-            document.setLocation($0)
-        }
+        // Singer and Location are the whole transcription's labels now (#18): File ▸
+        // Transcription Info… (⌘I) sets them, and the window title shows them.
         let whose: String = {
             switch document.voiceSource {
             case .pooled(let singer, let location):
@@ -146,7 +140,7 @@ struct ControlBoxView: View {
                 .buttonStyle(WebButtonStyle())
                 .disabled(document.voiceMaker.isRunning)
                 .help(document.singer.isEmpty && document.location.isEmpty
-                      ? "Makes a voice from this recording alone (after removing hum). Give the transcription a Singer (and Location) to pool their recordings on this Mac: a short take alone gives a rough voice. Uses Jon Myers' two-pass Klatt predictor."
+                      ? "Makes a voice from this recording alone (after removing hum). Give the transcription a Singer (and Location) in File ▸ Transcription Info… (⌘I) to pool their recordings on this Mac: a short take alone gives a rough voice. Uses Jon Myers' two-pass Klatt predictor."
                       : "Makes the voice from recordings on this Mac (after removing hum): open phase and bandwidth from \(document.singer.isEmpty ? "-" : "all \(n) of \(document.singer)'s"), tilt and tract from \(document.location.isEmpty ? "the same" : "the \(m) at \(document.location)"). About 2 minutes of singing or more each gives a steady voice. Uses Jon Myers' two-pass Klatt predictor.")
         }
         .padding(.trailing, 4)
@@ -332,39 +326,3 @@ struct InstructionsView: View {
         }
     }
 }
-
-#if os(macOS)
-/// A label typed or picked from those already used on this Mac (Singer, Location). Return or
-/// leaving the field applies it.
-private struct LabelField: View {
-    let title: String
-    let value: String
-    let known: [String]
-    let help: String
-    let apply: (String) -> Void
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title).font(WebTheme.font(11)).foregroundStyle(WebTheme.text).frame(width: 52, alignment: .leading)
-            TextField("Name", text: $text)
-                .textFieldStyle(.roundedBorder).font(WebTheme.font(11))
-                .focused($focused)
-                .onSubmit { apply(text) }
-                .onChange(of: focused) { _, f in if !f { apply(text) } }
-            if !known.isEmpty {
-                Menu {
-                    ForEach(known, id: \.self) { name in Button(name) { text = name; apply(name) } }
-                } label: { Image(systemName: "chevron.down") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("One already used on this Mac")
-            }
-        }
-        .padding(.trailing, 4)
-        .help(help)
-        .onAppear { text = value }
-        .onChange(of: value) { _, v in if !focused { text = v } }
-    }
-}
-#endif

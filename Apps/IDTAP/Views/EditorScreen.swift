@@ -77,8 +77,13 @@ struct EditorScreen: View {
         .onChange(of: document.showAddTrack) { _, shown in
             if shown { newTrackTitle = app.user?.name ?? NSFullUserName() }
         }
-        .navigationTitle(document.summary.title)
-        .navigationSubtitle([document.summary.ragaName, document.summary.ownerName].compactMap { $0 }.joined(separator: " · "))
+        .sheet(isPresented: $document.showInfo) { TranscriptionInfoSheet(document: document) }
+        .sheet(isPresented: $document.showTradition) { TraditionSheet(document: document) }
+        // The transcription's labels (#18): its title, then raga · singer · location.
+        .navigationTitle(document.displayTitle)
+        #if os(macOS)
+        .navigationSubtitle(document.subtitle(currentUserID: app.user?.uid))
+        #endif
     }
 
     /// Renderer.vue: the mode-tile row, then the plot with the x axis on top and the y axis on

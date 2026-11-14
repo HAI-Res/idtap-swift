@@ -156,6 +156,7 @@ struct EditorBar: View, Equatable {
             Button("\(document.undoTitle)  ⌘Z") { document.undo() }.disabled(!document.canUndo)
             Button("\(document.redoTitle)  ⇧⌘Z") { document.redo() }.disabled(!document.canRedo)
             Button("Edit History…  ⌥⌘Z") { document.showHistory = true }
+            Button("Edit Tradition…") { document.showTradition = true }.disabled(!document.canEditTradition)
             Divider()
             Button("Copy  ⌘C") { document.copySelection() }.disabled(document.selection.isEmpty)
             Button("Paste at Playhead  ⌘V") { document.pasteAtPlayhead() }.disabled(document.clipboard == nil)

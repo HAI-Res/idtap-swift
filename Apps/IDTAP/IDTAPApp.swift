@@ -130,6 +130,9 @@ struct EditorCommands: Commands {
             Button("Save") { Task { await document?.save() } }
                 .keyboardShortcut("s", modifiers: [.command])
                 .disabled(!(document?.canSave ?? false))
+            Button("Transcription Info…") { document?.showInfo = true }
+                .keyboardShortcut("i", modifiers: [.command])
+                .disabled(document?.isEditable != true)
             Divider()
             Button((window?.deleteOpenPieceVerb ?? "Move to Trash") + "…") { window?.confirmDeleteOpenPiece = true }
                 .disabled(window?.deleteOpenPieceVerb == nil)
@@ -194,6 +197,9 @@ struct EditorCommands: Commands {
             Button("Previous Trajectory / Phrase") { TextFocus.route(text: { $0.insertBacktab(nil) }) { document?.tabKey(backwards: true) } }
                 .keyboardShortcut(.tab, modifiers: [.shift])
                 .disabled(document == nil)
+            Divider()
+            Button("Edit Tradition…") { document?.showTradition = true }
+                .disabled(!(document?.canEditTradition ?? false))
             Divider()
             Button("Escape: Clear Selection, Back to Select") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.escapeKey() } }
                 .keyboardShortcut(.escape, modifiers: [])
@@ -356,6 +362,53 @@ struct RootView: View {
         await window.open(item.summary); await waitReady()
         check("reopened, it plays its recording again (\(window.document?.recordingFileName ?? "-"))",
               window.document?.recordingFileName != nil && abs((window.document?.recordingDuration ?? 0) - 24) < 0.1)
+        // #18: Transcription Info — title, singer, location as one edit, saved in the file.
+        if let d = window.document, let rec = LocalLibrary.recordingURL(for: item.url) {
+            check("a new file's location counts as unset (\(d.piece?.model?.location ?? "-") → \"\(d.location)\")", d.location.isEmpty)
+            window.document?.showInfo = true
+            try? await Task.sleep(for: .milliseconds(600))
+            check("⌘I shows the Transcription Info sheet", window.nsWindow?.attachedSheet != nil)
+            if let out = ProcessInfo.processInfo.environment["IDTAP_INFO_SNAPSHOT"], let v = window.nsWindow?.attachedSheet?.contentView,
+               let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+            }
+            window.document?.showInfo = false
+            try? await Task.sleep(for: .milliseconds(400))
+            let undoBefore = d.undoTitle
+            d.setInfo(title: "Scripted renamed", singer: "Test Singer", location: "Test Room")
+            check("one undoable edit (\(d.undoTitle))", d.undoTitle == "Undo Transcription info" && undoBefore != d.undoTitle)
+            check("the window title and subtitle follow (\(d.displayTitle) — \(d.subtitle(currentUserID: nil)))",
+                  d.displayTitle == "Scripted renamed" && d.subtitle(currentUserID: nil) == "Yaman · Test Singer · Test Room")
+            await d.save()
+            let f = (try? Data(contentsOf: item.url)).flatMap { try? JSONValue.parse($0) }.map { Piece.fromJSON($0) }
+            check("⌘S saves them in the file (\(f?.title ?? "-"), \(f?.soloist ?? "-"), \(f?.location ?? "-"))",
+                  f?.title == "Scripted renamed" && f?.soloist == "Test Singer" && f?.location == "Test Room")
+            app.local.reload()
+            let row = app.local.items.first { $0.url == item.url }
+            check("the library shows them (\(row?.summary.title ?? "-"), \(row?.summary.soloist ?? "-"), \(row?.summary.location ?? "-"))",
+                  row?.summary.title == "Scripted renamed" && row?.summary.soloist == "Test Singer" && row?.summary.location == "Test Room")
+            check("voice pooling finds the recording at that location",
+                  LocalLibrary.recordings(atLocation: "test room", singer: "Test Singer").contains { $0.lastPathComponent == rec.lastPathComponent }
+                  && LocalLibrary.locations().contains("Test Room"))
+            d.undo()
+            check("undo restores all three (\(d.displayTitle), \"\(d.singer)\", \"\(d.location)\")",
+                  d.displayTitle != "Scripted renamed" && d.singer.isEmpty && d.location.isEmpty)
+            d.redo()
+            d.setInfo(location: "")
+            check("a location cleared to nothing stays cleared (\"\(d.location)\")", d.location.isEmpty)
+            d.undo()
+            // Right-click: the canvas and the ruler offer it; the item shows the sheet.
+            let canvasItem = d.contextMenu(trajectory: nil, marker: nil, time: 50, logFreq: log2(220)).first { $0.title.hasPrefix("Transcription Info") }
+            let rulerItem = d.rulerMenu(time: 50, tolerance: 0.1).first { $0.title.hasPrefix("Transcription Info") }
+            check("right-clicking the canvas or the ruler offers Transcription Info…", canvasItem != nil && rulerItem != nil)
+            canvasItem?.action()
+            try? await Task.sleep(for: .milliseconds(600))
+            check("and it shows the sheet", window.nsWindow?.attachedSheet != nil && d.showInfo)
+            d.showInfo = false
+            try? await Task.sleep(for: .milliseconds(400))
+            await d.save()          // leave it as saved, so the next file opens in this window
+        } else { check("#18: the reopened file has its recording", false) }
         // 3. With a recording from the start: the recording's length.
         await window.showLibrary()
         guard let withAudio = try? app.local.createTranscription(title: "Scripted with audio", ragaName: "Bhairavi", fundamental: 233,
@@ -366,6 +419,16 @@ struct RootView: View {
               abs((d2?.piece?.model?.durTot ?? 0) - 24) < 0.1 && d2?.recordingFileName != nil)
         check("raga and Sa as asked (\(d2?.piece?.model?.raga.name ?? "-"), \(d2?.piece?.model?.raga.fundamental ?? -1))",
               d2?.piece?.model?.raga.name == "Bhairavi" && abs((d2?.piece?.model?.raga.fundamental ?? 0) - 233) < 1e-6)
+        // #18: the library's right-click Transcription Info… on a file no window has open.
+        do {
+            try LocalLibrary.setInfo(of: item.url, title: "From the library", singer: "Lib Singer", location: "Lib Room")
+            app.local.reload()
+            let r = app.local.items.first { $0.url == item.url }?.summary
+            let f = (try? Data(contentsOf: item.url)).flatMap { try? JSONValue.parse($0) }.map { Piece.fromJSON($0) }
+            check("the library's Transcription Info writes the closed file (\(r?.title ?? "-"), \(r?.soloist ?? "-"), \(r?.location ?? "-"))",
+                  r?.title == "From the library" && r?.soloist == "Lib Singer" && r?.location == "Lib Room"
+                  && f?.phraseGrid.first?.first?.trajectories.contains { $0.id == 1 } == true)
+        } catch { check("the library's Transcription Info writes the closed file (\(error))", false) }
         exit(ok ? 0 : 1)
     }
 
@@ -1261,6 +1324,7 @@ struct RootView: View {
                 let titles = menu.items.map(\.title).filter { !$0.isEmpty }
                 log("del: menu: \(titles)")
                 check("the row menu has Move to Trash…", titles.contains("Move to Trash…"))
+                check("and Transcription Info… (#18)", titles.contains("Transcription Info…"))
                 let before = Set(app.local.items.map(\.url.lastPathComponent))
                 if let i = menu.items.firstIndex(where: { $0.title == "Move to Trash…" }) { menu.performActionForItem(at: i) }
                 check("it asks first (clicked Move to Trash on the prompt)", await RootView.clickPromptButton("Move to Trash", on: nsw))
