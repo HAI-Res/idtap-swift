@@ -90,7 +90,18 @@ enum WebTheme {
         s.pitchAxisBackground = CGColor(red: 0xc4 / 255, green: 0xb1 / 255, blue: 0x8b / 255, alpha: 1)  // tan
         // The Mac look: divisions as soft bands, not solid rules that look like trajectories.
         s.softPhraseDivisions = isMac
+        s.trackColors = trackPalette.map { CGColor.idtapHex($0) }
+        s.selectedTrackColors = selectedTrackPalette.map { CGColor.idtapHex($0) }
         return s
+    }
+
+    /// Track colours (#17). The web's are all dark (navy, maroon, plum, olive), so a model
+    /// track and a hand track over the same phrase were hard to tell apart; these differ in
+    /// hue and stay clear of the playhead's orange and the melograph's green.
+    static let trackPalette = ["#1f5bd6", "#d6246e", "#8b3fd9", "#0e9488"]
+    static let selectedTrackPalette = ["#5b8cff", "#ff5a9a", "#b77cff", "#2dd4bf"]
+    static func trackColor(_ track: Int) -> Color {
+        Color(cgColor: CGColor.idtapHex(trackPalette[max(track, 0) % trackPalette.count]))
     }
 }
 

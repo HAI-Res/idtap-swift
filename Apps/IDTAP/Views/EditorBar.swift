@@ -59,6 +59,7 @@ struct EditorBar: View, Equatable {
     /// per dot-drag frame) re-rendered the whole bar, ~40 buttons (issue #9).
     nonisolated static func == (a: EditorBar, b: EditorBar) -> Bool { a.document === b.document }
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
+    @Environment(AppModel.self) private var app
     /// What Snap turns back on after it was switched off.
     @AppStorage("studio.swara.idtap.snapChoice") private var lastSnap = SnapChoice.sargam.rawValue
 
@@ -246,18 +247,32 @@ struct EditorBar: View, Equatable {
 
     // MARK: Track and string
 
+    /// The track you draw and paste on, each with its canvas colour, and the two ways to add
+    /// one (#17): an empty track to transcribe by hand, or the model's transcription.
     @ViewBuilder private var trackAndString: some View {
-        if case let tracks = document.barTracks, tracks.count > 1 {
-            BarMenu(theme: theme) {
+        let tracks = document.barTracks
+        let current = tracks.first { $0.id == document.editingTrack }
+        BarMenu(theme: theme) {
+            if tracks.count > 1 {
                 Picker("Track", selection: $document.editingTrack) {
                     ForEach(tracks) { Text("\($0.id + 1) · \($0.name)").tag($0.id) }
                 }
                 .pickerStyle(.inline).labelsHidden()
-            } label: {
-                Text("Track: \(tracks.first { $0.id == document.editingTrack }.map { "\($0.id + 1) · \($0.name)" } ?? "–")")
+                Divider()
             }
-            .tip("The instrument you draw and paste on")
+            Button("Add Empty Track") { [document] in document.addEmptyTrack(title: app.user?.name ?? NSFullUserName()) }
+                .disabled(!document.isEditable)
+            #if os(macOS)
+            Button("Transcribe into New Track…") { [document] in document.showModelTrack = true }
+                .disabled(!document.isEditable || document.transcribableRecording == nil)
+            #endif
+        } label: {
+            HStack(spacing: 5) {
+                Circle().fill(WebTheme.trackColor(document.editingTrack)).frame(width: 8, height: 8)
+                Text(tracks.count > 1 ? "Track: \(current.map { "\($0.id + 1) · \($0.name)" } ?? "–")" : "Track")
+            }
         }
+        .tip("The track you draw and paste on, and adding a track (empty, or the model's transcription)")
         if document.barTracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
             BarMenu(theme: theme) {
                 Picker("String", selection: $document.editingString) {
