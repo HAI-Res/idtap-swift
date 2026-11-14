@@ -57,6 +57,8 @@ public struct TimelineConfiguration {
     /// Phrase and chikari modes: a dashed line follows the pointer to show where a click lands,
     /// and clicks on curves count as clicks on the background (see `TimelineView.placesTimes`).
     public var placesTimes: Bool = false
+    /// A plain drag on the background rubber-bands the selection (see `TimelineView.plainDragSelects`).
+    public var plainDragSelects: Bool = false
     /// Where a click at a time would really place its thing (a division snaps to a trajectory
     /// boundary); the guide line is drawn there. Nil result hides the guide.
     public var timeGuideSnap: ((Double) -> Double?)? = nil
@@ -197,6 +199,7 @@ public struct TimelineRepresentable {
         if view.wheelScrollingEnabled != c.wheelScrollingEnabled { view.wheelScrollingEnabled = c.wheelScrollingEnabled }
         if view.reverseWheelDirection != c.reverseWheelDirection { view.reverseWheelDirection = c.reverseWheelDirection }
         if view.placesTimes != c.placesTimes { view.placesTimes = c.placesTimes }
+        if view.plainDragSelects != c.plainDragSelects { view.plainDragSelects = c.plainDragSelects }
         view.timeGuideSnap = c.timeGuideSnap
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleDragMove = onHandleDragMove

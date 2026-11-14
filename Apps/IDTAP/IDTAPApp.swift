@@ -1927,6 +1927,28 @@ struct RootView: View {
                 doc.selectTrajectory(other.id, extend: false)
                 try? await Task.sleep(for: .milliseconds(200))
                 check(doc.editingTrajectoryID == nil && doc.dragHandles.isEmpty, "selecting another trajectory ends edit")
+                // A plain drag on empty space (no Shift) draws a box that selects what it touches;
+                // a click there without a drag still clears the selection.
+                doc.editMode = .select
+                doc.selection = []
+                try? await Task.sleep(for: .milliseconds(200))
+                let t0 = target.points.first!.t, t1 = target.points.last!.t
+                let vlo = doc.viewport.logFreqMin, vhi = doc.viewport.logFreqMax, pad = (vhi - vlo) * 0.02
+                var a = pt(t0, vhi - pad)
+                if tv.trajectory(at: a) != nil { a = pt(t0, vlo + pad) }
+                let b = a.y == pt(t0, vhi - pad).y ? pt(t1, vlo + pad) : pt(t1, vhi - pad)
+                let startsEmpty = tv.trajectory(at: a) == nil
+                let wantBox = Set(tv.trajectoryIDs(in: CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))))
+                mouse(.leftMouseDown, a)
+                for i in 1...6 {
+                    let f = CGFloat(i) / 6
+                    mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)); try? await Task.sleep(for: .milliseconds(30))
+                }
+                mouse(.leftMouseUp, b); try? await Task.sleep(for: .milliseconds(300))
+                check(startsEmpty && doc.selection.contains(target.id) && doc.selection == wantBox,
+                      "a plain drag on empty space box-selects (\(doc.selection.count) selected, want \(wantBox.count))")
+                mouse(.leftMouseDown, a); mouse(.leftMouseUp, a); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.selection.isEmpty, "a click on empty space without a drag clears the selection")
                 _ = model
                 exit(ok ? 0 : 4)
                 #endif

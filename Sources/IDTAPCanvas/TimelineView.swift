@@ -115,6 +115,11 @@ public final class TimelineView: TimelinePlatformView {
     public var onSelectionRect: (([String], Bool) -> Void)?
     private var selectionRectStart: CGPoint?
     private var selectionRect: CGRect?
+    /// When true (the app's Select mode) a plain drag on the background rubber-bands the
+    /// selection too, not only a shift-drag. A press that never moves 3 pt is still a click.
+    public var plainDragSelects = false
+    /// The rubber band of a plain drag has not yet moved far enough to be a drag.
+    private var selectionRectIsPlainPress = false
     /// The loop / speed region, in musical time. Set by the app, or by a drag when
     /// `regionMode` is on (or a drag on the TimeAxisView, which reports through its own
     /// `onRegionChange`).
@@ -1185,6 +1190,14 @@ public final class TimelineView: TimelinePlatformView {
         if event.modifierFlags.contains(.shift), trajectory(at: p) == nil, onSelectionRect != nil {
             selectionRectStart = p
             selectionRect = CGRect(origin: p, size: .zero)
+            selectionRectIsPlainPress = false
+            return
+        }
+        if plainDragSelects, !placesTimes, trajectory(at: p) == nil, marker(at: p) == nil, onSelectionRect != nil,
+           !shouldStartRegionDrag(at: p, shiftHeld: false) {
+            selectionRectStart = p
+            selectionRect = nil
+            selectionRectIsPlainPress = true
             return
         }
         if shouldStartRegionDrag(at: p, shiftHeld: event.modifierFlags.contains(.shift)),
@@ -1210,6 +1223,10 @@ public final class TimelineView: TimelinePlatformView {
             return
         }
         if let s0 = selectionRectStart {
+            if selectionRectIsPlainPress {
+                guard abs(s0.x - p.x) >= 3 || abs(s0.y - p.y) >= 3 else { return }
+                selectionRectIsPlainPress = false
+            }
             selectionRect = CGRect(x: min(s0.x, p.x), y: min(s0.y, p.y), width: abs(p.x - s0.x), height: abs(p.y - s0.y))
             redrawContentsPublic()
             return
@@ -1236,10 +1253,16 @@ public final class TimelineView: TimelinePlatformView {
             endRegionDrag(at: convert(event.locationInWindow, from: nil))
             return
         }
-        if selectionRectStart != nil {
+        if let s0 = selectionRectStart {
             let r = selectionRect ?? .zero
             selectionRectStart = nil
             selectionRect = nil
+            if selectionRectIsPlainPress {
+                // Never became a drag: an ordinary click on the background.
+                selectionRectIsPlainPress = false
+                handleClick(at: s0)
+                return
+            }
             let ids = trajectoryIDs(in: r)
             onSelectionRect?(ids, event.modifierFlags.contains(.command))
             setNeedsRedraw()

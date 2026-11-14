@@ -56,6 +56,8 @@ struct TimelineHost: View {
             wheelScrollingEnabled: wheelScrolling)
         c.showsPausedPlayheadLine = !document.isPlaying
         c.reverseWheelDirection = reverseScroll
+        // Select: a plain drag on empty space draws a box that selects what it touches.
+        c.plainDragSelects = document.editMode == .select
         c.placesTimes = document.isEditable && (document.editMode == .phraseDivisions || document.editMode == .chikaris)
         if document.editMode == .phraseDivisions { c.timeGuideSnap = { [document] t in document.phraseDivisionTime(at: t) } }
         return c
