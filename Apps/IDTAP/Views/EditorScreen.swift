@@ -70,6 +70,10 @@ struct EditorScreen: View {
             Button("Add") { document.addEmptyTrack(title: newTrackTitle.trimmingCharacters(in: .whitespaces)) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("A new track to transcribe by hand. Leave the title empty to show the instrument.") }
+        .alert("Delete track \(document.trackLabel(document.editingTrack))?", isPresented: $document.showDeleteTrack) {
+            Button("Delete", role: .destructive) { document.deleteTrack(document.editingTrack) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Its trajectories go with it. Edit ▸ Undo brings it back.") }
         .onChange(of: document.showAddTrack) { _, shown in
             if shown { newTrackTitle = app.user?.name ?? NSFullUserName() }
         }

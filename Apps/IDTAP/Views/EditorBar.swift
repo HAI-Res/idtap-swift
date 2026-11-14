@@ -263,6 +263,8 @@ struct EditorBar: View, Equatable {
             }
             Button("Rename Track…") { trackTitle = document.editingTrackTitle; renamingTrack = true }
                 .disabled(!document.isEditable)
+            Button("Delete Track…") { [document] in document.showDeleteTrack = true }
+                .disabled(!document.isEditable || tracks.count < 2)
             Divider()
             Button("Add Empty Track…") { [document] in document.showAddTrack = true }
                 .disabled(!document.isEditable)
@@ -526,7 +528,7 @@ struct ShapeControl: View {
                         .contentShape(Rectangle())
                         .onHover { inside in if inside { hovered = id } else if hovered == id { hovered = nil } }
                         .onTapGesture { choose(id) }
-                        .tip(name(id))
+                        .tip(name(id) + (shapes.firstIndex(of: id).flatMap { $0 < 8 ? "  (key \($0 + 1))" : nil } ?? ""))
                 }
             }
             Text(name(hovered ?? current)).font(.system(size: 12, weight: hovered == nil ? .semibold : .regular))

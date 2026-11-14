@@ -10,6 +10,9 @@ added). Two kinds of pair come out of a run:
 - edit: the model's track as Raymond last saved it, against the model's output;
 - independent: the file's other tracks that have sung notes and didn't come from the model
   (hand transcriptions of the same recording), against the model's output.
+A track run's track is found by its contents, not only the index it was added at: deleting
+an earlier track moves it up. If it is gone (deleted, or never saved), the run says so; its
+hand tracks still give independent pairs.
 
     python3 model_pairs.py list                       # every run: edited yet? audio found?
     python3 model_pairs.py export --out DIR [--all]   # one folder per pair + pairs.jsonl
@@ -52,6 +55,36 @@ def sung(track):
     return False
 
 
+def _signatures(track):
+    """A track's sung trajectories as (start, shape, first pitch), rounded; what an edit leaves alone."""
+    out = set()
+    for ph in track or []:
+        p0 = ph.get('startTime') or 0
+        for row in ph.get('trajectoryGrid') or [ph.get('trajectories') or []]:
+            for t in row or []:
+                t = t or {}
+                if t.get('id') == 12:
+                    continue
+                lf = (t.get('logFreqs') or [None])[0]
+                out.add((round(p0 + (t.get('startTime') or 0), 2), t.get('id'), None if lf is None else round(lf, 3)))
+    return out
+
+
+def locate(grid, imported, hint, taken=()):
+    """Which of the file's tracks is the model's track now? Deleting an earlier track moves it
+    up, so the index saved with the run is a hint: the answer is the track that still holds
+    most of the model's trajectories (at least half), or None if it was deleted. Tracks in
+    `taken` belong to other runs."""
+    if hint is not None and 0 <= hint < len(grid) and grid[hint] == imported:
+        return hint
+    sig = _signatures(imported)
+    if not sig:
+        return hint if hint is not None and 0 <= hint < len(grid) else None
+    score = [0 if i in taken else len(sig & _signatures(tr)) / len(sig) for i, tr in enumerate(grid)]
+    best = max(range(len(grid)), key=lambda i: (score[i], i == hint), default=None)
+    return best if best is not None and score[best] >= 0.5 else None
+
+
 def runs(lib):
     """(run folder, provenance, edited piece path or None, audio path or None, status) per run, oldest first."""
     out_dir = os.path.join(lib, 'Model Outputs')
@@ -68,19 +101,21 @@ def runs(lib):
     p = os.path.join(lib, '.model_outputs.json')
     if os.path.exists(p):
         run_of = json.load(open(p))
+    # First pass: each run, its edited file, and (for a track run) where its track is now.
+    found = []
     model_tracks = {}   # file -> tracks that came from the model
-    for k in run_of:
-        f, _, t = k.partition('#')
-        model_tracks.setdefault(f, set()).add(int(t) if t else 0)
-    rows = []
+    # A whole-file run owns track 1 of its file; a track run never resolves to it.
+    for k, rid in run_of.items():
+        if '#' not in k:
+            model_tracks.setdefault(k, set()).add(0)
     for rid in sorted(os.listdir(out_dir)):
         d = os.path.join(out_dir, rid)
         pp = os.path.join(d, 'provenance.json')
         if not os.path.isfile(pp):
             continue
         prov = json.load(open(pp))
-        tf, track = prov.get('transcription_file'), prov.get('track')
-        key = tf if track is None else f'{tf}#{track}'
+        tf, saved_track = prov.get('transcription_file'), prov.get('track')
+        key = tf if saved_track is None else f'{tf}#{saved_track}'
         piece = os.path.join(lib, tf) if tf else None
         piece = piece if piece and os.path.exists(piece) and run_of.get(key) == prov['run_id'] else None
         grid = None
@@ -89,6 +124,18 @@ def runs(lib):
                 grid = json.load(open(piece)).get('phraseGrid') or []
             except (OSError, ValueError):
                 grid = None
+        track, imported = saved_track, None
+        imp = os.path.join(d, 'imported_track.json')
+        if saved_track is not None and grid is not None and os.path.exists(imp):
+            imported = json.load(open(imp))
+            track = locate(grid, imported, saved_track, taken=model_tracks.get(tf, set()))
+        prov['_track'] = track
+        if piece is not None and (saved_track is None or track is not None):
+            model_tracks.setdefault(tf, set()).add(track or 0)
+        found.append((d, prov, piece, grid, saved_track, track, imported))
+    rows = []
+    for d, prov, piece, grid, saved_track, track, imported in found:
+        tf = prov.get('transcription_file')
         mtrack = track or 0
         hand = [i for i, tr in enumerate(grid or []) if i != mtrack and i not in model_tracks.get(tf, set()) and sung(tr)]
         prov['_hand_tracks'] = hand
@@ -106,14 +153,15 @@ def runs(lib):
             status = 'on swara.studio (not exported yet)'
         elif piece is None:
             status = 'transcription deleted'
-        elif track is not None:
-            imp = os.path.join(d, 'imported_track.json')
-            if grid is None or track >= len(grid):
-                status = 'track not saved yet' if grid is not None else 'transcription unreadable'
-            elif not os.path.exists(imp):
+        elif saved_track is not None:
+            if grid is None:
+                status = 'transcription unreadable'
+            elif imported is None:
                 status = 'unknown (no imported track)'
+            elif track is None:
+                status = 'model track not in the file (deleted, or not saved yet)'
             else:
-                status = 'not edited yet' if grid[track] == json.load(open(imp)) else 'edited'
+                status = 'not edited yet' if grid[track] == imported else 'edited'
         elif not prov.get('transcription_sha1_at_import'):
             status = 'unknown (no import hash)'   # can't tell edited from not; never exported as a pair
         elif sha1(piece) == prov.get('transcription_sha1_at_import'):
@@ -142,7 +190,7 @@ def main():
         for d, prov, piece, audio, status in rows:
             where = prov.get('transcription_file') or prov.get('transcription_id')
             if prov.get('track') is not None:
-                where = f'{where} track {prov["track"] + 1}'
+                where = f'{where} track {prov["_track"] + 1 if prov["_track"] is not None else "(gone)"}'
             print(f'{prov["run_id"]}  {status:34s} {prov["model"]}  {where}'
                   f'  audio: {os.path.basename(audio) if audio else "MISSING"}')
         n = sum(1 for r in rows if r[4].startswith('edited'))
@@ -167,7 +215,7 @@ def main():
             ext = os.path.splitext(audio)[1] or '.audio'
             shutil.copyfile(audio, os.path.join(dst, 'audio' + ext))
             index.write(json.dumps(dict(run_id=prov['run_id'], status=status, kinds=kinds, dir=prov['run_id'], audio='audio' + ext,
-                                        model_track=prov.get('track') or 0, hand_tracks=prov['_hand_tracks'],
+                                        model_track=prov['_track'] if prov.get('track') is not None else 0, hand_tracks=prov['_hand_tracks'],
                                         audio_sha1=prov.get('audio', {}).get('sha1'), audio_id=prov.get('audio', {}).get('audio_id'),
                                         model=prov['model'], weights_sha1=prov['weights_sha1'], tree_sha1=prov['tree_sha1'],
                                         settings=prov['settings'], tonic_hz=prov.get('tonic_hz'))) + '\n')

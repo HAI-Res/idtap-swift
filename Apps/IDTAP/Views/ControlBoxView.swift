@@ -196,6 +196,11 @@ struct TrajSelectPanelView: View {
         return m.instrumentation[document.editingTrack].possibleTrajectoryIDs
     }
 
+    /// " (key 3)" for the first eight tiles (Edit Transcription ▸ Shape).
+    private func shapeKey(_ id: Int) -> String {
+        shapes.firstIndex(of: id).flatMap { $0 < 8 ? " (key \($0 + 1))" : nil } ?? ""
+    }
+
     private var isSitar: Bool {
         document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.instrument == .sitar
     }
@@ -218,7 +223,7 @@ struct TrajSelectPanelView: View {
                         .onHover { inside in
                             if inside { hoveredShape = id } else if hoveredShape == id { hoveredShape = nil }
                         }
-                        .tip("\(Trajectory.names[id]). Click: new trajectories are drawn with this curve; in Select mode it also changes the selected trajectory's shape.")
+                        .tip("\(Trajectory.names[id])\(shapeKey(id)). Click: new trajectories are drawn with this curve; in Select mode it also changes the selected trajectory's shape.")
                 }
             }
             // The name of the hovered tile, else the highlighted one.

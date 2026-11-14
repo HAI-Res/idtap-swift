@@ -92,4 +92,52 @@ final class AddTrackTests: XCTestCase {
         XCTAssertEqual(try reload(p).trackTitles, ["Raymond", "Model (rerank)"])
         XCTAssertEqual(try reload(p).validate(), [])
     }
+
+    func testDeletingATrackShiftsTheOthersAndSurvivesItsFile() throws {
+        var p = try modelPiece(duration: 30)
+        p.addTrack(instrument: .vocalM, title: "Hand")
+        let lf = log2(220.0)
+        _ = try p.insertTrajectory(track: 1, points: [TrajectoryPoint(time: 10, logFreq: lf), TrajectoryPoint(time: 11, logFreq: lf + 0.5)], id: 1)
+        p.addTrack(instrument: .vocalF, title: "Model")
+        try p.removeTrack(1)
+        XCTAssertEqual(p.instrumentation, [.vocalM, .vocalF])
+        XCTAssertEqual(p.trackTitles, ["", "Model"])
+        XCTAssertEqual(p.phraseGrid.count, 2)
+        XCTAssertEqual(p.durTot ?? 0, 30, accuracy: 1e-6)
+        XCTAssertEqual(p.validate(), [])
+        let back = try reload(p)
+        XCTAssertEqual(back.instrumentation, [.vocalM, .vocalF])
+        XCTAssertEqual(back.trackTitles, ["", "Model"])
+        XCTAssertEqual(back.validate(), [])
+    }
+
+    func testTheLastTrackCannotBeDeleted() throws {
+        var p = try modelPiece(duration: 30)
+        XCTAssertThrowsError(try p.removeTrack(0))
+        p.addTrack(instrument: .vocalM, title: "Hand")
+        XCTAssertThrowsError(try p.removeTrack(2))
+        try p.removeTrack(0)
+        XCTAssertEqual(p.trackTitles, ["Hand"])
+        XCTAssertThrowsError(try p.removeTrack(0))
+        XCTAssertEqual(try reload(p).validate(), [])
+    }
+
+    func testDeletingATrackTakesItsPhrasesOutOfAssemblages() throws {
+        var p = try modelPiece(duration: 30)
+        p.addTrack(instrument: .vocalM, title: "Hand")
+        let mixed = try p.createAssemblage(track: 0, name: "Mixed")
+        var a = try p.assemblage(id: mixed)
+        try a.addPhrase(p.phraseGrid[0][0].uniqueId); try a.addPhrase(p.phraseGrid[1][0].uniqueId)
+        try p.updateAssemblage(a)
+        let handOnly = try p.createAssemblage(track: 1, name: "Hand only")
+        var b = try p.assemblage(id: handOnly)
+        try b.addPhrase(p.phraseGrid[1][0].uniqueId)
+        try p.updateAssemblage(b)
+        let empty = try p.createAssemblage(track: 0, name: "Empty")
+        try p.removeTrack(1)
+        let left = try p.assemblages()
+        XCTAssertEqual(left.map(\.id), [mixed, empty], "the hand-only one goes; an assemblage that was already empty stays")
+        XCTAssertEqual(left[0].loosePhraseIDs, [p.phraseGrid[0][0].uniqueId])
+        XCTAssertNoThrow(try reload(p).assemblages())
+    }
 }

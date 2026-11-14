@@ -150,6 +150,8 @@ final class DocumentSession {
     var showModelTrack = false
     /// Add Empty Track… (asks for the new track's title, EditorScreen).
     var showAddTrack = false
+    /// Delete Track… (asks first, EditorScreen).
+    var showDeleteTrack = false
     private(set) var undoStack: [HistoryStep] = []
     private(set) var redoStack: [HistoryStep] = []
     var canUndo: Bool { !undoStack.isEmpty }

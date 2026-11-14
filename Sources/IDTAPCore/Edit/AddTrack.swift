@@ -64,4 +64,39 @@ public extension Piece {
         while trackTitles.count < instrumentation.count { trackTitles.append("") }
         trackTitles[track] = title.trimmingCharacters(in: .whitespaces)
     }
+
+    /// Delete a track (#17). Every per-track list shrinks in step; assemblages lose the
+    /// track's phrases (a descriptor naming a phrase the piece no longer has would not load),
+    /// and one left with none is dropped. The last track cannot be deleted.
+    mutating func removeTrack(_ track: Int) throws {
+        guard instrumentation.count > 1, instrumentation.indices.contains(track) else {
+            throw EditError.noSuchPhrase(track: track, phraseIdx: 0)
+        }
+        let gone = Set(phraseGrid[track].map(\.uniqueId))
+        if storedInstrumentationLabels.indices.contains(track) { storedInstrumentationLabels.remove(at: track) }
+        instrumentation.remove(at: track)         // didSet re-derives the labels from the shifted list
+        if trackTitles.indices.contains(track) { trackTitles.remove(at: track) }
+        phraseGrid.remove(at: track)
+        if durArrayGrid.indices.contains(track) { durArrayGrid.remove(at: track) }
+        if sectionCatGrid.indices.contains(track) { sectionCatGrid.remove(at: track) }
+        if adHocSectionCatGrid.indices.contains(track) { adHocSectionCatGrid.remove(at: track) }
+        if syllableCoverage.indices.contains(track) { syllableCoverage.remove(at: track) }
+        if var lyrics = lyricsTextJSON?.arrayValue, lyrics.indices.contains(track) {
+            lyrics.remove(at: track); lyricsTextJSON = .array(lyrics)
+        }
+        assemblageDescriptors = assemblageDescriptors.compactMap { d in
+            guard var o = d.objectValue else { return d }
+            let strands = (o["strands"]?.arrayValue ?? []).map { st -> JSONValue in
+                guard var so = st.objectValue else { return st }
+                so["phraseIDs"] = .strings((st.strings("phraseIDs") ?? []).filter { !gone.contains($0) })
+                return .object(so)
+            }
+            let loose = (d.strings("loosePhraseIDs") ?? []).filter { !gone.contains($0) }
+            let had = (d.array("strands") ?? []).flatMap { $0.strings("phraseIDs") ?? [] } + (d.strings("loosePhraseIDs") ?? [])
+            let left = strands.flatMap { $0.strings("phraseIDs") ?? [] } + loose
+            if !had.isEmpty && left.isEmpty { return nil }
+            o["strands"] = .array(strands); o["loosePhraseIDs"] = .strings(loose)
+            return .object(o)
+        }
+    }
 }

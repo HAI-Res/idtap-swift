@@ -23,6 +23,40 @@ extension DocumentSession {
         applyEdit("Rename track") { $0.renameTrack(track, title: title) }
     }
 
+    /// Track ▸ Delete Track…: one undoable edit. The tracks after it move up one, and so do
+    /// their Show/Sonify and gain settings; the picker stays on the same track where it can.
+    func deleteTrack(_ track: Int) {
+        guard let m = piece?.model, m.instrumentation.count > 1, m.instrumentation.indices.contains(track) else { return }
+        let shift: (Int) -> Int? = { $0 == track ? nil : ($0 > track ? $0 - 1 : $0) }
+        let editing = editingTrack       // applyEdit clamps it to the shorter list first
+        applyEdit("Delete track") { try $0.removeTrack(track) }
+        guard piece?.model?.instrumentation.count == m.instrumentation.count - 1 else { return }
+        hiddenTracks = Set(hiddenTracks.compactMap(shift))
+        mutedTracks = Set(mutedTracks.compactMap(shift))
+        trackGains = Dictionary(uniqueKeysWithValues: trackGains.compactMap { k, v in shift(k).map { ($0, v) } })
+        editingTrack = shift(editing) ?? max(0, track - 1)
+    }
+
+    /// The editing track's shapes in tile order (the inspector's grid, the bar's palette).
+    var editingTrackShapes: [Int] {
+        barShapes.indices.contains(editingTrack) ? barShapes[editingTrack] : Instrument.vocalM.possibleTrajectoryIDs
+    }
+
+    /// Keys 1–8: the nth shape tile. New trajectories are drawn with it, and a single selected
+    /// trajectory changes to it, as clicking the tile does.
+    func chooseShape(number n: Int) {
+        let shapes = editingTrackShapes
+        guard shapes.indices.contains(n - 1) else { return }
+        let id = shapes[n - 1]
+        drawShapeID = id
+        if let current = selectedTrajectory?.id, current != id { retypeSelected(to: id) }
+    }
+
+    /// "2 · Hand": a track as the bar names it.
+    func trackLabel(_ track: Int) -> String {
+        barTracks.first { $0.id == track }.map { "\($0.id + 1) · \($0.name)" } ?? "\(track + 1)"
+    }
+
     /// The editing track's own title ("" when it shows its instrument).
     var editingTrackTitle: String {
         guard let m = piece?.model, m.trackTitles.indices.contains(editingTrack) else { return "" }

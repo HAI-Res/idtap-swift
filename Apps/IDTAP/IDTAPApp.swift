@@ -159,6 +159,8 @@ struct EditorCommands: Commands {
                 .disabled(document?.isEditable != true)
             Button("Transcribe into New Track…") { document?.showModelTrack = true }
                 .disabled(document?.isEditable != true || document?.transcribableRecording == nil)
+            Button("Delete Track…") { document?.showDeleteTrack = true }
+                .disabled(document?.isEditable != true || (document?.barTracks.count ?? 0) < 2)
             Divider()
             Button("Commit Drawn Points") { TextFocus.route(text: { $0.insertNewline(nil) }) { document?.commitPendingPoints() } }
                 .keyboardShortcut(.return, modifiers: [])
@@ -172,6 +174,16 @@ struct EditorCommands: Commands {
             Button("Insert Silence Right") { document?.insertSilent(left: false) }
             Button("Insert Fixed Left") { document?.insertFixed(left: true) }
             Button("Insert Fixed Right") { document?.insertFixed(left: false) }
+            Divider()
+            Menu("Shape") {
+                let shapes = document?.editingTrackShapes ?? Instrument.vocalM.possibleTrajectoryIDs
+                ForEach(Array(shapes.prefix(8).enumerated()), id: \.offset) { i, id in
+                    let key = Character("\(i + 1)")
+                    Button(Trajectory.names[id]) { TextFocus.route(text: { TextFocus.type(String(key), into: $0) }) { document?.chooseShape(number: i + 1) } }
+                        .keyboardShortcut(KeyEquivalent(key), modifiers: [])
+                }
+            }
+            .disabled(document?.isEditable != true)
             Divider()
             Button("Slope Up (⌥→ / ⌥↑ with a trajectory)") { document?.nudgeSelectedSlope(up: true) }
             Button("Slope Down (⌥← / ⌥↓ with a trajectory)") { document?.nudgeSelectedSlope(up: false) }
@@ -779,6 +791,19 @@ struct RootView: View {
         check("Rename Track renames it in the bar (\(d.barTracks.map(\.name)))", d.barTracks.last?.name == "Hand (renamed)")
         d.undo()
         check("undo restores the title", d.barTracks.last?.name == "Hand")
+        // Shape keys 1–8 (vocal tiles: Fixed, Bend: Simple, …, Vibrato).
+        d.chooseShape(number: 3)
+        check("key 3 picks the third shape for drawing (\(Trajectory.names[d.drawShapeID]))", d.drawShapeID == 2)
+        d.chooseShape(number: 8)
+        check("key 8 picks Vibrato", d.drawShapeID == 13)
+        if let hand = d.piece?.display.trajectories.first(where: { $0.track == 1 && !$0.isSilent }) {
+            d.selection = [hand.id]
+            d.chooseShape(number: 4)
+            check("with a trajectory selected, key 4 changes its shape (\(d.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))",
+                  d.selectedTrajectory?.id == 3)
+            d.undo(); d.selection = []
+        } else { check("the hand track's trajectory is drawn", false) }
+        d.chooseShape(number: 2)
         // Transcribe into New Track, as the sheet does it.
         guard let audio = d.transcribableRecording else { check("multi-track: the recording can be transcribed", false); return }
         let t = ModelTranscriber()
@@ -796,6 +821,13 @@ struct RootView: View {
         check("Transcribe into New Track adds track 3 \"Model\" and switches to it (\(modelSung) sung, \(m?.phraseGrid[added.index].count ?? 0) phrases)",
               added.index == 2 && d.editingTrack == 2 && m?.trackTitles == ["", "Hand", "Model"] && modelSung > 10
               && (m?.phraseGrid[2].count ?? 0) > 1)
+        // Delete Track: take the hand track out, then undo.
+        d.mutedTracks = [2]
+        d.deleteTrack(1)
+        check("Delete Track takes track 2 out; the model track moves up and keeps its mute (\(d.barTracks.map(\.name)), editing \(d.editingTrack + 1), muted \(d.mutedTracks.sorted()))",
+              d.barTracks.map(\.name) == ["Vocal (M)", "Model"] && d.editingTrack == 1 && d.mutedTracks == [1] && d.piece?.model?.validate() == [])
+        d.undo(); d.mutedTracks = []; d.editingTrack = 2
+        check("undo brings it back", d.barTracks.map(\.name) == ["Vocal (M)", "Hand", "Model"])
         check("the model track used this transcription's Sa (\(t.tonicHz ?? -1) vs \(sa))", !t.tonicEstimated && abs((t.tonicHz ?? 0) - sa) < 0.05)
         check("tracks 1 and 2 are unchanged by it", m?.phraseGrid[1].flatMap(\.trajectories).filter { $0.id != 12 }.count == 1)
         check("the piece is consistent (\(m?.validate().first ?? "no problems"))", m?.validate().isEmpty == true)
