@@ -14,6 +14,18 @@ import SwiftUI
 import AppKit
 #endif
 
+#if canImport(AppKit)
+/// Test runs must not take focus from whoever is using the Mac (run them with ~/agents/bin/idtap-bg).
+/// A hook that brings the app forward does so only with IDTAP_TEST_ACTIVATE=1. Checked 2026-11-14
+/// in the background: IDTAP_WHEEL_TEST passes; IDTAP_SCROLLBAR_TEST (after the overview step) and
+/// IDTAP_PLOT_CLICK_TEST need the app active (an inactive window takes the first click to come
+/// forward) and hang or fail without it, so run those with IDTAP_TEST_ACTIVATE=1 only when nobody
+/// is using the Mac. Not checked in the background: IDTAP_DRAG_TEST, IDTAP_LIBRARY_DELETE_TEST.
+@MainActor func activateForTest() {
+    if ProcessInfo.processInfo.environment["IDTAP_TEST_ACTIVATE"] != nil { NSApp.activate(ignoringOtherApps: true) }
+}
+#endif
+
 extension RootView {
     /// Runs the checks the environment asks for. Called once per launch, from the first window.
     @MainActor static func runTestHooks(app: AppModel, window: WindowModel, openWindow: OpenWindowAction) async {
@@ -43,7 +55,7 @@ extension RootView {
         @MainActor func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("del: \(cond ? "ok  " : "FAIL") \(step)") }
         app.librarySource = .local
         app.local.reload()
-        NSApp.activate(ignoringOtherApps: true)
+        activateForTest()
         try? await Task.sleep(for: .seconds(2))
         guard let nsw = window.nsWindow, let content = nsw.contentView else { log("del: no window"); exit(2) }
         func table(_ v: NSView) -> NSTableView? {
@@ -478,7 +490,7 @@ extension RootView {
     // across the moved boundary should.
     if env["IDTAP_DRAG_TEST"] != nil {
         #if canImport(AppKit)
-        NSApp.activate(ignoringOtherApps: true)
+        activateForTest()
         try? await Task.sleep(for: .milliseconds(800))
         guard let nsw = window.nsWindow, let m0 = doc.piece?.model else { log("drag: no window or model"); exit(2) }
         func find(_ v: NSView) -> IDTAPCanvas.TimelineView? {
@@ -686,7 +698,7 @@ extension RootView {
     if env["IDTAP_WHEEL_TEST"] != nil {
         #if canImport(AppKit)
         try? await Task.sleep(for: .seconds(1.5))
-        NSApp.activate(ignoringOtherApps: true)
+        activateForTest()
         guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let c = w.contentView else { log("wheel: no window"); exit(2) }
         w.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .milliseconds(500))
@@ -734,7 +746,7 @@ extension RootView {
         UserDefaults.standard.removeObject(forKey: TimelineNavigator.storageKey)
         try? await Task.sleep(for: .seconds(1.5))
         if let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let c = w.contentView {
-            NSApp.activate(ignoringOtherApps: true)
+            activateForTest()
             w.makeKeyAndOrderFront(nil)
             try? await Task.sleep(for: .milliseconds(500))
             func find(_ v: NSView) -> NSView? {
@@ -769,7 +781,7 @@ extension RootView {
         guard let nsw = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
               let content = nsw.contentView else { log("sbtest: no window"); exit(2) }
         // An inactive window spends the first click on activation, so be frontmost first.
-        NSApp.activate(ignoringOtherApps: true)
+        activateForTest()
         nsw.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .milliseconds(500))
         log("sbtest: app active=\(NSApp.isActive) window key=\(nsw.isKeyWindow)")
@@ -975,7 +987,7 @@ extension RootView {
                                           logFreqMin: log2(75), logFreqMax: log2(2400), duration: dur)
         doc.showSpectrogram = true
         try? await Task.sleep(for: .seconds(1.5))
-        NSApp.activate(ignoringOtherApps: true)
+        activateForTest()
         if let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let c = w.contentView {
             w.makeKeyAndOrderFront(nil)
             try? await Task.sleep(for: .milliseconds(500))
