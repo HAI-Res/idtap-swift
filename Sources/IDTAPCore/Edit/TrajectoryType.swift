@@ -52,7 +52,13 @@ public extension Piece {
         // (start, middle, end), so a two-pitch bend gains a middle one halfway between its ends
         // (with two it drew flat and its middle dot moved nothing); a simple bend needs two, so
         // a longer chain keeps its first and last.
-        let p = retyped.pitches
+        var p = retyped.pitches
+        // A fixed note (or vibrato) stores one pitch for both of its dots; a shape that moves
+        // between pitches needs one per dot, or its later dots have nothing to move.
+        if (1...6).contains(id), p.count == 1 {
+            p = [p[0], p[0]]
+            retyped.pitches = p
+        }
         if (id == 4 || id == 5), p.count == 2 {
             let mid = (log2(p[0].frequency) + log2(p[1].frequency)) / 2
             retyped.pitches = [p[0], raga.pitchFromLogFreq(mid), p[1]]
