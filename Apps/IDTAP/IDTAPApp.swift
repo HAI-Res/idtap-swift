@@ -797,10 +797,13 @@ struct RootView: View {
         d.chooseShape(number: 8)
         check("key 8 picks Vibrato", d.drawShapeID == 13)
         if let hand = d.piece?.display.trajectories.first(where: { $0.track == 1 && !$0.isSilent }) {
+            d.editMode = .select
             d.selection = [hand.id]
             d.chooseShape(number: 4)
             check("with a trajectory selected, key 4 changes its shape (\(d.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))",
                   d.selectedTrajectory?.id == 3)
+            // #12: as in the bar and the panel, the key also puts it in edit, so its dots drag.
+            check("key 4 also puts it in edit (\(d.editingTrajectoryID == hand.id))", d.editingTrajectoryID == hand.id)
             d.undo(); d.selection = []
         } else { check("the hand track's trajectory is drawn", false) }
         d.chooseShape(number: 2)
