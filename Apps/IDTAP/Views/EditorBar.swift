@@ -59,7 +59,6 @@ struct EditorBar: View, Equatable {
     /// per dot-drag frame) re-rendered the whole bar, ~40 buttons (issue #9).
     nonisolated static func == (a: EditorBar, b: EditorBar) -> Bool { a.document === b.document }
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
-    @Environment(AppModel.self) private var app
     @State private var renamingTrack = false
     @State private var trackTitle = ""
     /// What Snap turns back on after it was switched off.
@@ -265,7 +264,7 @@ struct EditorBar: View, Equatable {
             Button("Rename Track…") { trackTitle = document.editingTrackTitle; renamingTrack = true }
                 .disabled(!document.isEditable)
             Divider()
-            Button("Add Empty Track") { [document] in document.addEmptyTrack(title: app.user?.name ?? NSFullUserName()) }
+            Button("Add Empty Track…") { [document] in document.showAddTrack = true }
                 .disabled(!document.isEditable)
             #if os(macOS)
             Button("Transcribe into New Track…") { [document] in document.showModelTrack = true }

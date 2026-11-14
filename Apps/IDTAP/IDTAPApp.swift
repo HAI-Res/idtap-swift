@@ -155,7 +155,7 @@ struct EditorCommands: Commands {
         }
         CommandMenu("Edit Transcription") {
             // Several transcriptions in one file, as tracks (#17).
-            Button("Add Empty Track") { document?.addEmptyTrack(title: app.user?.name ?? NSFullUserName()) }
+            Button("Add Empty Track…") { document?.showAddTrack = true }
                 .disabled(document?.isEditable != true)
             Button("Transcribe into New Track…") { document?.showModelTrack = true }
                 .disabled(document?.isEditable != true || document?.transcribableRecording == nil)

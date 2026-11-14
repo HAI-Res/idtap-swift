@@ -148,6 +148,8 @@ final class DocumentSession {
     var showHistory = false
     /// Edit Transcription ▸ Transcribe into New Track… (ModelTrackSheet).
     var showModelTrack = false
+    /// Add Empty Track… (asks for the new track's title, EditorScreen).
+    var showAddTrack = false
     private(set) var undoStack: [HistoryStep] = []
     private(set) var redoStack: [HistoryStep] = []
     var canUndo: Bool { !undoStack.isEmpty }

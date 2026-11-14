@@ -11,6 +11,8 @@ struct EditorScreen: View {
     @AppStorage("studio.swara.idtap.controlsMode") private var controlsMode = "Synthesis"
     /// The bottom panel starts closed each time a piece opens; a player-bar icon opens it.
     @State private var controlsShown = false
+    @Environment(AppModel.self) private var app
+    @State private var newTrackTitle = ""
     @AppStorage(Inspector.storageKey) private var inspectorShown = true
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
 
@@ -63,6 +65,14 @@ struct EditorScreen: View {
         #if os(macOS)
         .sheet(isPresented: $document.showModelTrack) { ModelTrackSheet(document: document) }
         #endif
+        .alert("Add Empty Track", isPresented: $document.showAddTrack) {
+            TextField("Title", text: $newTrackTitle)
+            Button("Add") { document.addEmptyTrack(title: newTrackTitle.trimmingCharacters(in: .whitespaces)) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("A new track to transcribe by hand. Leave the title empty to show the instrument.") }
+        .onChange(of: document.showAddTrack) { _, shown in
+            if shown { newTrackTitle = app.user?.name ?? NSFullUserName() }
+        }
         .navigationTitle(document.summary.title)
         .navigationSubtitle([document.summary.ragaName, document.summary.ownerName].compactMap { $0 }.joined(separator: " · "))
     }
