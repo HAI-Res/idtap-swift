@@ -124,8 +124,12 @@ public struct DragHandle: Equatable, Sendable {
     public var index: Int
     public var time: Double
     public var logFreq: Double
-    public init(trajectoryID: String, index: Int, time: Double, logFreq: Double) {
+    /// A shape's orientation dot (a sloped bend's slope), drawn as a hollow diamond rather
+    /// than a filled dot.
+    public var isOrientation: Bool
+    public init(trajectoryID: String, index: Int, time: Double, logFreq: Double, isOrientation: Bool = false) {
         self.trajectoryID = trajectoryID; self.index = index; self.time = time; self.logFreq = logFreq
+        self.isOrientation = isOrientation
     }
 }
 

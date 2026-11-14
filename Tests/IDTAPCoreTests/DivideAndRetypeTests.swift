@@ -38,6 +38,50 @@ final class DivideAndRetypeTests: XCTestCase {
         p.settleAfterEdit()
     }
 
+    /// A fixed note keeps one pitch for both dots; re-typed as a shape that moves between
+    /// pitches, every dot gets a pitch of its own, so each can be dragged up or down, with the
+    /// sargam magnet on too.
+    func testAFixedNoteRetypedAsAMovingShapeCanMoveEveryDot() throws {
+        var p = EditFixtures.sitarPiece()
+        try p.retypeTrajectory(at: loc, to: 0)
+        // As loaded from a file: one pitch.
+        let one = p.trajectory(at: loc)!.pitches[0]
+        p.phraseGrid[0][0].trajectoryGrid[0][0].pitches = [one]
+        let fixed = p.trajectory(at: loc)!
+        XCTAssertEqual(fixed.pitches.count, 1)
+        let magnet = p.raga.getFrequencies(low: 20, high: 20000).map { log2($0) }
+        for shape in 1...6 {
+            var q = p
+            try q.retypeTrajectory(at: loc, to: shape)
+            let t = q.trajectory(at: loc)!
+            XCTAssertGreaterThanOrEqual(t.pitches.count, 2, "shape \(shape)")
+            let times = q.dragDotTimes(at: loc)
+            for dot in times.indices {
+                var r = q
+                var opts = DragDotOptions()
+                opts.sargamMagnetLogFreqs = magnet
+                let lf = fixed.logFreqs[0] + 0.3
+                try r.moveDragDot(at: loc, dot: dot, time: times[dot], logFreq: lf, options: opts)
+                XCTAssertNotEqual(curve(r.trajectory(at: loc)!), curve(t), "shape \(shape) dot \(dot) moved nothing")
+            }
+        }
+    }
+
+    /// A bend saved with one pitch (re-typed from a fixed note by an older build) still moves
+    /// at every dot.
+    func testABendWithOnePitchStillMovesAtEveryDot() throws {
+        var p = EditFixtures.sitarPiece()
+        let one = p.trajectory(at: loc)!.pitches[0]
+        p.phraseGrid[0][0].trajectoryGrid[0][0].pitches = [one]
+        let t = p.trajectory(at: loc)!
+        let times = p.dragDotTimes(at: loc)
+        for dot in times.indices {
+            var r = p
+            try r.moveDragDot(at: loc, dot: dot, time: times[dot], logFreq: one.logFreq + 0.3)
+            XCTAssertNotEqual(curve(r.trajectory(at: loc)!), curve(t), "dot \(dot) moved nothing")
+        }
+    }
+
     /// Krintins and slides are made of their articulations: dividing one is refused.
     func testKrintinsAndSlidesAreNotDivided() throws {
         var p = EditFixtures.sitarPiece()

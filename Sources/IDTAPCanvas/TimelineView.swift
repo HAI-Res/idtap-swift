@@ -189,9 +189,12 @@ public final class TimelineView: TimelinePlatformView {
 
     /// The web app's `horizontalMoveGraph` default.
     public var stepScrollFraction: Double = 0.85
-    /// Wheel/trackpad: accumulate this many points of scroll before taking one step, and take
-    /// a step of this fraction of the visible span. No per-event translation, ever.
-    public var wheelStepThreshold: CGFloat = 50
+    /// Trackpad and touch pan: accumulate this many points of finger travel before taking one
+    /// step of `wheelStepFraction` of the visible span. No per-event translation, ever, but the
+    /// steps are small (1/40 of the view per 5 pt, the same speed as the old quarter view per
+    /// 50 pt), so a swipe moves in many small steps rather than a few jumps of a quarter
+    /// screen (issue #12).
+    public var wheelStepThreshold: CGFloat = 5
     /// When false, scroll-wheel and trackpad scrolling are ignored entirely (default), so
     /// the picture only moves through explicit steps: keys, axis clicks, the overview strip.
     public var wheelScrollingEnabled = false
@@ -209,7 +212,9 @@ public final class TimelineView: TimelinePlatformView {
     private let timeGuideLayer = CAShapeLayer()
     /// Maps the pointer's time to where the click would really land (nil: hide the guide).
     public var timeGuideSnap: ((Double) -> Double?)?
-    public var wheelStepFraction: Double = 0.25
+    public var wheelStepFraction: Double = 1.0 / 40
+    /// One notch of a mouse wheel (which reports lines, not points): this fraction of the view.
+    public var mouseWheelNotchFraction: Double = 0.25
     /// Pinch: accumulate this much magnification before one discrete zoom step of this factor.
     public var pinchStepThreshold: CGFloat = 0.12
     public var zoomStepFactor: Double = 0.8
@@ -637,6 +642,16 @@ public final class TimelineView: TimelinePlatformView {
             guard viewport.containsTime(h.time) else { continue }
             let p = CGPoint(x: viewport.x(forTime: h.time, in: bounds), y: viewport.y(forLogFreq: h.logFreq, in: bounds))
             let rect = CGRect(x: p.x - handleRadius, y: p.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
+            if h.isOrientation {
+                // A hollow diamond, a little larger than a dot, so it reads as a different handle.
+                let r = handleRadius + 1.5
+                let d = CGMutablePath()
+                d.move(to: CGPoint(x: p.x, y: p.y - r)); d.addLine(to: CGPoint(x: p.x + r, y: p.y))
+                d.addLine(to: CGPoint(x: p.x, y: p.y + r)); d.addLine(to: CGPoint(x: p.x - r, y: p.y)); d.closeSubpath()
+                ctx.addPath(d); ctx.setFillColor(style.background); ctx.fillPath()
+                ctx.addPath(d); ctx.setStrokeColor(style.playheadColor); ctx.setLineWidth(2); ctx.strokePath()
+                continue
+            }
             let selected = h.index == selectedHandleIndex
             let rr = selected ? rect.insetBy(dx: -2, dy: -2) : rect
             ctx.setFillColor(selected ? style.sectionStartColor : style.playheadColor)
@@ -1063,16 +1078,20 @@ public final class TimelineView: TimelinePlatformView {
     public func accumulateScroll(dx: CGFloat, dy: CGFloat) {
         scrollAccumulator += dx
         verticalScrollAccumulator += dy
+        // However many steps one event crosses, the view is set once, so a fast swipe costs
+        // one redraw per event rather than one per step.
+        var v = viewport
         while abs(scrollAccumulator) >= wheelStepThreshold {
             let sign: Double = scrollAccumulator > 0 ? 1 : -1
             scrollAccumulator -= CGFloat(sign) * wheelStepThreshold
-            setViewport(viewport.scrolled(byFraction: sign * wheelStepFraction, limits: limits))
+            v = v.scrolled(byFraction: sign * wheelStepFraction, limits: limits)
         }
         while abs(verticalScrollAccumulator) >= wheelStepThreshold {
             let sign: Double = verticalScrollAccumulator > 0 ? 1 : -1
             verticalScrollAccumulator -= CGFloat(sign) * wheelStepThreshold
-            setViewport(viewport.scrolledVertically(byFraction: sign * wheelStepFraction, limits: limits))
+            v = v.scrolledVertically(byFraction: sign * wheelStepFraction, limits: limits)
         }
+        setViewport(v)
     }
 
     public func accumulateMagnification(_ delta: CGFloat, around point: CGPoint?) {
@@ -1132,8 +1151,8 @@ public final class TimelineView: TimelinePlatformView {
             // moves in pitch.
             let r: CGFloat = reverseWheelDirection ? -1 : 1
             let time = event.scrollingDeltaY * r, pitch = -event.scrollingDeltaX * r
-            if time != 0 { setViewport(viewport.scrolled(byFraction: (time > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
-            if pitch != 0 { setViewport(viewport.scrolledVertically(byFraction: (pitch > 0 ? 1 : -1) * wheelStepFraction, limits: limits)) }
+            if time != 0 { setViewport(viewport.scrolled(byFraction: (time > 0 ? 1 : -1) * mouseWheelNotchFraction, limits: limits)) }
+            if pitch != 0 { setViewport(viewport.scrolledVertically(byFraction: (pitch > 0 ? 1 : -1) * mouseWheelNotchFraction, limits: limits)) }
             return
         }
         let (dx, dy) = Self.trackpadCameraMove(event, reversed: reverseWheelDirection)

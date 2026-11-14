@@ -146,7 +146,7 @@ import IDTAPCore
             if let traj = doc.piece?.display.trajectories
                 .filter({ !$0.isSilent && $0.trajectoryID != 0 && $0.points.first.map { abs($0.t - mid) < doc.viewport.timeSpan / 4 } == true })
                 .first {
-                doc.selectTrajectory(traj.id, extend: false)
+                doc.selectTrajectory(traj.id, extend: false); doc.editSelected()
                 try? await Task.sleep(for: .milliseconds(400))
                 if let hnd = doc.dragHandles.dropFirst(doc.dragHandles.count / 2).first {
                     let p0 = CGPoint(x: doc.viewport.x(forTime: hnd.time, in: tv.bounds), y: doc.viewport.y(forLogFreq: hnd.logFreq, in: tv.bounds))

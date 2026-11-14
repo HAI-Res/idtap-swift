@@ -48,8 +48,9 @@ extension DocumentSession {
         let shapes = editingTrackShapes
         guard shapes.indices.contains(n - 1) else { return }
         let id = shapes[n - 1]
-        drawShapeID = id
-        if let current = selectedTrajectory?.id, current != id { retypeSelected(to: id) }
+        // As a shape pressed in the bar or the panel: sets the drawing shape and, with one
+        // trajectory selected in Select, gives it this shape and puts it in edit.
+        pickShape(id)
     }
 
     /// "2 · Hand": a track as the bar names it.
