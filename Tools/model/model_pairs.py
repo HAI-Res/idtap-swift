@@ -4,6 +4,13 @@ audio, the model's original output (frozen when the model ran) and Raymond's lat
 The app writes Local Transcriptions/Model Outputs/<run id>/{model_output.json, decoded.json,
 provenance.json} and an index.jsonl line per run (Apps/IDTAP/Document/ModelOutputStore.swift).
 
+A run is either a whole transcription file (Transcribe Recording…) or one track of a file
+(Transcribe into New Track…, #17; provenance "track", plus imported_track.json = the track as
+added). Two kinds of pair come out of a run:
+- edit: the model's track as Raymond last saved it, against the model's output;
+- independent: the file's other tracks that have sung notes and didn't come from the model
+  (hand transcriptions of the same recording), against the model's output.
+
     python3 model_pairs.py list                       # every run: edited yet? audio found?
     python3 model_pairs.py export --out DIR [--all]   # one folder per pair + pairs.jsonl
                                                       # (edited ones only, unless --all)
@@ -36,6 +43,15 @@ def sha1(path):
     return h.hexdigest()
 
 
+def sung(track):
+    """Has the track any trajectory other than silence (id 12)?"""
+    for ph in track or []:
+        for row in ph.get('trajectoryGrid') or [ph.get('trajectories') or []]:
+            if any((t or {}).get('id') != 12 for t in row or []):
+                return True
+    return False
+
+
 def runs(lib):
     """(run folder, provenance, edited piece path or None, audio path or None, status) per run, oldest first."""
     out_dir = os.path.join(lib, 'Model Outputs')
@@ -52,6 +68,10 @@ def runs(lib):
     p = os.path.join(lib, '.model_outputs.json')
     if os.path.exists(p):
         run_of = json.load(open(p))
+    model_tracks = {}   # file -> tracks that came from the model
+    for k in run_of:
+        f, _, t = k.partition('#')
+        model_tracks.setdefault(f, set()).add(int(t) if t else 0)
     rows = []
     for rid in sorted(os.listdir(out_dir)):
         d = os.path.join(out_dir, rid)
@@ -59,8 +79,19 @@ def runs(lib):
         if not os.path.isfile(pp):
             continue
         prov = json.load(open(pp))
-        piece = os.path.join(lib, prov['transcription_file'])
-        piece = piece if os.path.exists(piece) and run_of.get(prov['transcription_file']) == prov['run_id'] else None
+        tf, track = prov.get('transcription_file'), prov.get('track')
+        key = tf if track is None else f'{tf}#{track}'
+        piece = os.path.join(lib, tf) if tf else None
+        piece = piece if piece and os.path.exists(piece) and run_of.get(key) == prov['run_id'] else None
+        grid = None
+        if piece is not None:
+            try:
+                grid = json.load(open(piece)).get('phraseGrid') or []
+            except (OSError, ValueError):
+                grid = None
+        mtrack = track or 0
+        hand = [i for i, tr in enumerate(grid or []) if i != mtrack and i not in model_tracks.get(tf, set()) and sung(tr)]
+        prov['_hand_tracks'] = hand
         audio = None
         a = prov.get('audio', {})
         if piece is not None and prov['transcription_file'] in rec_index:
@@ -71,8 +102,18 @@ def runs(lib):
             audio = cand if os.path.exists(cand) else None
         if audio is None and a.get('path_at_transcription') and os.path.exists(a['path_at_transcription']):
             audio = a['path_at_transcription']
-        if piece is None:
+        if not tf:
+            status = 'on swara.studio (not exported yet)'
+        elif piece is None:
             status = 'transcription deleted'
+        elif track is not None:
+            imp = os.path.join(d, 'imported_track.json')
+            if grid is None or track >= len(grid):
+                status = 'track not saved yet' if grid is not None else 'transcription unreadable'
+            elif not os.path.exists(imp):
+                status = 'unknown (no imported track)'
+            else:
+                status = 'not edited yet' if grid[track] == json.load(open(imp)) else 'edited'
         elif not prov.get('transcription_sha1_at_import'):
             status = 'unknown (no import hash)'   # can't tell edited from not; never exported as a pair
         elif sha1(piece) == prov.get('transcription_sha1_at_import'):
@@ -81,6 +122,8 @@ def runs(lib):
             status = 'edited'
         if audio and a.get('sha1') and audio.endswith(('.wav', '.m4a', '.flac', '.mp3', '.aiff')) and sha1(audio) != a['sha1']:
             status += ', audio changed since'
+        if hand and piece is not None:
+            status += f', hand track{"s" if len(hand) > 1 else ""} {", ".join(str(i + 1) for i in hand)}'
         rows.append((d, prov, piece, audio, status))
     return rows
 
@@ -97,10 +140,14 @@ def main():
         if not rows:
             print('no model runs kept yet')
         for d, prov, piece, audio, status in rows:
-            print(f'{prov["run_id"]}  {status:24s} {prov["model"]}  {prov["transcription_file"]}'
+            where = prov.get('transcription_file') or prov.get('transcription_id')
+            if prov.get('track') is not None:
+                where = f'{where} track {prov["track"] + 1}'
+            print(f'{prov["run_id"]}  {status:34s} {prov["model"]}  {where}'
                   f'  audio: {os.path.basename(audio) if audio else "MISSING"}')
         n = sum(1 for r in rows if r[4].startswith('edited'))
-        print(f'{len(rows)} runs, {n} edited (pairs)')
+        h = sum(1 for r in rows if r[2] is not None and r[1]['_hand_tracks'])
+        print(f'{len(rows)} runs, {n} edited (edit pairs), {h} with a hand track (independent pairs)')
         return 0
     if not a.out:
         sys.exit('export needs --out DIR')
@@ -108,17 +155,19 @@ def main():
     lines = 0
     with open(os.path.join(a.out, 'pairs.jsonl'), 'w') as index:
         for d, prov, piece, audio, status in rows:
-            if piece is None or audio is None or status.startswith('unknown') or not (a.all or status.startswith('edited')):
+            kinds = (['edit'] if status.startswith('edited') else []) + (['independent'] if prov['_hand_tracks'] else [])
+            if piece is None or audio is None or status.startswith('unknown') or not (a.all or kinds):
                 continue
             dst = os.path.join(a.out, prov['run_id'])
             os.makedirs(dst, exist_ok=True)
-            for f in ('model_output.json', 'decoded.json', 'provenance.json'):
+            for f in ('model_output.json', 'decoded.json', 'provenance.json', 'imported_track.json'):
                 if os.path.exists(os.path.join(d, f)):
                     shutil.copyfile(os.path.join(d, f), os.path.join(dst, f))
             shutil.copyfile(piece, os.path.join(dst, 'edited.json'))
             ext = os.path.splitext(audio)[1] or '.audio'
             shutil.copyfile(audio, os.path.join(dst, 'audio' + ext))
-            index.write(json.dumps(dict(run_id=prov['run_id'], status=status, dir=prov['run_id'], audio='audio' + ext,
+            index.write(json.dumps(dict(run_id=prov['run_id'], status=status, kinds=kinds, dir=prov['run_id'], audio='audio' + ext,
+                                        model_track=prov.get('track') or 0, hand_tracks=prov['_hand_tracks'],
                                         audio_sha1=prov.get('audio', {}).get('sha1'), audio_id=prov.get('audio', {}).get('audio_id'),
                                         model=prov['model'], weights_sha1=prov['weights_sha1'], tree_sha1=prov['tree_sha1'],
                                         settings=prov['settings'], tonic_hz=prov.get('tonic_hz'))) + '\n')

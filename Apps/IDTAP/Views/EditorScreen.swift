@@ -60,6 +60,9 @@ struct EditorScreen: View {
         .background(WebTheme.black)
         .font(WebTheme.font())
         .sheet(isPresented: $document.showHistory) { EditHistoryView(document: document) }
+        #if os(macOS)
+        .sheet(isPresented: $document.showModelTrack) { ModelTrackSheet(document: document) }
+        #endif
         .navigationTitle(document.summary.title)
         .navigationSubtitle([document.summary.ragaName, document.summary.ownerName].compactMap { $0 }.joined(separator: " · "))
     }

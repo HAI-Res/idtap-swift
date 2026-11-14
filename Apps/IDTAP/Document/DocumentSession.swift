@@ -146,6 +146,8 @@ final class DocumentSession {
     static let undoLimit = 200
     /// Edit ▸ Show Edit History (the History sheet).
     var showHistory = false
+    /// Edit Transcription ▸ Transcribe into New Track… (ModelTrackSheet).
+    var showModelTrack = false
     private(set) var undoStack: [HistoryStep] = []
     private(set) var redoStack: [HistoryStep] = []
     var canUndo: Bool { !undoStack.isEmpty }
@@ -332,6 +334,8 @@ final class DocumentSession {
         if let d = engine?.recordingDuration, d > rebuilt.duration { rebuilt.duration = d }
         piece = rebuilt
         engine?.load(score: rebuilt.score)
+        // An undone Add Track leaves the picker on a track that is gone.
+        if editingTrack >= model.instrumentation.count { editingTrack = max(0, model.instrumentation.count - 1) }
         let ids = Set(rebuilt.display.trajectories.map(\.id))
         selection = selection.intersection(ids)
         if playheadTime != t { playheadTime = t }
@@ -1324,6 +1328,7 @@ final class DocumentSession {
                 status = "Loading spectrogram…"
                 let fileDuration = MediaLoaders.recordingDuration(of: media.audioURL) ?? loaded.duration
                 let excerpt = loaded.excerpt
+                transcribableRecording = excerpt == nil ? media.audioURL : nil   // an excerpt's times aren't the file's
                 let specDuration = excerpt.map { $0.end - $0.start } ?? fileDuration
                 async let spec = MediaLoaders.spectrogram(from: media, duration: fileDuration)
                 async let melo = MediaLoaders.melograph(from: media)
@@ -1351,6 +1356,7 @@ final class DocumentSession {
                 do {
                     try await engine.loadRecording(url: rec)
                     recordingFileName = rec.lastPathComponent
+                    transcribableRecording = rec
                     localRecordingToAnalyse = rec
                     loadRecordingVoice(for: rec)
                     if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
@@ -1370,6 +1376,9 @@ final class DocumentSession {
 
     /// The file name of the recording a transcription on this Mac plays, if it has one.
     var recordingFileName: String?
+    /// The whole recording this transcription plays, on this Mac, for the model to transcribe
+    /// into a new track (#17). Nil without a recording, or for an excerpt of one.
+    var transcribableRecording: URL?
     @ObservationIgnored private var localRecordingToAnalyse: URL?
 
     // MARK: Voice (Klatt voice preset): singer, location, or the recording alone
@@ -1557,6 +1566,7 @@ final class DocumentSession {
             guard let engine else { return }
             try await engine.loadRecording(url: copy)
             recordingFileName = copy.lastPathComponent
+            transcribableRecording = copy
             spectrogram = nil
             melograph = nil
             Task { await loadLocalMedia(for: copy) }

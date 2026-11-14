@@ -34,8 +34,15 @@ enum ModelOutputStore {
 
     /// Keep a model run: `piece` is the Piece JSON as it is about to be imported, `decoded` the
     /// helper's decoded.json, `transcription` the file it was imported as. Returns the run folder.
+    ///
+    /// A run added as a track of an existing transcription (#17) also passes `track` (its index)
+    /// and `importedTrack` (that track's phrases as JSON, as added): the edited half of the pair
+    /// is then that track, and an edit shows as a change from `imported_track.json`.
+    /// `transcription` is nil for a transcription on swara.studio, named by `transcriptionID`.
     @discardableResult
-    nonisolated static func save(piece: URL, decoded: URL?, transcription: URL, audio: URL?, audioID: String?,
+    nonisolated static func save(piece: URL, decoded: URL?, transcription: URL?, transcriptionID: String? = nil,
+                                 track: Int? = nil, importedTrack: Data? = nil,
+                                 audio: URL?, audioID: String?,
                                  provenance: [String: Any], phraseDivisions: [Double], title: String) throws -> URL {
         let fm = FileManager.default
         let stamp = ISO8601DateFormatter().string(from: Date())
@@ -47,8 +54,9 @@ enum ModelOutputStore {
         if let decoded, fm.fileExists(atPath: decoded.path) {
             try fm.copyItem(at: decoded, to: dir.appendingPathComponent("decoded.json"))
         }
+        if let importedTrack { try importedTrack.write(to: dir.appendingPathComponent("imported_track.json")) }
         // Frozen: read-only, so an accidental write fails instead of changing the original.
-        for f in ["model_output.json", "decoded.json"] {
+        for f in ["model_output.json", "decoded.json", "imported_track.json"] {
             let u = dir.appendingPathComponent(f)
             if fm.fileExists(atPath: u.path) { try? fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: u.path) }
         }
@@ -60,13 +68,13 @@ enum ModelOutputStore {
         let modelOutputSha1 = sha1(pieceCopy)
         // The transcription file as imported (re-serialized by the import, so not byte-equal to
         // model_output.json): a later sha1 that differs means Raymond edited and saved it.
-        let importedSha1 = sha1(transcription)
-        let record: [String: Any] = [
+        let importedSha1 = track == nil ? transcription.flatMap(sha1) : nil
+        var record: [String: Any] = [
             "run_id": runID,
             "created_at": stamp,
             "app_commit": appCommit,
             "title": title,
-            "transcription_file": transcription.lastPathComponent,
+            "transcription_file": transcription?.lastPathComponent ?? NSNull(),
             "model": provenance["model"] ?? NSNull(),
             "weights_sha1": provenance["weights_sha1"] ?? NSNull(),
             "tree_sha1": provenance["tree_sha1"] ?? NSNull(),
@@ -79,14 +87,17 @@ enum ModelOutputStore {
             "audio": audioInfo,
             "model_output_sha1": modelOutputSha1 ?? NSNull(),
             "transcription_sha1_at_import": importedSha1 ?? NSNull(),
-            "files": ["model_output.json", "decoded.json", "provenance.json"],
+            "files": ["model_output.json", "decoded.json", "provenance.json"] + (importedTrack == nil ? [] : ["imported_track.json"]),
         ]
+        if let track { record["track"] = track; record["kind"] = "track" } else { record["kind"] = "file" }
+        if let transcriptionID { record["transcription_id"] = transcriptionID }
         let json = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
         try json.write(to: dir.appendingPathComponent("provenance.json"), options: .atomic)
         try? fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: dir.appendingPathComponent("provenance.json").path)
         // The index: one compact line per run.
         let line = try JSONSerialization.data(withJSONObject: [
-            "run_id": runID, "created_at": stamp, "transcription_file": transcription.lastPathComponent,
+            "run_id": runID, "created_at": stamp, "transcription_file": transcription?.lastPathComponent ?? NSNull(),
+            "track": track ?? NSNull(), "transcription_id": transcriptionID ?? NSNull(),
             "audio_sha1": audioInfo["sha1"] ?? NSNull(), "audio_id": audioID ?? NSNull(),
             "model": record["model"]!, "weights_sha1": record["weights_sha1"]!, "tree_sha1": record["tree_sha1"]!,
         ] as [String: Any], options: [.sortedKeys])
@@ -97,17 +108,24 @@ enum ModelOutputStore {
             try h.seekToEnd()
             try h.write(contentsOf: line + Data("\n".utf8))
         }
-        var map = readMap()
-        map[transcription.lastPathComponent] = runID
-        if let data = try? JSONEncoder().encode(map) { try? data.write(to: mapURL, options: .atomic) }
+        // A track's run is keyed "<file>#<track>"; a run on swara.studio has no file to map.
+        if let transcription {
+            var map = readMap()
+            map[mapKey(transcription.lastPathComponent, track: track)] = runID
+            if let data = try? JSONEncoder().encode(map) { try? data.write(to: mapURL, options: .atomic) }
+        }
         return dir
     }
+
+    nonisolated static func mapKey(_ file: String, track: Int?) -> String { track.map { "\(file)#\($0)" } ?? file }
 
     /// A transcription file went to the Trash: it no longer stands for its run, so a later file
     /// given the same name is not taken as that run's edited half. The run folder is kept.
     nonisolated static func forget(transcriptionFile name: String) {
         var map = readMap()
-        guard map.removeValue(forKey: name) != nil else { return }
+        let keys = map.keys.filter { $0 == name || $0.hasPrefix(name + "#") }   // its track runs too
+        guard !keys.isEmpty else { return }
+        for k in keys { map.removeValue(forKey: k) }
         if let data = try? JSONEncoder().encode(map) { try? data.write(to: mapURL, options: .atomic) }
     }
 

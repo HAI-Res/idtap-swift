@@ -154,6 +154,12 @@ struct EditorCommands: Commands {
                 .keyboardShortcut("a", modifiers: [.command])
         }
         CommandMenu("Edit Transcription") {
+            // Several transcriptions in one file, as tracks (#17).
+            Button("Add Empty Track") { document?.addEmptyTrack(title: app.user?.name ?? NSFullUserName()) }
+                .disabled(document?.isEditable != true)
+            Button("Transcribe into New Track…") { document?.showModelTrack = true }
+                .disabled(document?.isEditable != true || document?.transcribableRecording == nil)
+            Divider()
             Button("Commit Drawn Points") { TextFocus.route(text: { $0.insertNewline(nil) }) { document?.commitPendingPoints() } }
                 .keyboardShortcut(.return, modifiers: [])
                 .disabled((document?.pendingPoints.count ?? 0) < 2)
@@ -745,6 +751,7 @@ struct RootView: View {
         }
         check("Sa is the estimate (\(doc?.piece?.model?.raga.fundamental ?? -1))",
               abs((doc?.piece?.model?.raga.fundamental ?? 0) - (t.tonicHz ?? -1)) < 0.05)
+        if let d = doc { await multiTrackChecks(d, item: item, check: check) }
         // Cancel partway.
         let c = ModelTranscriber()
         c.start(audio: audio, title: "Scripted cancel", raga: "Bilawal", female: false, tonic: 146)
@@ -755,6 +762,59 @@ struct RootView: View {
         app.local.reload()
         check("and adds nothing", app.local.items.count == before + 1)
         exit(ok ? 0 : 1)
+    }
+
+    /// #17: a hand track and a model track in the transcription just made (part of IDTAP_TRANSCRIBE_TEST).
+    @MainActor static func multiTrackChecks(_ d: DocumentSession, item: LocalLibrary.Item, check: (String, Bool) -> Void) async {
+        guard let sa = d.piece?.model?.raga.fundamental else { check("multi-track: the transcription is open", false); return }
+        // Add Empty Track, then draw into it.
+        d.addEmptyTrack(title: "Hand")
+        check("Add Empty Track adds track 2 and switches to it (\(d.piece?.model?.instrumentation.count ?? 0) tracks, editing \(d.editingTrack + 1))",
+              d.piece?.model?.instrumentation.count == 2 && d.editingTrack == 1 && d.piece?.model?.trackTitles.last == "Hand")
+        let lf = log2(sa)
+        d.applyEdit("Draw", track: 1) { _ = try $0.insertTrajectory(track: 1, points: [TrajectoryPoint(time: 2, logFreq: lf), TrajectoryPoint(time: 3, logFreq: lf + 0.25)], id: 1) }
+        let handSung = d.piece?.model?.phraseGrid[1].flatMap(\.trajectories).filter { $0.id != 12 }.count ?? 0
+        check("drawing goes into the hand track (\(handSung) sung)", handSung == 1)
+        // Transcribe into New Track, as the sheet does it.
+        guard let audio = d.transcribableRecording else { check("multi-track: the recording can be transcribed", false); return }
+        let t = ModelTranscriber()
+        t.start(audio: audio, title: "Model", raga: d.piece?.model?.raga.name ?? "", female: false, tonic: sa)
+        while t.isRunning { try? await Task.sleep(for: .milliseconds(200)) }
+        guard case .finished(let out) = t.state else { check("multi-track: the model finishes (\(t.state))", false); return }
+        _ = try? ModelTranscriber.dividePhrases(file: out, at: t.phraseDivisions)
+        guard let added = try? d.addModelTrack(from: out) else { check("Transcribe into New Track adds the model's track", false); return }
+        let runDir = try? ModelOutputStore.save(piece: out, decoded: t.decodedURL(for: out), transcription: item.url, track: added.index,
+                                                importedTrack: added.phrases, audio: audio, audioID: nil, provenance: t.provenance,
+                                                phraseDivisions: t.phraseDivisions, title: "multi-track check")
+        try? FileManager.default.removeItem(at: out.deletingLastPathComponent())
+        let m = d.piece?.model
+        let modelSung = m.map { $0.phraseGrid[added.index].flatMap(\.trajectories).filter { $0.id != 12 }.count } ?? 0
+        check("Transcribe into New Track adds track 3 \"Model\" and switches to it (\(modelSung) sung, \(m?.phraseGrid[added.index].count ?? 0) phrases)",
+              added.index == 2 && d.editingTrack == 2 && m?.trackTitles == ["", "Hand", "Model"] && modelSung > 10
+              && (m?.phraseGrid[2].count ?? 0) > 1)
+        check("the model track used this transcription's Sa (\(t.tonicHz ?? -1) vs \(sa))", !t.tonicEstimated && abs((t.tonicHz ?? 0) - sa) < 0.05)
+        check("tracks 1 and 2 are unchanged by it", m?.phraseGrid[1].flatMap(\.trajectories).filter { $0.id != 12 }.count == 1)
+        check("the piece is consistent (\(m?.validate().first ?? "no problems"))", m?.validate().isEmpty == true)
+        d.undo()
+        check("Undo removes the model track (\(d.piece?.model?.instrumentation.count ?? 0) tracks, editing \(d.editingTrack + 1))",
+              d.piece?.model?.instrumentation.count == 2 && d.editingTrack <= 1)
+        d.redo()
+        d.editingTrack = 2
+        await d.save()
+        let onDisk = (try? Data(contentsOf: item.url)).flatMap { try? JSONValue.parse($0) }.map { Piece.fromJSON($0) }
+        check("after ⌘S the file has all three tracks (\(onDisk?.trackTitles ?? []))",
+              onDisk?.instrumentation.count == 3 && onDisk?.trackTitles == ["", "Hand", "Model"] && onDisk?.validate().isEmpty == true)
+        // The kept run names its track, and the track as added equals the saved file's track.
+        if let runDir,
+           let prov = (try? Data(contentsOf: runDir.appendingPathComponent("provenance.json"))).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
+           let kept = (try? Data(contentsOf: runDir.appendingPathComponent("imported_track.json"))).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? NSArray,
+           let file = (try? Data(contentsOf: item.url)).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
+           let grid = file["phraseGrid"] as? [Any], grid.count > 2 {
+            check("the model track's run is kept as track 3, and matches the saved track (\(prov["kind"] ?? "-"))",
+                  prov["track"] as? Int == 2 && prov["kind"] as? String == "track" && kept.isEqual(grid[2]))
+        } else {
+            check("the model track's run is kept with its track", false)
+        }
     }
 
     /// See IDTAP_DOT_SWEEP.
