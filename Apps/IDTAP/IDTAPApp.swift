@@ -44,7 +44,6 @@ struct EditorCommands: Commands {
     let app: AppModel
     @FocusedValue(\.windowModel) private var window
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(Inspector.storageKey) private var inspectorShown = true
     private var document: DocumentSession? { window?.document }
 
     var body: some Commands {
@@ -101,9 +100,9 @@ struct EditorCommands: Commands {
                 Button("Sign In…") { Task { await app.signIn() } }
             }
         }
-        CommandGroup(after: .toolbar) {
-            Toggle("Show Inspector", isOn: $inspectorShown)
-                .keyboardShortcut("0", modifiers: [.command, .option])
+        CommandGroup(after: .help) {
+            Button("Keys & Mouse") { document?.showKeysReference = true }
+                .disabled(document == nil)
         }
         CommandMenu("Go") {
             Button(window?.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await window?.goBack() } }
@@ -200,6 +199,15 @@ struct EditorCommands: Commands {
             Divider()
             Button("Edit Tradition…") { document?.showTradition = true }
                 .disabled(!(document?.canEditTradition ?? false))
+            #if os(macOS)
+            Button("Singer's Voice…") { document?.showVoice = true }
+                .disabled(document?.canMakeVoice != true)
+            #endif
+            if document?.editingTrackIsSitar == true, let d = document {
+                Divider()
+                Toggle("New Trajectories Start with a Pluck", isOn: Binding(get: { d.drawPluck }, set: { d.drawPluck = $0 }))
+                Toggle("New Trajectories End with a Dampen", isOn: Binding(get: { d.drawDampen }, set: { d.drawDampen = $0 }))
+            }
             Divider()
             Button("Escape: Clear Selection, Back to Select") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.escapeKey() } }
                 .keyboardShortcut(.escape, modifiers: [])
@@ -208,6 +216,9 @@ struct EditorCommands: Commands {
             Button(document?.isPlaying == true ? "Pause" : "Play") { TextFocus.route(text: { TextFocus.type(" ", into: $0) }) { document?.togglePlay() } }
                 .keyboardShortcut(.space, modifiers: [])
                 .disabled(document == nil)
+            Toggle("Return Playhead on Pause", isOn: Binding(get: { document?.playheadReturn ?? false }, set: { document?.playheadReturn = $0 }))
+                .disabled(document == nil)
+            Divider()
             Button("Back 15 s") { TextFocus.route(text: { $0.moveToLeftEndOfLine(nil) }) { document?.nudge(by: -15) } }
                 .keyboardShortcut(.leftArrow, modifiers: [.command])
                 .disabled(document == nil)
@@ -1047,7 +1058,7 @@ struct RootView: View {
         exit(ok ? 0 : 1)
     }
 
-    // IDTAP_NUMBER_TEST: the inspector's number boxes. A trajectory
+    // IDTAP_NUMBER_TEST: the shape card's number boxes. A trajectory
     // made a vibrato shows Rate / Extent / Offset boxes; scrolling over Rate steps it (Shift ×10),
     // typing a value and pressing Return sets it (clamped), ↑ while typing steps it; a sloped
     // shape's Slope box does the same. Also: the hover tooltips over the AppKit areas are
@@ -1056,17 +1067,15 @@ struct RootView: View {
         func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
                 var ok = true
                 @MainActor func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("num: \(cond ? "ok  " : "FAIL") \(step)") }
-                let defaults = UserDefaults.standard
-                let hadInspector = defaults.object(forKey: Inspector.storageKey)
-                defaults.set(true, forKey: Inspector.storageKey)
-                defer { if let hadInspector { defaults.set(hadInspector, forKey: Inspector.storageKey) } else { defaults.removeObject(forKey: Inspector.storageKey) } }
+                // The number boxes are in the shape card beside the selected trajectory (#12).
+                doc.editMode = .select
                 doc.selectTrajectory(firstID, extend: false)
                 doc.retypeSelected(to: 13)
                 try? await Task.sleep(for: .milliseconds(1200))
                 guard let nsw = window.nsWindow, let content = nsw.contentView else { log("num: no window"); exit(2) }
                 func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] { ((v as? T).map { [$0] } ?? []) + v.subviews.flatMap { all(type, in: $0) } }
                 // Top to bottom: Rate, Extent, Offset.
-                log("num: selected=\(doc.selection.count) traj id=\(doc.selectedTrajectory?.id ?? -1) inspector=\(UserDefaults.standard.bool(forKey: Inspector.storageKey)) lastEdit=\(doc.lastEditMessage ?? "-") editable=\(doc.isEditable)")
+                log("num: selected=\(doc.selection.count) traj id=\(doc.selectedTrajectory?.id ?? -1) lastEdit=\(doc.lastEditMessage ?? "-") editable=\(doc.isEditable)")
                 var fields = all(ScrollableNumberField.self, in: content).sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
                 check("vibrato shows its number boxes (\(fields.map(\.stringValue)))", fields.count >= 3)
                 guard let rate = fields.first else { exit(1) }
@@ -1970,6 +1979,11 @@ struct RootView: View {
                 let orient = doc.dragHandles.filter(\.isOrientation)
                 check(traj?.id == 2 && doc.editingTrajectoryID == target.id, "pressing Sloped Start retypes it and puts it in edit (shape \(traj?.id ?? -1))")
                 check(doc.dragHandles.count >= 3 && orient.count == 1 && tv.dragHandles.contains(where: \.isOrientation), "edit: \(doc.dragHandles.count - orient.count) dots and \(orient.count) orientation dot")
+                // The whole window (the shape card is SwiftUI, outside the canvas snapshot).
+                if let out = env["IDTAP_EDIT_WINDOW_SNAPSHOT"], let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                    content.cacheDisplay(in: content.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                }
                 if let out = env["IDTAP_EDIT_SNAPSHOT"], let img = tv.snapshotImage(scale: 2),
                    let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil) {
                     CGImageDestinationAddImage(dest, img, nil); CGImageDestinationFinalize(dest)

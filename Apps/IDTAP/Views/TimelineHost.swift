@@ -13,6 +13,32 @@ struct TimelineHost: View {
     @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = false
 
     private var style: CanvasStyle { WebTheme.canvasStyle() }
+    @State private var cardSize = CGSize(width: SelectionShapeCard.width, height: 160)
+
+    /// The selected trajectory's box in the plot (view coordinates, y down): one sounding
+    /// trajectory, selected in Select, at least partly in view; nil otherwise.
+    private func selectedTrajectoryRect(in bounds: CGRect) -> CGRect? {
+        guard document.editMode == .select, document.isEditable, document.selection.count == 1, let id = document.selection.first,
+              let t = document.piece?.display.trajectories.first(where: { $0.id == id }), !t.isSilent, !t.points.isEmpty else { return nil }
+        let v = document.viewport
+        let xs = t.points.map { v.x(forTime: $0.t, in: bounds) }, ys = t.points.map { v.y(forLogFreq: $0.lf, in: bounds) }
+        let r = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+        return r.intersects(bounds) ? r : nil
+    }
+
+    @ViewBuilder private var shapeCard: some View {
+        GeometryReader { geo in
+            let bounds = CGRect(origin: .zero, size: geo.size)
+            if let r = selectedTrajectoryRect(in: bounds) {
+                let o = SelectionShapeCard.origin(for: r, card: cardSize, in: bounds)
+                SelectionShapeCard(document: document)
+                    .fixedSize()
+                    .onGeometryChange(for: CGSize.self, of: { $0.size }) { cardSize = $0 }
+                    .offset(x: o.x, y: o.y)
+            }
+        }
+    }
+
 
     private var options: DisplayOptions {
         var o = DisplayOptions()
@@ -143,6 +169,8 @@ struct TimelineHost: View {
                     onRegionChange: { r in document.regionChanged(r) })
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { document.timelinePixelWidth = $0 }
                     .areaTooltip("The transcription: pitch goes up, time goes across. What a click does depends on the mode above. Wheel: through time (Shift + wheel: pitch); pinch or ⌘= ⌘− zoom; Space plays.\nTime axis (top): click to move the playhead; the tan row names the phrases. Pitch axis (left): the raga's notes. The +/− corners zoom pitch (left) and time (right).")
+                    // The shape card pops out beside the one selected trajectory (#12).
+                    .overlay(alignment: .topLeading) { shapeCard }
                 // The vertical scroll column: ▲ ▼ and a pitch scroll bar between them.
                 PitchScrollBar(document: document)
                     .frame(width: WebTheme.scrollBar)

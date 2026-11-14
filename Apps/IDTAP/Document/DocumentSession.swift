@@ -170,6 +170,17 @@ final class DocumentSession {
     static let undoLimit = 200
     /// Edit ▸ Show Edit History (the History sheet).
     var showHistory = false
+    /// Edit Transcription ▸ Singer's Voice… (VoiceSheet).
+    var showVoice = false
+    /// Help ▸ Keys & Mouse (KeysReferenceSheet).
+    var showKeysReference = false
+    /// A vocal track with a recording on this Mac: the singer's voice can be made.
+    var canMakeVoice: Bool {
+        localFileURL != nil && recordingFileName != nil &&
+            piece?.tracks.contains(where: { $0.instrument == .vocalMale || $0.instrument == .vocalFemale }) == true
+    }
+    /// The track being edited is a sitar (pluck and dampen apply).
+    var editingTrackIsSitar: Bool { piece?.tracks.first(where: { $0.id == editingTrack })?.instrument == .sitar }
     /// Edit Transcription ▸ Transcribe into New Track… (ModelTrackSheet).
     var showModelTrack = false
     /// Add Empty Track… (asks for the new track's title, EditorScreen).

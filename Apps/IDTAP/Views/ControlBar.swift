@@ -5,7 +5,7 @@ import IDTAPCanvas
 /// Band 1 of the Logic-inspired layout (the Mac look): the control bar across the top of the
 /// editor, in place of the web's player at the bottom.
 ///
-///     [Inspector][Mix][Display][Tuning][Labels][Meter][Stack][…]   ⏪ ⏩ ■ ▶ 🔁
+///     [Mix][Display][Tuning][Labels][Meter][Stack][…]   ⏪ ⏩ ■ ▶ 🔁
 ///     ┌ 0:12.3 │ 3 · 5 │ 120 │ Yaman ┐   🎵 metronome  ━━ volume   Save
 ///     └ TIME   CYCLE·BEAT TEMPO  Sa 240 ┘
 ///     (a thin position line under the display; click it to jump)
@@ -13,7 +13,6 @@ struct ControlBar: View {
     @Bindable var document: DocumentSession
     @Binding var controlsMode: String
     @Binding var controlsShown: Bool
-    @AppStorage(Inspector.storageKey) private var inspectorShown = true
     private let theme = BarTheme(.mac)
 
     /// (panel mode, SF Symbol, name): the bottom panels, as the player's icons were.
@@ -55,11 +54,6 @@ struct ControlBar: View {
 
     private var viewButtons: some View {
         HStack(spacing: 3) {
-            BarButton(theme: theme, on: inspectorShown, action: { inspectorShown.toggle() }) {
-                Image(systemName: "sidebar.right").font(.system(size: 13))
-            }
-            .tip(inspectorShown ? "Hide the inspector (⌥⌘0)" : "Show the inspector (⌥⌘0)")
-            Rectangle().fill(theme.divider).frame(width: 1, height: 18).padding(.horizontal, 3)
             ForEach(Self.panels, id: \.0) { mode, symbol, name in
                 BarButton(theme: theme, on: controlsShown && controlsMode == mode, action: { togglePanel(mode) }) {
                     Image(systemName: symbol).font(.system(size: 13))

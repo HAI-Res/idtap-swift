@@ -13,7 +13,6 @@ struct EditorScreen: View {
     @State private var controlsShown = false
     @Environment(AppModel.self) private var app
     @State private var newTrackTitle = ""
-    @AppStorage(Inspector.storageKey) private var inspectorShown = true
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
 
     @AppStorage(ChromeMode.storageKey) private var chromeMode = ChromeMode.defaultValue
@@ -42,14 +41,8 @@ struct EditorScreen: View {
             if isMac {
                 ControlBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
             }
-            HStack(spacing: 0) {
-                rendererArea
-                if inspectorShown {
-                    ControlBoxView(document: document)
-                        .frame(width: WebTheme.controlBoxWidth)
-                }
-            }
-            .frame(maxHeight: .infinity)
+            rendererArea
+                .frame(maxHeight: .infinity)
             if controlsShown {
                 ControlsPanelView(document: document, mode: controlsMode, onClose: { controlsShown = false })
                     .frame(height: WebTheme.controlsHeight)
@@ -62,6 +55,10 @@ struct EditorScreen: View {
         .background(WebTheme.black)
         .font(WebTheme.font())
         .sheet(isPresented: $document.showHistory) { EditHistoryView(document: document) }
+        .sheet(isPresented: $document.showKeysReference) { KeysReferenceSheet() }
+        #if os(macOS)
+        .sheet(isPresented: $document.showVoice) { VoiceSheet(document: document) }
+        #endif
         #if os(macOS)
         .sheet(isPresented: $document.showModelTrack) { ModelTrackSheet(document: document) }
         #endif
@@ -246,20 +243,6 @@ struct ControlsPanelView: View {
             .padding(4)
         }
         .overlay(alignment: .top) { Rectangle().fill(WebTheme.hairline).frame(height: 1) }
-    }
-}
-
-/// Show or hide the right-hand panel (toolbar, View ▸ Show Inspector ⌥⌘0).
-enum Inspector {
-    static let storageKey = "studio.swara.idtap.inspectorShown"
-}
-
-struct InspectorToggle: View {
-    @AppStorage(Inspector.storageKey) private var shown = true
-    var body: some View {
-        Toggle(isOn: $shown) { Label("Inspector", systemImage: "sidebar.right") }
-            .toggleStyle(.button)
-            .tip(shown ? "Hide the right-hand panel (⌥⌘0)" : "Show the right-hand panel (⌥⌘0)")
     }
 }
 

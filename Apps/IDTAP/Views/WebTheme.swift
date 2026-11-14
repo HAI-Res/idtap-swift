@@ -52,7 +52,6 @@ enum WebTheme {
     static var colorScheme: ColorScheme { isLight ? .light : .dark }
 
     static let modeTileSize: CGFloat = 30
-    static let controlBoxWidth: CGFloat = 240
     static let playerHeight: CGFloat = 100
     static let controlsHeight: CGFloat = 200
     static let axisThickness: CGFloat = 20
