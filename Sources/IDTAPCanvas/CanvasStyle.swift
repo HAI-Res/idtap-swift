@@ -78,6 +78,8 @@ public struct CanvasStyle: Equatable, @unchecked Sendable {
     public var previewColor: CGColor
     /// Highlight Trajs: the trajectory under the playhead while playing (the playhead's orange).
     public var playingTrajectoryColor: CGColor = .idtapHex("#f08a24")
+    /// How much wider a selected trajectory is drawn, so the selection stands out.
+    public var selectedTrajectoryExtraWidth: CGFloat = 1.5
     public var previewWidth: CGFloat = 2
     public var previewDash: [CGFloat] = [5, 4]
     /// The block playhead is drawn at 50 % opacity (the web app's playhead rect).
