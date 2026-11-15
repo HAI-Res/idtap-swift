@@ -133,7 +133,9 @@ struct TimelineHost: View {
                                       onRegionChange: { r in document.regionChanged(r) },
                                       onContextMenu: { t, tol in document.rulerMenu(time: t, tolerance: tol) },
                                       onPhraseRowClick: document.editMode == .phraseDivisions && document.isEditable
-                                          ? { t in document.insertPhraseDivision(at: t) } : nil)
+                                          ? { t in document.insertPhraseDivision(at: t) } : nil,
+                                      // Meter mode counts cycles and beats instead of seconds.
+                                      meterTicks: document.editMode == .meter && !document.meters.isEmpty ? document.meterRulerTicks : nil)
                     .frame(height: axisHeight)
                 HStack(spacing: 0) {
                     Text("−").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())

@@ -292,6 +292,8 @@ public struct TimeAxisRepresentable {
     public var regionActive: Bool
     public var onContextMenu: ((Double, Double) -> [ContextMenuItem])?
     public var onPhraseRowClick: ((Double) -> Void)?
+    /// Meter mode's cycle and beat ticks (see `TimeAxisView.meterTicks`); nil shows seconds.
+    public var meterTicks: [MeterRulerTick]?
 
     public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(),
                 labels: [DisplayMarker] = [], timeOffset: Double = 0,
@@ -301,7 +303,9 @@ public struct TimeAxisRepresentable {
                 onScrub: ((Double) -> Void)? = nil,
                 onRegionChange: (((Double, Double)?) -> Void)? = nil,
                 onContextMenu: ((Double, Double) -> [ContextMenuItem])? = nil,
-                onPhraseRowClick: ((Double) -> Void)? = nil) {
+                onPhraseRowClick: ((Double) -> Void)? = nil,
+                meterTicks: [MeterRulerTick]? = nil) {
+        self.meterTicks = meterTicks
         self.onContextMenu = onContextMenu
         self.onPhraseRowClick = onPhraseRowClick
         self.macRuler = macRuler
@@ -327,6 +331,7 @@ public struct TimeAxisRepresentable {
         v.phrasesEnd = phrasesEnd
         if let c = phraseDivisionColor { v.phraseDivisionColor = c }
         v.timeOffset = timeOffset
+        v.meterTicks = meterTicks
         v.macRuler = macRuler
         v.rulerLight = rulerLight
         v.playheadTime = playheadTime

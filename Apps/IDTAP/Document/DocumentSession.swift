@@ -1251,6 +1251,30 @@ final class DocumentSession {
         applyEdit(label, track: 0, phrases: []) { try $0.updateMeter(m) }
     }
 
+    /// Meter mode's ruler: every pulse of the meters in view (with a little margin), as cycle
+    /// (level 0, "3"), beat (level 1, "3.2") or subdivision ticks. Read from the model, so the
+    /// ruler follows a dragged pulse.
+    var meterRulerTicks: [MeterRulerTick] {
+        let lo = viewport.timeStart - viewport.timeSpan * 0.1, hi = viewport.timeEnd + viewport.timeSpan * 0.1
+        var out: [MeterRulerTick] = []
+        for m in meters where m.startTime <= hi && m.startTime + m.durTot >= lo {
+            let perCycle = max(1, m.getPulsesPerCycle())
+            for (i, pulse) in m.allPulses.enumerated() where pulse.realTime >= lo && pulse.realTime <= hi && pulse.corporeal {
+                let pos = m.pulseIndexToHierarchicalPosition(i)
+                let cycle = i / perCycle + 1
+                let deepest = pos.lastIndex { $0 != 0 }
+                let level = deepest.map { $0 + 1 } ?? 0
+                let label: String
+                switch level {
+                case 0: label = "\(cycle)"
+                default: label = ([cycle] + pos.prefix(level).map { $0 + 1 }).map(String.init).joined(separator: ".")
+                }
+                out.append(MeterRulerTick(time: pulse.realTime, level: level, label: label))
+            }
+        }
+        return out
+    }
+
     /// The meter whose span contains `time`, if any.
     func meter(at time: Double) -> Meter? {
         meters.first { time >= $0.startTime && time <= $0.startTime + $0.durTot }

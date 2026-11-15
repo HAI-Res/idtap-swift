@@ -2554,6 +2554,12 @@ struct RootView: View {
                     doc.loopStart = a; doc.loopEnd = b; doc.loopEnabled = l.count < 3 || l[2] != "off"
                 }
                 if let t = env["IDTAP_SEEK"].flatMap(Double.init) { doc.seek(to: t) }
+                // IDTAP_ADD_METER=tala,tempo,repetitions,start: a meter first (e.g. Tintal,90,2,0.5).
+                if let a = env["IDTAP_ADD_METER"]?.split(separator: ","), a.count == 4, let tempo = Double(a[1]), let reps = Int(a[2]), let start = Double(a[3]) {
+                    doc.addMeter(tala: String(a[0]), tempo: tempo, repetitions: reps, startTime: start)
+                }
+                // IDTAP_EDIT_MODE=Meter (any EditMode name): that mode first.
+                if let mode = env["IDTAP_EDIT_MODE"].flatMap(DocumentSession.EditMode.init(rawValue:)) { doc.editMode = mode }
                 // IDTAP_WINDOW_SIZE=WxH: resize the window first (layouts at other widths).
                 if let size = env["IDTAP_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2,
                    let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }) {

@@ -153,6 +153,26 @@ final class RegionAndTooltipTests: XCTestCase {
         XCTAssertEqual(idtapFormatTime(61.25, fractionDigits: 2), "1:01.25")
     }
 
+    func testMeterRulerNamesCyclesFirstAndHidesCrowdedLevels() {
+        // Two cycles of 4 beats of 4 subdivisions, 1 s per beat.
+        var ticks: [MeterRulerTick] = []
+        for i in 0..<32 {
+            let c = i / 16 + 1, b = (i % 16) / 4 + 1, sub = i % 4 + 1
+            let level = i % 16 == 0 ? 0 : (i % 4 == 0 ? 1 : 2)
+            ticks.append(MeterRulerTick(time: Double(i) * 0.25, level: level, label: level == 0 ? "\(c)" : level == 1 ? "\(c).\(b)" : "\(c).\(b).\(sub)"))
+        }
+        let rect = CGRect(x: 0, y: 0, width: 800, height: 20)
+        let width: (String) -> CGFloat = { CGFloat($0.count) * 6 }
+        // 8 s over 800 pt: subdivisions 25 pt apart are drawn but not named; beats and cycles are.
+        let wide = idtapMeterRulerLayout(ticks, viewport: Viewport(timeStart: 0, timeEnd: 8, logFreqMin: 7, logFreqMax: 9), rect: rect, textWidth: width)
+        XCTAssertEqual(wide.count, 32)
+        XCTAssertEqual(wide.filter(\.labelled).map(\.tick.label), ["1", "1.2", "1.3", "1.4", "2", "2.2", "2.3", "2.4"])
+        // 80 s over 800 pt: subdivisions (2.5 pt) are left out; the cycles keep their names.
+        let far = idtapMeterRulerLayout(ticks, viewport: Viewport(timeStart: 0, timeEnd: 80, logFreqMin: 7, logFreqMax: 9), rect: rect, textWidth: width)
+        XCTAssertFalse(far.contains { $0.tick.level == 2 })
+        XCTAssertTrue(far.filter(\.labelled).map(\.tick.label).starts(with: ["1", "2"]))
+    }
+
     func testTicksCoverTheWindowAtAReadableDensity() {
         for span in [2.0, 12.0, 90.0, 600.0, 1800.0] {
             let v = Viewport(timeStart: 33, timeEnd: 33 + span, logFreqMin: 7, logFreqMax: 9)
