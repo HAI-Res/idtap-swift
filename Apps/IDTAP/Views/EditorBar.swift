@@ -238,16 +238,30 @@ struct EditorBar: View, Equatable {
         return shapes[document.editingTrack]
     }
 
+    static func drawStyleSymbol(_ style: DocumentSession.DrawStyle) -> String {
+        style == .dots ? "point.topleft.down.to.point.bottomright.curvepath" : "scribble"
+    }
+
     private var drawControls: some View {
         HStack(spacing: 6) {
-            HStack(spacing: 0) {
-                ForEach(DocumentSession.DrawStyle.allCases, id: \.self) { style in
-                    BarButton(theme: theme, on: document.drawStyle == style, action: { document.drawStyle = style }) { Text(style.rawValue) }
-                        .tip(style == .dots
-                             ? "Dots: click the start and end of the trajectory (a ladle also its turn); it is made as soon as the shape has its dots. ⌘Z takes a dot back."
-                             : "Curve: drag to draw the line freehand; on release it becomes a trajectory through its key points (a Fixed note if it stays level).")
+            // How Draw draws: a dropdown of Dots or Curve.
+            BarMenu(theme: theme) {
+                Picker("Draw with", selection: $document.drawStyle) {
+                    ForEach(DocumentSession.DrawStyle.allCases, id: \.self) { style in
+                        Label(style == .dots ? "Dots — click the start and end" : "Curve — drag the line freehand",
+                              systemImage: Self.drawStyleSymbol(style)).tag(style)
+                    }
+                }
+                .pickerStyle(.inline).labelsHidden()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: Self.drawStyleSymbol(document.drawStyle))
+                    Text(document.drawStyle.rawValue)
                 }
             }
+            .tip(document.drawStyle == .dots
+                 ? "Draw with Dots: click the start and end of the trajectory (a ladle also its turn); it is made as soon as the shape has its dots. ⌘Z takes a dot back. Click to draw with a Curve instead."
+                 : "Draw with a Curve: drag to draw the line freehand; on release it becomes one trajectory of the simplest shape that follows it. Click to draw with Dots instead.")
             if document.drawStyle == .dots {
                 let n = DocumentSession.referenceDotCount(document.drawShapeID)
                 Text(n.map { "\(document.pendingPoints.count) of \($0) dots" } ?? "\(document.pendingPoints.count) points")

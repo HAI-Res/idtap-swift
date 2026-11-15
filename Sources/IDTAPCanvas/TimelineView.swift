@@ -255,6 +255,8 @@ public final class TimelineView: TimelinePlatformView {
     // MARK: - Callbacks
 
     public var onTrajectoryClick: ((DisplayTrajectory) -> Void)?
+    /// A double-click on a trajectory's line (not on a dot), with where it landed.
+    public var onTrajectoryDoubleClick: ((DisplayTrajectory, Double, Double) -> Void)?
     public var onMarkerClick: ((DisplayMarker) -> Void)?
     /// (time, log2 Hz) of a click that hit nothing.
     public var onBackgroundClick: ((Double, Double) -> Void)?
@@ -1228,6 +1230,11 @@ public final class TimelineView: TimelinePlatformView {
             draggingHandle = h
             dragStart = p
             dragGhost = p
+            return
+        }
+        if event.clickCount == 2, let cb = onTrajectoryDoubleClick, let traj = trajectory(at: p) {
+            let c = coordinates(at: p)
+            cb(traj, c.time, c.logFreq)
             return
         }
         if freehandDraws, onFreehandStroke != nil {

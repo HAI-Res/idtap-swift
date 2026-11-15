@@ -88,6 +88,10 @@ struct TimelineHost: View {
         // Draw ▸ Curve: a drag draws a freehand stroke that becomes a trajectory on release.
         c.freehandDraws = document.isEditable && document.editMode == .draw && document.drawStyle == .curve
         c.onFreehandStroke = { [document] pts in document.commitCurve(pts) }
+        // Select: a double-click on a line cuts it in two there and edits the new dot.
+        if document.isEditable && document.editMode == .select {
+            c.onTrajectoryDoubleClick = { [document] traj, t, _ in document.splitTrajectory(traj.id, at: t) }
+        }
         c.placesTimes = document.isEditable && (document.editMode == .phraseDivisions || document.editMode == .chikaris)
         if document.editMode == .phraseDivisions { c.timeGuideSnap = { [document] t in document.phraseDivisionTime(at: t) } }
         return c

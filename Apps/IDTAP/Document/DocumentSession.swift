@@ -163,7 +163,11 @@ final class DocumentSession {
     var drawPluck = true
     var drawDampen = false
     var clipboard: TrajectoryClipboard?
-    var editMode: EditMode = .select
+    var editMode: EditMode = .select {
+        // Into Draw with one trajectory already selected: it stays the one a shape pick
+        // changes, so the bar and the shape card keep showing its shape.
+        didSet { if editMode == .draw, oldValue != .draw { drawSelectionPicked = selection.count == 1 } }
+    }
     /// Track that background clicks and insertions apply to.
     var editingTrack = 0
     /// String that drawing and pasting target (0 main, 1 jor/second).
@@ -674,6 +678,18 @@ final class DocumentSession {
     func divideSelected(into parts: Int) {
         guard let loc = selectedLocations.first, selectedLocations.count == 1 else { return }
         applyEdit("Divide into \(parts)", track: loc.track, phrases: [loc.phraseIdx]) { try $0.divideIntoSimpleMultiple(at: loc, parts: parts) }
+    }
+
+    /// Double-click in Select: cut the trajectory in two at `time` (one undo step) and edit
+    /// the first half with its new end dot, where the halves meet, selected.
+    func splitTrajectory(_ id: String, at time: Double) {
+        guard isEditable, let loc = piece?.model?.location(ofTrajectory: id) else { return }
+        var ids: [String] = []
+        applyEdit("Cut in two", track: loc.track, phrases: [loc.phraseIdx]) { ids = try $0.splitTrajectory(at: loc, time: time) }
+        guard let first = ids.first else { return }
+        selection = [first]
+        editingTrajectoryID = first
+        if let traj = selectedTrajectory { selectedDot = (traj.durArray?.count ?? 1) }
     }
 
     /// Split the selected Simple Multiple into separate simple bends, one per segment; the

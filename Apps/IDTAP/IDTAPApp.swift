@@ -1058,6 +1058,125 @@ struct RootView: View {
         exit(ok ? 0 : 1)
     }
 
+    // IDTAP_DRAW_TEST=1 (issue #12): see the comment at its call. Its own function so the
+    // launch closure stays within the type checker's budget.
+    @MainActor static func drawTest(doc: DocumentSession) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(1.2))
+                guard let nsw = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let content = nsw.contentView,
+                      let model = doc.piece?.model else { log("draw: no window or model"); exit(2) }
+                func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                guard let tv = all(content).first(where: { $0 is IDTAPCanvas.TimelineView }) as? IDTAPCanvas.TimelineView else { log("draw: no timeline"); exit(2) }
+                var ok = true
+                func check(_ cond: Bool, _ what: String) { ok = ok && cond; log("draw: \(cond ? "ok  " : "FAIL") \(what)") }
+                @MainActor func mouse(_ type: NSEvent.EventType, _ q: CGPoint, clicks: Int = 1) {
+                    if let e = NSEvent.mouseEvent(with: type, location: tv.convert(q, to: nil), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: nsw.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: clicks, pressure: type == .leftMouseUp ? 0 : 1) {
+                        switch type {
+                        case .leftMouseDown: tv.mouseDown(with: e)
+                        case .leftMouseDragged: tv.mouseDragged(with: e)
+                        default: tv.mouseUp(with: e)
+                        }
+                    }
+                }
+                @MainActor func pt(_ t: Double, _ lf: Double) -> CGPoint {
+                    CGPoint(x: doc.viewport.x(forTime: t, in: tv.bounds), y: doc.viewport.y(forLogFreq: lf, in: tv.bounds))
+                }
+                @MainActor func sounding() -> Int { doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).filter { $0.id != 12 }.count ?? 0 }
+                // A silence of at least 0.45 s on track 1, brought into view.
+                var gap: (Double, Double)? = nil
+                for ph in model.phraseGrid[0] {
+                    for t in ph.trajectories where t.id == 12 && t.durTot >= 0.45 && gap == nil {
+                        let a = (ph.startTime ?? 0) + (t.startTime ?? 0)
+                        gap = (a, a + t.durTot)
+                    }
+                }
+                guard let (g0, g1) = gap else { log("draw: no silence in the piece"); exit(2) }
+                doc.viewport.timeStart = max(0, g0 - 1); doc.viewport.timeEnd = g1 + 1
+                try? await Task.sleep(for: .milliseconds(400))
+                log("draw: silence \(g0)–\(g1), view \(doc.viewport.timeStart)–\(doc.viewport.timeEnd)")
+                let t0 = g0 + 0.08, t1 = min(g1 - 0.08, t0 + 1.0)
+                let lf = (doc.viewport.logFreqMin + doc.viewport.logFreqMax) / 2
+                doc.editMode = .draw
+                doc.drawStyle = .dots
+                doc.drawShapeID = 1
+                let n0 = sounding()
+                try? await Task.sleep(for: .milliseconds(300))
+                mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf)); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.pendingPoints.count == 1 && sounding() == n0, "Dots: a click places one dot (\(doc.pendingPoints.count))")
+                check(doc.undoTitle == "Undo Dot", "Edit ▸ Undo names it (\(doc.undoTitle))")
+                doc.undo()
+                check(doc.pendingPoints.isEmpty, "⌘Z takes the dot back")
+                doc.redo()
+                check(doc.pendingPoints.count == 1, "⇧⌘Z puts it again")
+                mouse(.leftMouseDown, pt(t1, lf + 0.3)); mouse(.leftMouseUp, pt(t1, lf + 0.3)); try? await Task.sleep(for: .milliseconds(300))
+                let made = doc.selectedTrajectory
+                check(doc.pendingPoints.isEmpty && sounding() == n0 + 1 && made?.id == 1, "the second dot makes a Bend (\(made.map { Trajectory.names[$0.id] } ?? "-"))")
+                // Retyping in Draw: a shape picked right after drawing is for the next drawing;
+                // once the trajectory is clicked, a pick changes it (one undo step).
+                doc.pickShape(2)
+                check(doc.selectedTrajectory?.id == 1 && doc.drawShapeID == 2, "a pick after drawing sets the next shape, not this one")
+                let mid = pt((t0 + t1) / 2, lf + 0.15)
+                mouse(.leftMouseDown, mid); mouse(.leftMouseUp, mid); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.shapePickRetypes && doc.selection == [made?.uniqueId ?? "-"], "clicking it selects it for retyping")
+                doc.pickShape(3)
+                check(doc.selectedTrajectory?.id == 3 && sounding() == n0 + 1, "Draw: a pick changes the clicked trajectory (\(doc.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.selectedTrajectory?.id == 1 || doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).contains { $0.uniqueId == made?.uniqueId && $0.id == 1 } == true, "⌘Z undoes the retype")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(sounding() == n0, "one ⌘Z takes the trajectory back")
+                // Curve.
+                doc.drawStyle = .curve
+                doc.selection = []
+                try? await Task.sleep(for: .milliseconds(300))
+                mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf)); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.pendingPoints.isEmpty && sounding() == n0, "Curve: a click draws nothing")
+                mouse(.leftMouseDown, pt(t0, lf))
+                for i in 1...40 {
+                    let f = Double(i) / 40
+                    mouse(.leftMouseDragged, pt(t0 + (t1 - t0) * f, lf + 0.25 * sin(f * 2 * .pi)))
+                }
+                mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
+                let curve = doc.selectedTrajectory
+                let curveID: Int = curve?.id ?? -1
+                let curvePitches: Int = curve?.pitches.count ?? 0
+                let curveMade: Bool = sounding() == n0 + 1 && curveID == 6 && (3...5).contains(curvePitches)
+                check(curveMade, "a wavy drag makes a Simple Multiple (id \(curveID), \(curvePitches) pitches)")
+                if let c = curve {
+                    let hi = c.logFreqs.max() ?? 0, lo = c.logFreqs.min() ?? 0
+                    check(hi > lf + 0.15 && lo < lf - 0.15, String(format: "it follows the line: %.2f…%.2f around %.2f", lo, hi, lf))
+                }
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(sounding() == n0, "one ⌘Z takes the curve back")
+                mouse(.leftMouseDown, pt(t0, lf))
+                for i in 1...20 { mouse(.leftMouseDragged, pt(t0 + (t1 - t0) * Double(i) / 20, lf)) }
+                mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
+                let levelID: Int = doc.selectedTrajectory?.id ?? -1
+                check(levelID == 0, "a level drag makes a Fixed note (id \(levelID))")
+                // Selected in Select, then into Draw: still the one a shape pick changes.
+                let fixedID = doc.selection.first ?? "-"
+                doc.editMode = .select; doc.selection = [fixedID]; doc.editMode = .draw
+                check(doc.shapePickRetypes, "Select → Draw keeps the selected trajectory's shape in the bar")
+                // Double-click in Select cuts it in two and edits the new dot.
+                doc.editMode = .select; doc.selection = []
+                try? await Task.sleep(for: .milliseconds(300))
+                let n1 = sounding()
+                let cutX = pt(t0 + (t1 - t0) * 0.5, lf)
+                mouse(.leftMouseDown, cutX); mouse(.leftMouseUp, cutX); try? await Task.sleep(for: .milliseconds(150))
+                mouse(.leftMouseDown, cutX, clicks: 2); mouse(.leftMouseUp, cutX, clicks: 2); try? await Task.sleep(for: .milliseconds(300))
+                let n2: Int = sounding()
+                let cutDot: Int = doc.selectedDot ?? -1
+                let cutOK: Bool = n2 == n1 + 1 && doc.editingTrajectoryID == fixedID && cutDot == 1
+                check(cutOK, "a double-click cuts it in two and edits the new dot (\(n1) → \(n2), dot \(cutDot))")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(sounding() == n1, "one ⌘Z joins it again")
+                exit(ok ? 0 : 4)
+                #endif
+                }
+
     // IDTAP_NUMBER_TEST: the shape card's number boxes. A trajectory
     // made a vibrato shows Rate / Extent / Offset boxes; scrolling over Rate steps it (Shift ×10),
     // typing a value and pressing Return sets it (clamped), ↑ while typing steps it; a sloped
@@ -1558,7 +1677,9 @@ struct RootView: View {
                             doc.pasteAtPlayhead()
                             pasteResult = "\(sounding())"
                         }
-                        log("demo: draw silence=\(sil) sounding before=\(before) after=\(after) msg=\(doc.lastEditMessage ?? "-") pasteSounding=\(pasteResult)")
+                        let msg: String = doc.lastEditMessage ?? "-"
+                        let line: String = "demo: draw silence=\(sil) sounding before=\(before) after=\(after)"
+                        log(line + " msg=" + msg + " pasteSounding=" + pasteResult)
                         doc.editMode = .select
                     } else { log("demo: draw skipped, no silence ≥ 0.3 s (\(silences))") }
                 }
@@ -1788,12 +1909,13 @@ struct RootView: View {
                 if env["IDTAP_DRAG_MAGNET"] == "0" { doc.sargamMagnet = false }
                 log("drag: sargam magnet \(doc.sargamMagnet ? "on" : "off")")
                 dragFrameTiming(doc)
-                for (label, phraseIdx, trajIdx, dotLast, dx, dy) in [("end dot of phrase 1, trajectory 3 → right", 0, 2, true, CGFloat(40), CGFloat(0)),
+                let dragCases: [(String, Int, Int, Bool, CGFloat, CGFloat)] = [("end dot of phrase 1, trajectory 3 → right", 0, 2, true, CGFloat(40), CGFloat(0)),
                                                                      ("start dot of phrase 2, trajectory 4 → left", 1, 3, false, CGFloat(-40), CGFloat(0)),
                                                                      ("start dot of a Fixed (phrase 1, trajectory 4) → down", 0, 3, false, CGFloat(-6), CGFloat(60)),
                                                                      ("start dot of the Fixed after a silence (phrase 2, trajectory 2) → far left and down", 1, 1, false, CGFloat(-80), CGFloat(60)),
                                                                      ("start dot of a Fixed (phrase 3, trajectory 4) → straight down (pitch only)", 2, 3, false, CGFloat(0), CGFloat(60)),
-                                                                     ("end dot of a Fixed (phrase 3, trajectory 6) → straight up (pitch only)", 2, 5, true, CGFloat(0), CGFloat(-60))] {
+                                                                     ("end dot of a Fixed (phrase 3, trajectory 6) → straight up (pitch only)", 2, 5, true, CGFloat(0), CGFloat(-60))]
+                for (label, phraseIdx, trajIdx, dotLast, dx, dy) in dragCases {
                     guard let m = doc.piece?.model, m.phraseGrid[0].indices.contains(phraseIdx) else { continue }
                     let target = m.phraseGrid[0][phraseIdx].trajectories[trajIdx]
                     doc.editMode = .select
@@ -1840,7 +1962,11 @@ struct RootView: View {
                     let ok = (wantChanged == 0 ? changed.count <= 2 : (changed.count == 2 && changed.contains { $0.hasPrefix(target.uniqueId) }))
                         && stale.isEmpty && pitchMoved
                     allOK = allOK && ok
-                    log("drag: \(ok ? "ok  " : "FAIL") \(label): dot \(h.index) at \(String(format: "%.3f", h.time)) s; \(changed.count) trajectories' times changed (want \(wantChanged == 2 ? "2" : "≤ 2")); pitch moved in the model: \(pitchMoved); \(stale.count) drawn differently from the model")
+                    let verdict: String = ok ? "ok  " : "FAIL"
+                    let at: String = String(format: "%.3f", h.time)
+                    let want: String = wantChanged == 2 ? "2" : "≤ 2"
+                    let head: String = "drag: \(verdict) \(label): dot \(h.index) at \(at) s; "
+                    log(head + "\(changed.count) trajectories' times changed (want \(want)); pitch moved in the model: \(pitchMoved); \(stale.count) drawn differently from the model")
                     for c in changed { log("drag:      \(c)") }
                     for c in stale { log("drag:      STALE \(c)") }
                     if doc.isDirty { doc.undo() }
@@ -2045,100 +2171,7 @@ struct RootView: View {
             // (one undo step). Curve: a drag draws a freehand line that becomes a Simple
             // Multiple with few dots (a level one a Fixed note); a click draws nothing. A clicked
             // trajectory takes a picked shape. Exit 0 if all held.
-            if env["IDTAP_DRAW_TEST"] != nil {
-                #if canImport(AppKit)
-                try? await Task.sleep(for: .seconds(1.2))
-                guard let nsw = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let content = nsw.contentView,
-                      let model = doc.piece?.model else { log("draw: no window or model"); exit(2) }
-                func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
-                guard let tv = all(content).first(where: { $0 is IDTAPCanvas.TimelineView }) as? IDTAPCanvas.TimelineView else { log("draw: no timeline"); exit(2) }
-                var ok = true
-                func check(_ cond: Bool, _ what: String) { ok = ok && cond; log("draw: \(cond ? "ok  " : "FAIL") \(what)") }
-                @MainActor func mouse(_ type: NSEvent.EventType, _ q: CGPoint) {
-                    if let e = NSEvent.mouseEvent(with: type, location: tv.convert(q, to: nil), modifierFlags: [],
-                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: nsw.windowNumber,
-                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
-                        switch type {
-                        case .leftMouseDown: tv.mouseDown(with: e)
-                        case .leftMouseDragged: tv.mouseDragged(with: e)
-                        default: tv.mouseUp(with: e)
-                        }
-                    }
-                }
-                @MainActor func pt(_ t: Double, _ lf: Double) -> CGPoint {
-                    CGPoint(x: doc.viewport.x(forTime: t, in: tv.bounds), y: doc.viewport.y(forLogFreq: lf, in: tv.bounds))
-                }
-                @MainActor func sounding() -> Int { doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).filter { $0.id != 12 }.count ?? 0 }
-                // A silence of at least 0.45 s on track 1, brought into view.
-                var gap: (Double, Double)? = nil
-                for ph in model.phraseGrid[0] {
-                    for t in ph.trajectories where t.id == 12 && t.durTot >= 0.45 && gap == nil {
-                        let a = (ph.startTime ?? 0) + (t.startTime ?? 0)
-                        gap = (a, a + t.durTot)
-                    }
-                }
-                guard let (g0, g1) = gap else { log("draw: no silence in the piece"); exit(2) }
-                doc.viewport.timeStart = max(0, g0 - 1); doc.viewport.timeEnd = g1 + 1
-                try? await Task.sleep(for: .milliseconds(400))
-                log("draw: silence \(g0)–\(g1), view \(doc.viewport.timeStart)–\(doc.viewport.timeEnd)")
-                let t0 = g0 + 0.08, t1 = min(g1 - 0.08, t0 + 1.0)
-                let lf = (doc.viewport.logFreqMin + doc.viewport.logFreqMax) / 2
-                doc.editMode = .draw
-                doc.drawStyle = .dots
-                doc.drawShapeID = 1
-                let n0 = sounding()
-                try? await Task.sleep(for: .milliseconds(300))
-                mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf)); try? await Task.sleep(for: .milliseconds(200))
-                check(doc.pendingPoints.count == 1 && sounding() == n0, "Dots: a click places one dot (\(doc.pendingPoints.count))")
-                check(doc.undoTitle == "Undo Dot", "Edit ▸ Undo names it (\(doc.undoTitle))")
-                doc.undo()
-                check(doc.pendingPoints.isEmpty, "⌘Z takes the dot back")
-                doc.redo()
-                check(doc.pendingPoints.count == 1, "⇧⌘Z puts it again")
-                mouse(.leftMouseDown, pt(t1, lf + 0.3)); mouse(.leftMouseUp, pt(t1, lf + 0.3)); try? await Task.sleep(for: .milliseconds(300))
-                let made = doc.selectedTrajectory
-                check(doc.pendingPoints.isEmpty && sounding() == n0 + 1 && made?.id == 1, "the second dot makes a Bend (\(made.map { Trajectory.names[$0.id] } ?? "-"))")
-                // Retyping in Draw: a shape picked right after drawing is for the next drawing;
-                // once the trajectory is clicked, a pick changes it (one undo step).
-                doc.pickShape(2)
-                check(doc.selectedTrajectory?.id == 1 && doc.drawShapeID == 2, "a pick after drawing sets the next shape, not this one")
-                let mid = pt((t0 + t1) / 2, lf + 0.15)
-                mouse(.leftMouseDown, mid); mouse(.leftMouseUp, mid); try? await Task.sleep(for: .milliseconds(300))
-                check(doc.shapePickRetypes && doc.selection == [made?.uniqueId ?? "-"], "clicking it selects it for retyping")
-                doc.pickShape(3)
-                check(doc.selectedTrajectory?.id == 3 && sounding() == n0 + 1, "Draw: a pick changes the clicked trajectory (\(doc.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))")
-                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
-                check(doc.selectedTrajectory?.id == 1 || doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).contains { $0.uniqueId == made?.uniqueId && $0.id == 1 } == true, "⌘Z undoes the retype")
-                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
-                check(sounding() == n0, "one ⌘Z takes the trajectory back")
-                // Curve.
-                doc.drawStyle = .curve
-                doc.selection = []
-                try? await Task.sleep(for: .milliseconds(300))
-                mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf)); try? await Task.sleep(for: .milliseconds(200))
-                check(doc.pendingPoints.isEmpty && sounding() == n0, "Curve: a click draws nothing")
-                mouse(.leftMouseDown, pt(t0, lf))
-                for i in 1...40 {
-                    let f = Double(i) / 40
-                    mouse(.leftMouseDragged, pt(t0 + (t1 - t0) * f, lf + 0.25 * sin(f * 2 * .pi)))
-                }
-                mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
-                let curve = doc.selectedTrajectory
-                check(sounding() == n0 + 1 && curve?.id == 6 && (3...5).contains(curve?.pitches.count ?? 0),
-                      "a wavy drag makes a Simple Multiple (\(curve.map { "\(Trajectory.names[$0.id]), \($0.pitches.count) pitches" } ?? "-"))")
-                if let c = curve {
-                    let hi = c.logFreqs.max() ?? 0, lo = c.logFreqs.min() ?? 0
-                    check(hi > lf + 0.15 && lo < lf - 0.15, String(format: "it follows the line: %.2f…%.2f around %.2f", lo, hi, lf))
-                }
-                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
-                check(sounding() == n0, "one ⌘Z takes the curve back")
-                mouse(.leftMouseDown, pt(t0, lf))
-                for i in 1...20 { mouse(.leftMouseDragged, pt(t0 + (t1 - t0) * Double(i) / 20, lf)) }
-                mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
-                check(doc.selectedTrajectory?.id == 0, "a level drag makes a Fixed note (\(doc.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))")
-                exit(ok ? 0 : 4)
-                #endif
-            }
+            if env["IDTAP_DRAW_TEST"] != nil { await Self.drawTest(doc: doc) }
             // IDTAP_FIT_TEST=1: the editor bar's fit buttons. Fit time with nothing selected shows
             // the whole piece; with one trajectory selected, about that trajectory; fit pitch
             // brackets the notes. Exit 0 if all three hold.
