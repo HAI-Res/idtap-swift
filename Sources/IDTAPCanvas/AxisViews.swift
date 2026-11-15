@@ -13,14 +13,24 @@ import AppKit
 import UIKit
 #endif
 
-/// mm:ss, or h:mm:ss past an hour.
-public func idtapFormatTime(_ t: Double) -> String {
-    let total = max(t, 0)
-    let hours = Int(total) / 3600
-    let minutes = (Int(total) % 3600) / 60
-    let seconds = Int(total) % 60
-    if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, seconds) }
-    return String(format: "%d:%02d", minutes, seconds)
+/// mm:ss, or h:mm:ss past an hour; `fractionDigits` adds tenths or hundredths (0:01.5).
+public func idtapFormatTime(_ t: Double, fractionDigits: Int = 0) -> String {
+    let d = max(0, min(fractionDigits, 3))
+    let scale = Int(pow(10, Double(d)).rounded())
+    // Round once, in the smallest unit shown, so 59.96 s reads 1:00.0, not 0:60.0.
+    let units = Int((max(t, 0) * Double(scale)).rounded(d == 0 ? .down : .toNearestOrAwayFromZero))
+    let whole = units / scale, frac = units % scale
+    let hours = whole / 3600, minutes = (whole % 3600) / 60, seconds = whole % 60
+    var out = hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, seconds) : String(format: "%d:%02d", minutes, seconds)
+    if d > 0 { out += "." + String(format: "%0\(d)d", frac) }
+    return out
+}
+
+/// The decimals a tick step needs so neighbouring labels differ: 0.5 s → 1, 0.25 s → 2.
+public func idtapTimeTickFractionDigits(step: Double) -> Int {
+    guard step < 1 else { return 0 }
+    for d in 1...3 where abs((step * pow(10, Double(d))).rounded() - step * pow(10, Double(d))) < 1e-9 { return d }
+    return 3
 }
 
 /// The tick step that gives roughly `target` labels across `span` seconds, from the set a
@@ -39,13 +49,14 @@ public func idtapTimeAxisTicks(viewport: Viewport, timeOffset: Double = 0,
                                target: Int = 8) -> [(time: Double, label: String)] {
     guard viewport.timeSpan > 0 else { return [] }
     let step = idtapTimeTickStep(span: viewport.timeSpan, target: target)
+    let digits = idtapTimeTickFractionDigits(step: step)
     var out: [(Double, String)] = []
     var t = (viewport.timeStart / step).rounded(.down) * step
     while t <= viewport.timeEnd + step * 1e-9 {
         if t >= viewport.timeStart - step * 1e-9 {
             // Snap away the accumulated floating-point crumbs so 0:40 does not print as 0:39.
             let snapped = (t / step).rounded() * step
-            out.append((snapped, idtapFormatTime(snapped + timeOffset)))
+            out.append((snapped, idtapFormatTime(snapped + timeOffset, fractionDigits: digits)))
         }
         t += step
     }

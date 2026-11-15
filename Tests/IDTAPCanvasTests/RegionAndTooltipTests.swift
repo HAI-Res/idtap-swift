@@ -142,6 +142,17 @@ final class RegionAndTooltipTests: XCTestCase {
         XCTAssertEqual(idtapTimeAxisTicks(viewport: v, timeOffset: 3600).first?.label, "1:00:00")
     }
 
+    func testZoomedInLabelsShowFractionsSoNoTwoRepeat() {
+        // The ruler printed 0:00 0:00 0:01 0:01 once ticks were half a second apart.
+        for (span, first) in [(3.0, ["0:00.0", "0:00.5", "0:01.0"]), (1.5, ["0:00.00", "0:00.25", "0:00.50"]), (0.6, ["0:00.0", "0:00.1"])] {
+            let labels = idtapTimeAxisTicks(viewport: Viewport(timeStart: 0, timeEnd: span, logFreqMin: 7, logFreqMax: 9)).map(\.label)
+            XCTAssertEqual(Array(labels.prefix(first.count)), first, "span \(span)")
+            XCTAssertEqual(Set(labels).count, labels.count, "span \(span): \(labels)")
+        }
+        XCTAssertEqual(idtapFormatTime(59.96, fractionDigits: 1), "1:00.0")
+        XCTAssertEqual(idtapFormatTime(61.25, fractionDigits: 2), "1:01.25")
+    }
+
     func testTicksCoverTheWindowAtAReadableDensity() {
         for span in [2.0, 12.0, 90.0, 600.0, 1800.0] {
             let v = Viewport(timeStart: 33, timeEnd: 33 + span, logFreqMin: 7, logFreqMax: 9)
