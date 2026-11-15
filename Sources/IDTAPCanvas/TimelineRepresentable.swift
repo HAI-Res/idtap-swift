@@ -62,6 +62,9 @@ public struct TimelineConfiguration {
     /// A drag draws a freehand stroke (see `TimelineView.freehandDraws`).
     public var freehandDraws: Bool = false
     public var onFreehandStroke: (([(time: Double, logFreq: Double)]) -> Void)? = nil
+    /// Draw: free trajectory ends a drag can pull the next trajectory from.
+    public var strokeAnchors: [SIMDPoint] = []
+    public var onAnchoredStroke: ((SIMDPoint, [(time: Double, logFreq: Double)]) -> Void)? = nil
     /// A double-click on a trajectory's line: (trajectory, time, log2 frequency).
     public var onTrajectoryDoubleClick: ((DisplayTrajectory, Double, Double) -> Void)? = nil
     /// Highlight Trajs: ids of the trajectories being played, drawn in the playing colour.
@@ -210,6 +213,8 @@ public struct TimelineRepresentable {
         if view.plainDragSelects != c.plainDragSelects { view.plainDragSelects = c.plainDragSelects }
         if view.freehandDraws != c.freehandDraws { view.freehandDraws = c.freehandDraws }
         view.onFreehandStroke = c.onFreehandStroke
+        if view.strokeAnchors != c.strokeAnchors { view.strokeAnchors = c.strokeAnchors }
+        view.onAnchoredStroke = c.onAnchoredStroke
         view.onTrajectoryDoubleClick = c.onTrajectoryDoubleClick
         view.timeGuideSnap = c.timeGuideSnap
         view.onHandleDragEnd = onHandleDragEnd

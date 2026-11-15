@@ -1015,6 +1015,38 @@ final class DocumentSession {
         _ = insertDrawn(pts, id: id, label: "Draw curve")
     }
 
+    /// Draw: the free ends on the editing track and string, those with nothing sounding right
+    /// after them (so a new trajectory fits there). A drag from one sketches the next.
+    var drawAnchors: [SIMDPoint] {
+        guard editMode == .draw, isEditable, pendingPoints.isEmpty, let d = piece?.display else { return [] }
+        let mine = d.trajectories.filter { $0.track == editingTrack && $0.string == editingString && !$0.isSilent }
+        let starts = mine.compactMap { $0.points.first?.t }.sorted()
+        let end = piece?.duration ?? .infinity
+        return mine.compactMap { tr in
+            guard let last = tr.points.last, last.t < end - 0.03 else { return nil }
+            // Something starting at this end (within a millisecond) leaves no room.
+            var lo = 0, hi = starts.count
+            while lo < hi { let m = (lo + hi) / 2; if starts[m] < last.t - 1e-3 { lo = m + 1 } else { hi = m } }
+            if lo < starts.count, starts[lo] <= last.t + 1e-3 { return nil }
+            return last
+        }
+    }
+
+    /// A drag from a free end: the next trajectory, starting exactly at that end and following
+    /// the stroke (fitted like a drawn curve, `StrokeFit`).
+    func commitStroke(from anchor: SIMDPoint, _ raw: [(time: Double, logFreq: Double)]) {
+        guard editMode == .draw, isEditable else { return }
+        var stroke = [TrajectoryPoint(time: anchor.t, logFreq: anchor.lf)]
+        stroke += raw.filter { $0.time > anchor.t + 1e-4 }.map { TrajectoryPoint(time: $0.time, logFreq: $0.logFreq) }
+        guard stroke.count >= 2, var fit = StrokeFit.fit(stroke), fit.points.last!.time - anchor.t >= 0.03 else {
+            lastEditMessage = "Drag further to the right to draw the next trajectory"; return
+        }
+        // It starts on the end it was pulled from, exactly, so the two join.
+        fit.points[0] = TrajectoryPoint(time: anchor.t, logFreq: anchor.lf)
+        if fit.id == 0 { fit.points = fit.points.map { TrajectoryPoint(time: $0.time, logFreq: anchor.lf) } }
+        _ = insertDrawn(fit.points, id: fit.id, label: "Draw from an end")
+    }
+
     /// One drawn trajectory on the editing track, as one undo step; it becomes the selection.
     @discardableResult
     private func insertDrawn(_ pts: [TrajectoryPoint], id: Int, label: String) -> Bool {
