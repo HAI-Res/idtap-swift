@@ -1200,6 +1200,16 @@ struct RootView: View {
         doc.seek(to: t)
     }
 
+    /// IDTAP_SELECT_AT=t: select the trajectory sounding at t (how a selection looks).
+    @MainActor static func snapshotSelect(_ doc: DocumentSession, _ value: String?) {
+        guard let t = value.flatMap(Double.init), let d = doc.piece?.display else { return }
+        let hit = d.trajectories.first { tr in
+            guard !tr.isSilent, let a = tr.points.first?.t, let b = tr.points.last?.t else { return false }
+            return a <= t && t < b
+        }
+        if let hit { doc.selectTrajectory(hit.id, extend: false) }
+    }
+
     // IDTAP_NUMBER_TEST: the shape card's number boxes. A trajectory
     // made a vibrato shows Rate / Extent / Offset boxes; scrolling over Rate steps it (Shift ×10),
     // typing a value and pressing Return sets it (clamped), ↑ while typing steps it; a sloped
@@ -2618,6 +2628,7 @@ struct RootView: View {
                 // put back afterwards (the setting is shared with the installed app).
                 let savedNames = Self.snapshotPitchNames(doc, env["IDTAP_PITCH_NAMES"])
                 Self.snapshotHighlight(doc, env["IDTAP_HIGHLIGHT_AT"])
+                Self.snapshotSelect(doc, env["IDTAP_SELECT_AT"])
                 // IDTAP_EDIT_MODE=Meter (any EditMode name): that mode first.
                 if let mode = env["IDTAP_EDIT_MODE"].flatMap(DocumentSession.EditMode.init(rawValue:)) { doc.editMode = mode }
                 // IDTAP_WINDOW_SIZE=WxH: resize the window first (layouts at other widths).
