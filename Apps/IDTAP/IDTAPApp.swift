@@ -2043,7 +2043,8 @@ struct RootView: View {
             // IDTAP_DRAW_TEST=1 (issue #12): Draw, with real mouse events. Dots: a click places a
             // dot, ⌘Z takes it back and ⇧⌘Z puts it again; the second dot makes the trajectory
             // (one undo step). Curve: a drag draws a freehand line that becomes a Simple
-            // Multiple (a level one a Fixed note); a click draws nothing. Exit 0 if all held.
+            // Multiple with few dots (a level one a Fixed note); a click draws nothing. A clicked
+            // trajectory takes a picked shape. Exit 0 if all held.
             if env["IDTAP_DRAW_TEST"] != nil {
                 #if canImport(AppKit)
                 try? await Task.sleep(for: .seconds(1.2))
@@ -2097,6 +2098,17 @@ struct RootView: View {
                 mouse(.leftMouseDown, pt(t1, lf + 0.3)); mouse(.leftMouseUp, pt(t1, lf + 0.3)); try? await Task.sleep(for: .milliseconds(300))
                 let made = doc.selectedTrajectory
                 check(doc.pendingPoints.isEmpty && sounding() == n0 + 1 && made?.id == 1, "the second dot makes a Bend (\(made.map { Trajectory.names[$0.id] } ?? "-"))")
+                // Retyping in Draw: a shape picked right after drawing is for the next drawing;
+                // once the trajectory is clicked, a pick changes it (one undo step).
+                doc.pickShape(2)
+                check(doc.selectedTrajectory?.id == 1 && doc.drawShapeID == 2, "a pick after drawing sets the next shape, not this one")
+                let mid = pt((t0 + t1) / 2, lf + 0.15)
+                mouse(.leftMouseDown, mid); mouse(.leftMouseUp, mid); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.shapePickRetypes && doc.selection == [made?.uniqueId ?? "-"], "clicking it selects it for retyping")
+                doc.pickShape(3)
+                check(doc.selectedTrajectory?.id == 3 && sounding() == n0 + 1, "Draw: a pick changes the clicked trajectory (\(doc.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.selectedTrajectory?.id == 1 || doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).contains { $0.uniqueId == made?.uniqueId && $0.id == 1 } == true, "⌘Z undoes the retype")
                 doc.undo(); try? await Task.sleep(for: .milliseconds(200))
                 check(sounding() == n0, "one ⌘Z takes the trajectory back")
                 // Curve.
@@ -2112,7 +2124,7 @@ struct RootView: View {
                 }
                 mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
                 let curve = doc.selectedTrajectory
-                check(sounding() == n0 + 1 && curve?.id == 6 && (curve?.pitches.count ?? 0) >= 3,
+                check(sounding() == n0 + 1 && curve?.id == 6 && (3...5).contains(curve?.pitches.count ?? 0),
                       "a wavy drag makes a Simple Multiple (\(curve.map { "\(Trajectory.names[$0.id]), \($0.pitches.count) pitches" } ?? "-"))")
                 if let c = curve {
                     let hi = c.logFreqs.max() ?? 0, lo = c.logFreqs.min() ?? 0

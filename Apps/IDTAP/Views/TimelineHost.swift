@@ -16,9 +16,10 @@ struct TimelineHost: View {
     @State private var cardSize = CGSize(width: SelectionShapeCard.width, height: 160)
 
     /// The selected trajectory's box in the plot (view coordinates, y down): one sounding
-    /// trajectory, selected in Select, at least partly in view; nil otherwise.
+    /// trajectory whose shape a pick would change (Select, or clicked in Draw), at least partly
+    /// in view; nil otherwise.
     private func selectedTrajectoryRect(in bounds: CGRect) -> CGRect? {
-        guard document.editMode == .select, document.isEditable, document.selection.count == 1, let id = document.selection.first,
+        guard document.shapePickRetypes, document.isEditable, document.selection.count == 1, let id = document.selection.first,
               let t = document.piece?.display.trajectories.first(where: { $0.id == id }), !t.isSilent, !t.points.isEmpty else { return nil }
         let v = document.viewport
         let xs = t.points.map { v.x(forTime: $0.t, in: bounds) }, ys = t.points.map { v.y(forLogFreq: $0.lf, in: bounds) }

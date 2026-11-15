@@ -196,9 +196,23 @@ final class DocumentSession {
     /// get, and with one trajectory selected in Select, that trajectory's new shape and edit.
     func pickShape(_ id: Int) {
         drawShapeID = id
-        guard editMode == .select, selection.count == 1 else { return }
+        guard shapePickRetypes else { return }
         if barSelectedShape?.id != id { retypeSelected(to: id) }
-        editSelected()
+        if editMode == .select { editSelected() }
+    }
+    /// Draw: the selection was clicked (not just drawn), so a shape pick retypes it.
+    var drawSelectionPicked = false
+    /// Whether picking a shape changes the selected trajectory (else it only sets the shape new
+    /// trajectories are drawn with): one trajectory selected in Select, or one clicked in Draw
+    /// with no dots pending. A trajectory just drawn stays selected but isn't retyped, so
+    /// picking the next shape to draw doesn't change it.
+    var shapePickRetypes: Bool {
+        guard selection.count == 1, barSelectedShape != nil else { return false }
+        switch editMode {
+        case .select: return true
+        case .draw: return drawSelectionPicked && pendingPoints.isEmpty
+        default: return false
+        }
     }
     /// Index of the selected control point of the single selected trajectory (arrow keys nudge it).
     var selectedDot: Int?
@@ -904,6 +918,7 @@ final class DocumentSession {
             break   // the canvas draws the region and reports it through onRegionChange
         case .draw:
             guard drawStyle == .dots else { return }   // Curve draws by dragging
+            if pendingPoints.isEmpty, !selection.isEmpty { selection = [] }   // a new drawing starts
             pendingPoints = (pendingPoints + [TrajectoryPoint(time: time, logFreq: logFreq)]).sorted { $0.time < $1.time }
             auditionPitch(track: editingTrack, logFreq: logFreq)
             if let n = Self.referenceDotCount(drawShapeID), pendingPoints.count >= n { commitPendingPoints() }
@@ -921,22 +936,12 @@ final class DocumentSession {
     /// Multiple through them. Points closer than 30 ms are merged.
     func commitCurve(_ raw: [(time: Double, logFreq: Double)]) {
         guard editMode == .draw, drawStyle == .curve, isEditable else { return }
-        var pts: [TrajectoryPoint] = []
-        for p in raw {
-            let q = TrajectoryPoint(time: p.time, logFreq: p.logFreq)
-            if let last = pts.last, q.time - last.time < 0.03 {
-                if p.time == raw.last?.time, pts.count > 1 { pts[pts.count - 1] = q }   // keep the real end
-                continue
-            }
-            pts.append(q)
+        // One stroke is one trajectory: the simplest shape that follows the hand's wobble (#12).
+        let stroke = raw.map { TrajectoryPoint(time: $0.time, logFreq: $0.logFreq) }
+        guard let fit = StrokeFit.fit(stroke), fit.points.last!.time - fit.points[0].time >= 0.03 else {
+            lastEditMessage = "Draw a longer curve"; return
         }
-        guard pts.count >= 2 else { lastEditMessage = "Draw a longer curve"; return }
-        let flat = pts.allSatisfy { abs($0.logFreq - pts[0].logFreq) < 0.02 }
-        if flat {
-            let lf = pts.map(\.logFreq).reduce(0, +) / Double(pts.count)
-            pts = [TrajectoryPoint(time: pts[0].time, logFreq: lf), TrajectoryPoint(time: pts[pts.count - 1].time, logFreq: lf)]
-        }
-        let id = flat ? 0 : (pts.count == 2 ? 1 : 6)
+        let pts = fit.points, id = fit.id
         _ = insertDrawn(pts, id: id, label: "Draw curve")
     }
 
@@ -951,6 +956,7 @@ final class DocumentSession {
         var made: TrajectoryLocation? = nil
         applyEdit(label) { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
         if let loc = made, let t = piece?.model?.trajectory(at: loc) { selection = [t.uniqueId] }
+        drawSelectionPicked = false
         return made != nil
     }
 
@@ -1351,6 +1357,7 @@ final class DocumentSession {
     }
 
     func selectTrajectory(_ id: String, extend: Bool) {
+        drawSelectionPicked = editMode == .draw
         if extend {
             if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
         } else {

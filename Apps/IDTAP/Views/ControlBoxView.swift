@@ -152,7 +152,7 @@ struct TrajSelectPanelView: View {
         let _ = PerfBodies.hit("TrajSelectPanelView")
         // The highlighted tile: the selected trajectory's shape, else the shape new trajectories
         // are drawn with.
-        let current = document.selectedTrajectory?.id ?? document.drawShapeID
+        let current = (document.shapePickRetypes ? document.selectedTrajectory?.id : nil) ?? document.drawShapeID
         VStack(alignment: .leading, spacing: 6) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 1), count: 4), spacing: 1) {
                 ForEach(shapes, id: \.self) { id in

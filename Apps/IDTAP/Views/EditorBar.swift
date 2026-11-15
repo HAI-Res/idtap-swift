@@ -554,7 +554,9 @@ struct ShapeControl: View {
     @State private var open = false
     @State private var hovered: Int?
 
-    private var current: Int { document.barSelectedShape?.id ?? document.drawShapeID }
+    /// The selected trajectory's shape when a pick would change it, else the drawing shape.
+    private var retyped: DocumentSession.BarShape? { document.shapePickRetypes ? document.barSelectedShape : nil }
+    private var current: Int { retyped?.id ?? document.drawShapeID }
     private func name(_ id: Int) -> String { Trajectory.names.indices.contains(id) ? Trajectory.names[id] : "–" }
 
     var body: some View {
@@ -568,7 +570,7 @@ struct ShapeControl: View {
             }
         }
         .disabled(!document.barEditable)
-        .tip(document.barSelectedShape == nil
+        .tip(retyped == nil
              ? "Shape: \(name(current)). Choose the curve new trajectories are drawn with; with one trajectory selected it changes its shape."
              : "Shape of the selected trajectory: \(name(current)). Click to change it.")
         .popover(isPresented: $open, arrowEdge: .bottom) { palette }
@@ -576,7 +578,7 @@ struct ShapeControl: View {
 
     private var palette: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(document.barSelectedShape == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
+            Text(retyped == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(50), spacing: 4), count: 4), spacing: 4) {
                 ForEach(shapes, id: \.self) { id in

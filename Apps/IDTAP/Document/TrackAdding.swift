@@ -49,7 +49,7 @@ extension DocumentSession {
         guard shapes.indices.contains(n - 1) else { return }
         let id = shapes[n - 1]
         // As a shape pressed in the bar or the panel: sets the drawing shape and, with one
-        // trajectory selected in Select, gives it this shape and puts it in edit.
+        // trajectory selected in Select (or clicked in Draw), gives it this shape.
         pickShape(id)
     }
 
