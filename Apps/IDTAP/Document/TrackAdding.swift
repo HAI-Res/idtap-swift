@@ -33,6 +33,9 @@ extension DocumentSession {
         guard piece?.model?.instrumentation.count == m.instrumentation.count - 1 else { return }
         hiddenTracks = Set(hiddenTracks.compactMap(shift))
         mutedTracks = Set(mutedTracks.compactMap(shift))
+        soloTracks = Set(soloTracks.compactMap(shift))
+        trackPans = Dictionary(uniqueKeysWithValues: trackPans.compactMap { k, v in shift(k).map { ($0, v) } })
+        for (t, p) in trackPans { setTrackPan(t, p) }
         trackGains = Dictionary(uniqueKeysWithValues: trackGains.compactMap { k, v in shift(k).map { ($0, v) } })
         editingTrack = shift(editing) ?? max(0, track - 1)
     }

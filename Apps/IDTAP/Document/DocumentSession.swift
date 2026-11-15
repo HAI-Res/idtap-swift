@@ -78,7 +78,16 @@ final class DocumentSession {
     /// Tracks hidden from the timeline (the web's `track.displaying`).
     var hiddenTracks: Set<Int> = []
     /// Tracks muted in the mix (the web's `track.sounding`).
-    var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
+    var mutedTracks: Set<Int> = [] { didSet { pushMix() } }
+    /// Tracks soloed in the mixer: while any channel (a track or the recording) is soloed, only
+    /// the soloed ones are heard.
+    var soloTracks: Set<Int> = [] { didSet { pushMix() } }
+    /// The recording's own channel strip: mute, solo and pan.
+    var recordingMuted = false { didSet { pushMix() } }
+    var recordingSoloed = false { didSet { pushMix() } }
+    var recordingPan: Float = 0 { didSet { engine?.setRecordingPan(recordingPan) } }
+    /// Pan per track, -1 (left) … 1 (right).
+    var trackPans: [Int: Float] = [:]
 
     enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
     /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
@@ -281,7 +290,7 @@ final class DocumentSession {
     var loopEnabled = false { didSet { pushLoop() } }
     var loopStart: Double = 0 { didSet { pushLoop() } }
     var loopEnd: Double = 0 { didSet { pushLoop() } }
-    var recordingGain: Float = 1 { didSet { engine?.setRecordingGain(recordingGain) } }
+    var recordingGain: Float = 1 { didSet { pushMix() } }
     var masterGain: Float = 0.8 { didSet { engine?.setMasterGain(masterGain) } }
     var metronomeEnabled = false { didSet { engine?.setMetronome(enabled: metronomeEnabled) } }
     var metronomeGain: Float = 0.6 { didSet { engine?.setMetronomeGain(metronomeGain) } }
@@ -1910,6 +1919,15 @@ final class DocumentSession {
     var recordingDuration: Double? { engine?.recordingDuration }
     /// Engine musical time read directly (not the block-quantised `playheadTime`).
     var engineTime: Double { engine?.musicalTime ?? 0 }
+    /// The mixer's meters: each track's and the recording's peak since the last call (after
+    /// their faders, before the output), and the output's last block.
+    func takeMeterPeaks() -> (tracks: [Float], recording: Float, output: Float) {
+        guard let engine else { return ([], 0, 0) }
+        let n = (piece?.tracks.map(\.id).max() ?? -1) + 1
+        let p = engine.takePeaks(trackCount: n)
+        return (p.tracks, p.recording, engine.peakLevel)
+    }
+    var hasRecording: Bool { engine?.recordingDuration != nil }
     func attachRecording(url: URL) async throws {
         guard let engine else { throw AudioEngineError.notImplemented("engine not started") }
         try await engine.loadRecording(url: url)
@@ -1988,8 +2006,18 @@ final class DocumentSession {
     func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; pushTrackGains(track) }
     func setSecondStringGain(_ track: Int, _ g: Float) { secondStringGains[track] = g; pushTrackGains(track) }
     func setChikariGain(_ track: Int, _ g: Float) { chikariGains[track] = g; pushTrackGains(track) }
+    func setTrackPan(_ track: Int, _ p: Float) { trackPans[track] = p; engine?.setTrackPan(track: track, p) }
+    /// Whether any channel is soloed, and so whether an unsoloed one is silent.
+    var anySolo: Bool { !soloTracks.isEmpty || recordingSoloed }
+    func trackIsHeard(_ track: Int) -> Bool { !mutedTracks.contains(track) && (!anySolo || soloTracks.contains(track)) }
+    var recordingIsHeard: Bool { !recordingMuted && (!anySolo || recordingSoloed) }
+    /// Every channel's gain to the engine, after mute and solo.
+    private func pushMix() {
+        for t in trackGains.keys { pushTrackGains(t) }
+        engine?.setRecordingGain(recordingIsHeard ? recordingGain : 0)
+    }
     private func pushTrackGains(_ track: Int) {
-        let mute: Float = mutedTracks.contains(track) ? 0 : 1
+        let mute: Float = trackIsHeard(track) ? 1 : 0
         engine?.setTrackGain(track: track, string: 0, gain: (trackGains[track] ?? 1) * mute)
         engine?.setTrackGain(track: track, string: 1, gain: (secondStringGains[track] ?? 1) * mute)
         engine?.setChikariGain(track: track, gain: (chikariGains[track] ?? 1) * mute)

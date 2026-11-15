@@ -356,16 +356,20 @@ public struct PitchAxisRepresentable {
     public var viewport: Viewport
     public var style: CanvasStyle
     public var sargamLines: [SargamLine]
+    /// Twelve note names from C: draw the axis as a piano keyboard (Western names).
+    public var pianoKeyNames: [String]?
 
-    public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(), sargamLines: [SargamLine] = []) {
+    public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(), sargamLines: [SargamLine] = [], pianoKeyNames: [String]? = nil) {
         self.viewport = viewport
         self.style = style
         self.sargamLines = sargamLines
+        self.pianoKeyNames = pianoKeyNames
     }
 
     fileprivate func configure(_ v: PitchAxisView) {
         v.style = style
         v.sargamLines = sargamLines
+        v.pianoKeyNames = pianoKeyNames
         v.viewport = viewport
     }
 }

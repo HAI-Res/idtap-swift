@@ -157,6 +157,12 @@ void idtap_engine_set_chikari_gain(idtap_engine* e, int32_t track, float gain);
 void idtap_engine_set_voice(idtap_engine* e, int32_t track, float open_phase, float tilt_db,
                             float tract_scale, float bandwidth_scale);
 void idtap_engine_set_recording_gain(idtap_engine* e, float gain);
+// Pan, -1 (left) .. 0 .. 1 (right): the far side is turned down, the centre is unity.
+void idtap_engine_set_track_pan(idtap_engine* e, int32_t track, float pan);
+void idtap_engine_set_recording_pan(idtap_engine* e, float pan);
+// Channel meters: the highest peak (linear, before the master gain) of each track and of the
+// recording since the last call, then cleared. Any thread; `tracks` holds `track_count` floats.
+void idtap_engine_take_peaks(idtap_engine* e, float* tracks, int32_t track_count, float* recording);
 void idtap_engine_set_metronome_enabled(idtap_engine* e, int32_t enabled);
 void idtap_engine_set_metronome_gain(idtap_engine* e, float gain);
 void idtap_engine_set_tuning_gain(idtap_engine* e, int32_t degree, float gain);

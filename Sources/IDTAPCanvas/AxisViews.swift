@@ -675,6 +675,9 @@ public final class PitchAxisView: TimelinePlatformView {
     public var style = CanvasStyle() { didSet { redraw() } }
     /// Sargam lines from the piece; when empty the axis falls back to octave ticks in Hz.
     public var sargamLines: [SargamLine] = [] { didSet { redraw() } }
+    /// Western names: the axis is a piano keyboard (a MIDI piano roll's), with these twelve
+    /// names from C. Nil for the sargam axis.
+    public var pianoKeyNames: [String]? { didSet { if pianoKeyNames != oldValue { redraw() } } }
 
     #if canImport(AppKit)
     public override var isFlipped: Bool { true }
@@ -689,6 +692,57 @@ public final class PitchAxisView: TimelinePlatformView {
     }
 
     public required init?(coder: NSCoder) { super.init(coder: coder) }
+
+    /// Log₂ frequency of MIDI note `m` (A4 = 69 = 440 Hz); `m` may be fractional (key edges).
+    static func logFreq(midi m: Double) -> Double { log2(440) + (m - 69) / 12 }
+    static let blackKeys: Set<Int> = [1, 3, 6, 8, 10]
+
+    /// The keyboard: white keys across the whole width, black keys over the left 60 % of them,
+    /// a line where two white keys meet, and the names on the white keys (each C always, the
+    /// rest when the keys are tall enough to read).
+    func drawPiano(in ctx: CGContext, rect r: CGRect, names: [String], renderer: TimelineRenderer) {
+        let lo = Int(floor(69 + 12 * (viewport.logFreqMin - log2(440)))) - 1
+        let hi = Int(ceil(69 + 12 * (viewport.logFreqMax - log2(440)))) + 1
+        let y = { (m: Double) in self.viewport.y(forLogFreq: Self.logFreq(midi: m), in: r) }
+        let keyH = abs(y(60) - y(61))
+        let white = CGColor(gray: 0.97, alpha: 1), black = CGColor(gray: 0.13, alpha: 1)
+        let line = CGColor(gray: 0.62, alpha: 1)
+        ctx.setFillColor(white)
+        ctx.fill(r)
+        let blackW = (r.width - 1) * 0.6
+        ctx.setLineWidth(1)
+        for m in lo...hi {
+            let pc = ((m % 12) + 12) % 12
+            let top = y(Double(m) + 0.5), bottom = y(Double(m) - 0.5)
+            if Self.blackKeys.contains(pc) {
+                ctx.setFillColor(black)
+                ctx.fill(CGRect(x: r.minX, y: top, width: blackW, height: bottom - top))
+                // The two white keys beside it meet behind its middle.
+                let mid = ((top + bottom) / 2).rounded() + 0.5
+                ctx.setStrokeColor(line)
+                ctx.beginPath(); ctx.move(to: CGPoint(x: r.minX + blackW, y: mid)); ctx.addLine(to: CGPoint(x: r.maxX, y: mid)); ctx.strokePath()
+            } else if pc == 4 || pc == 11 {
+                // E–F and B–C touch with no black key between.
+                let edge = top.rounded() + 0.5
+                ctx.setStrokeColor(pc == 11 ? CGColor(gray: 0.35, alpha: 1) : line)
+                ctx.beginPath(); ctx.move(to: CGPoint(x: r.minX, y: edge)); ctx.addLine(to: CGPoint(x: r.maxX, y: edge)); ctx.strokePath()
+            }
+        }
+        // Names, at each white key's middle (centred on its own semitone).
+        let size = min(style.axisFontSize, max(7, keyH * 1.4))
+        for m in lo...hi {
+            let pc = ((m % 12) + 12) % 12
+            guard !Self.blackKeys.contains(pc), names.indices.contains(pc) else { continue }
+            guard pc == 0 || keyH >= 9 else { continue }
+            let label = names[pc] + (pc == 0 ? "\(m / 12 - 1)" : "")
+            let cy = y(Double(m))
+            guard cy > r.minY - 4, cy < r.maxY + 4 else { continue }
+            renderer.drawText(label, in: ctx, at: CGPoint(x: r.maxX - 4, y: cy + size / 3),
+                              size: size, color: CGColor(gray: pc == 0 ? 0.05 : 0.38, alpha: 1), anchor: .rightBaseline)
+        }
+        ctx.setStrokeColor(style.axisColor)
+        ctx.beginPath(); ctx.move(to: CGPoint(x: r.maxX - 0.5, y: r.minY)); ctx.addLine(to: CGPoint(x: r.maxX - 0.5, y: r.maxY)); ctx.strokePath()
+    }
 
     public func redraw() {
         withoutImplicitAnimations {
@@ -724,6 +778,11 @@ public final class PitchAxisView: TimelinePlatformView {
             ctx.scaleBy(x: 1, y: -1)
         }
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        if let names = pianoKeyNames, names.count == 12 {
+            drawPiano(in: ctx, rect: r, names: names, renderer: renderer)
+            ctx.restoreGState()
+            return
+        }
         ctx.setFillColor(style.pitchAxisBackground ?? style.background)
         ctx.fill(r)
         ctx.setStrokeColor(style.axisColor)

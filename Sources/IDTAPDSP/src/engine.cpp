@@ -145,6 +145,16 @@ struct idtap_engine {
     std::atomic<float> tuningGain[kMaxTuning];
     std::atomic<float> masterGain{1.0f};
     std::atomic<float> peak{0};
+    // Pan per track and for the recording, -1 (left) .. 1 (right), a balance law: the far
+    // side is turned down, the near side kept, so the centre is unity.
+    std::atomic<float> trackPan[kMaxTracks];
+    std::atomic<float> recordingPan{0.0f};
+    // Channel meters: the audio thread gathers each block's peak (pre-master) in the *Acc
+    // fields, then raises the published ones; idtap_engine_take_peaks reads and clears them.
+    float trackPeakAcc[kMaxTracks] = {};
+    float recordingPeakAcc = 0;
+    std::atomic<float> trackPeak[kMaxTracks];
+    std::atomic<float> recordingPeak{0.0f};
 
     // Global voices.
     Metronome metronome;
@@ -450,6 +460,9 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
     const int64_t total = recordingLength.load(std::memory_order_relaxed);
     if (total <= 0) { stretchActive = false; return; }
     const float g = recordingGain.load(std::memory_order_relaxed);
+    const float pan = recordingPan.load(std::memory_order_relaxed);
+    const float gL = g * (pan > 0 ? 1.0f - pan : 1.0f), gR = g * (pan < 0 ? 1.0f + pan : 1.0f);
+    float& rp = recordingPeakAcc;
     const double ratio = transposeRatio.load(std::memory_order_relaxed);
     const bool useStretch = std::fabs(sp - 1.0) > 1e-9 || std::fabs(ratio - 1.0) > 1e-9;
 
@@ -471,8 +484,12 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
             if (idx < 0 || idx + 1 >= need) continue;
             const float f = static_cast<float>(pos - static_cast<double>(idx));
             const size_t j = static_cast<size_t>(idx);
-            outL[i] += (recScratchL[j] * (1.0f - f) + recScratchL[j + 1] * f) * g;
-            outR[i] += (recScratchR[j] * (1.0f - f) + recScratchR[j + 1] * f) * g;
+            const float yl = (recScratchL[j] * (1.0f - f) + recScratchL[j + 1] * f) * gL;
+            const float yr = (recScratchR[j] * (1.0f - f) + recScratchR[j + 1] * f) * gR;
+            outL[i] += yl;
+            outR[i] += yr;
+            if (std::fabs(yl) > rp) rp = std::fabs(yl);
+            if (std::fabs(yr) > rp) rp = std::fabs(yr);
         }
         return;
     }
@@ -519,8 +536,11 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
     }
     stretch.process(ins, nIn, outs, frames);
     for (int32_t i = 0; i < frames; ++i) {
-        outL[i] += outs[0][i] * g;
-        outR[i] += outs[1][i] * g;
+        const float yl = outs[0][i] * gL, yr = outs[1][i] * gR;
+        outL[i] += yl;
+        outR[i] += yr;
+        if (std::fabs(yl) > rp) rp = std::fabs(yl);
+        if (std::fabs(yr) > rp) rp = std::fabs(yr);
     }
 }
 
@@ -550,6 +570,9 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
             TrackVoice& tv = prog.tracks[ti];
             const Track& track = prog.score.tracks[ti];
             const float tGain = trackGain[ti].load(std::memory_order_relaxed);
+            const float pan = trackPan[ti].load(std::memory_order_relaxed);
+            const float pL = pan > 0 ? 1.0f - pan : 1.0f, pR = pan < 0 ? 1.0f + pan : 1.0f;
+            float& tp = trackPeakAcc[ti];
 
             for (size_t si = 0; si < tv.strings.size(); ++si) {
                 StringVoice& sv = tv.strings[si];
@@ -630,8 +653,9 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                                 ++ev;
                             }
                             const float y = sv.ks.process() * kSitarTrim * sGain;
-                            outL[i] += y;
-                            outR[i] += y;
+                            outL[i] += y * pL;
+                            outR[i] += y * pR;
+                            if (std::fabs(y) > tp) tp = std::fabs(y);
                         }
                         break;
                     }
@@ -651,8 +675,9 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         sv.sarangi.beginSubBlock(f > 0 ? f : 110.0, bow, sv.sarangiHoldGain, rampFrames);
                         for (int32_t i = 0; i < frames; ++i) {
                             const float y = sv.sarangi.process(noiseBase + i) * kSarangiTrim * sGain;
-                            outL[i] += y;
-                            outR[i] += y;
+                            outL[i] += y * pL;
+                            outR[i] += y * pR;
+                            if (std::fabs(y) > tp) tp = std::fabs(y);
                         }
                         break;
                     }
@@ -667,8 +692,9 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         sv.klatt.beginSubBlock(f, gain, frames);
                         for (int32_t i = 0; i < frames; ++i) {
                             const float y = sv.klatt.process(noiseBase + i) * kVocalTrim * sGain;
-                            outL[i] += y;
-                            outR[i] += y;
+                            outL[i] += y * pL;
+                            outR[i] += y * pR;
+                            if (std::fabs(y) > tp) tp = std::fabs(y);
                         }
                         break;
                     }
@@ -713,8 +739,9 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         }
                     }
                     const float y = tv.chikari.process() * kChikariTrim * cGain;
-                    outL[i] += y;
-                    outR[i] += y;
+                    outL[i] += y * pL;
+                    outR[i] += y * pR;
+                    if (std::fabs(y) > tp) tp = std::fabs(y);
                 }
             }
         }
@@ -757,6 +784,9 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
         for (size_t ti = 0; ti < program->tracks.size() && ti < kMaxTracks; ++ti) {
             TrackVoice& tv = program->tracks[ti];
             const float tGain = trackGain[ti].load(std::memory_order_relaxed);
+            const float pan = trackPan[ti].load(std::memory_order_relaxed);
+            const float pL = pan > 0 ? 1.0f - pan : 1.0f, pR = pan < 0 ? 1.0f + pan : 1.0f;
+            float& tp = trackPeakAcc[ti];
             for (size_t si = 0; si < tv.strings.size(); ++si) {
                 if (tv.instrument != IDTAP_INSTRUMENT_SITAR) continue;
                 StringVoice& sv = tv.strings[si];
@@ -765,8 +795,9 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 sv.ks.beginSubBlock(0, frames, frames);
                 for (int32_t i = 0; i < frames; ++i) {
                     const float y = sv.ks.process() * kSitarTrim * sGain;
-                    outL[i] += y;
-                    outR[i] += y;
+                    outL[i] += y * pL;
+                    outR[i] += y * pR;
+                    if (std::fabs(y) > tp) tp = std::fabs(y);
                 }
             }
         }
@@ -871,6 +902,8 @@ idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames) 
         e->voiceTract[i].store(1.0f, std::memory_order_relaxed);
         e->voiceBandwidth[i].store(1.0f, std::memory_order_relaxed);
         e->chikariGain[i].store(1.0f, std::memory_order_relaxed);
+        e->trackPan[i].store(0.0f, std::memory_order_relaxed);
+        e->trackPeak[i].store(0.0f, std::memory_order_relaxed);
         for (int s = 0; s < kMaxStrings; ++s)
             e->stringGain[i][s].store(1.0f, std::memory_order_relaxed);
     }
@@ -1046,6 +1079,23 @@ void idtap_engine_set_recording_gain(idtap_engine* e, float gain) {
     if (e) e->recordingGain.store(gain, std::memory_order_relaxed);
 }
 
+void idtap_engine_set_track_pan(idtap_engine* e, int32_t track, float pan) {
+    if (!e || track < 0 || track >= kMaxTracks || !std::isfinite(pan)) return;
+    e->trackPan[track].store(pan < -1 ? -1.0f : pan > 1 ? 1.0f : pan, std::memory_order_relaxed);
+}
+
+void idtap_engine_set_recording_pan(idtap_engine* e, float pan) {
+    if (!e || !std::isfinite(pan)) return;
+    e->recordingPan.store(pan < -1 ? -1.0f : pan > 1 ? 1.0f : pan, std::memory_order_relaxed);
+}
+
+void idtap_engine_take_peaks(idtap_engine* e, float* tracks, int32_t track_count, float* recording) {
+    if (!e) return;
+    for (int32_t i = 0; i < track_count && i < kMaxTracks; ++i)
+        if (tracks) tracks[i] = e->trackPeak[i].exchange(0.0f, std::memory_order_relaxed);
+    if (recording) *recording = e->recordingPeak.exchange(0.0f, std::memory_order_relaxed);
+}
+
 void idtap_engine_set_metronome_enabled(idtap_engine* e, int32_t enabled) {
     if (e) e->metronomeEnabled.store(enabled, std::memory_order_relaxed);
 }
@@ -1145,6 +1195,17 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
         if (a > peak) peak = a;
     }
     e->peak.store(peak, std::memory_order_relaxed);
+    for (int i = 0; i < kMaxTracks; ++i) {
+        const float acc = e->trackPeakAcc[i];
+        if (acc <= 0) continue;
+        if (acc > e->trackPeak[i].load(std::memory_order_relaxed)) e->trackPeak[i].store(acc, std::memory_order_relaxed);
+        e->trackPeakAcc[i] = 0;
+    }
+    if (e->recordingPeakAcc > 0) {
+        if (e->recordingPeakAcc > e->recordingPeak.load(std::memory_order_relaxed))
+            e->recordingPeak.store(e->recordingPeakAcc, std::memory_order_relaxed);
+        e->recordingPeakAcc = 0;
+    }
     e->musicalTimeOut.store(e->musicalFrames / e->sampleRate, std::memory_order_relaxed);
 }
 

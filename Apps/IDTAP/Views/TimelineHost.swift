@@ -104,7 +104,8 @@ struct TimelineHost: View {
 
     var body: some View {
         let _ = PerfBodies.hit("TimelineHost")
-        let axisWidth: CGFloat = 44
+        let pianoKeys = document.pitchNotation.pianoKeyNames()
+        let axisWidth: CGFloat = pianoKeys == nil ? 44 : 64
         // XAxis.vue stacks a phrase row under the ticks, doubling the axis.
         let phraseStarts = document.piece == nil ? nil : document.phraseStarts
         let axisHeight: CGFloat = WebTheme.axisThickness * (phraseStarts == nil ? 1 : 2)
@@ -154,7 +155,8 @@ struct TimelineHost: View {
             }
             HStack(spacing: 0) {
                 PitchAxisRepresentable(viewport: document.viewport, style: WebTheme.pitchAxisStyle(),
-                                       sargamLines: document.piece?.display.sargamLines ?? [])
+                                       sargamLines: document.piece?.display.sargamLines ?? [],
+                                       pianoKeyNames: pianoKeys)
                     .frame(width: axisWidth)
                 TimelineRepresentable(
                     viewport: $document.viewport,
