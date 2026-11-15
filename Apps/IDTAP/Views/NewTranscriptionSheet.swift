@@ -43,8 +43,9 @@ struct NewTranscriptionSheet: View {
     private var isVocal: Bool { instrument == .vocalM || instrument == .vocalF }
     #if os(macOS)
     private var hasRecording: Bool { recording != nil || serverRecording != nil }
-    /// The model writes Hindi vowels, so it starts only Hindustani transcriptions.
-    private var willTranscribe: Bool { transcribe && hasRecording && isVocal && tradition == .hindustani }
+    /// The model runs for every tradition (Raymond, 2026-11-15); it writes Hindi vowels, which
+    /// only a Hindustani transcription keeps.
+    private var willTranscribe: Bool { transcribe && hasRecording && isVocal }
     #else
     private var willTranscribe: Bool { false }
     #endif
@@ -112,11 +113,12 @@ struct NewTranscriptionSheet: View {
                 #if os(macOS)
                 Toggle(isOn: $transcribe) {
                     Text("Transcribe the recording with the model")
-                    Text(tradition == .hindustani ? transcribeHint : "Hindustani only for now: the model writes Hindi vowels.")
+                    Text(tradition == .hindustani || !hasRecording || !isVocal ? transcribeHint
+                         : transcribeHint + " The model's vowels are Hindi, so a \(tradition.label) transcription gets its pitches only.")
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityIdentifier("transcribe-with-model")
-                .disabled(transcriber.isRunning || tradition != .hindustani)
+                .disabled(transcriber.isRunning)
                 .help("Runs the trajectory model (rg_world_tx, greedy decoding) on this Mac and starts the transcription from its result.")
                 #endif
             }
@@ -275,16 +277,24 @@ struct NewTranscriptionSheet: View {
         let keep = KeptRun(piece: out, decoded: transcriber.decodedURL(for: out), transcription: item.url,
                            audio: transcriber.audioURL, audioID: audioID, provenance: transcriber.provenance,
                            phraseDivisions: divisions, title: title.trimmingCharacters(in: .whitespaces))
-        let recording = self.recording
+        let recording = self.recording, tradition = self.tradition
         let attachError = await Task.detached(priority: .userInitiated) { () -> String? in
             try? keep.save()
+            // The kept model output stays as the model wrote it; the transcription takes the
+            // chosen tradition, leaving out the Hindi vowels another tradition can't use.
+            var problem: String?
+            if tradition != .hindustani {
+                do { try LocalLibrary.setTradition(tradition, file: item.url) } catch {
+                    problem = "Transcribed, but it could not be set to \(tradition.label): \(error.localizedDescription)"
+                }
+            }
             defer { try? FileManager.default.removeItem(at: out.deletingLastPathComponent()) }
             do {
                 if let recording { _ = try LocalLibrary.attachRecording(recording, toFile: item.url) }
             } catch {
                 return "Transcribed, but the recording could not be attached: \(error.localizedDescription)"
             }
-            return nil
+            return problem
         }.value
         if let attachError { error = attachError }
         model.local.reload()

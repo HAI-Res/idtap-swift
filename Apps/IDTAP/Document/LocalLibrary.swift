@@ -230,6 +230,26 @@ final class LocalLibrary {
         return item
     }
 
+    /// A copy of `piece` as a new transcription on this Mac, with no swara.studio id (Edit
+    /// Tradition's "Keep a Copy, Then Switch"). The recording isn't copied.
+    @discardableResult
+    nonisolated static func saveCopy(of piece: Piece, title: String) throws -> URL {
+        var copy = piece
+        copy.id = nil
+        copy.title = title
+        let url = freeName(for: title)
+        try copy.toJSON().serializedData().write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Sets a transcription file's tradition, clearing phonemes the tradition can't use (a
+    /// model transcription made for another tradition: the model writes Hindi vowels).
+    nonisolated static func setTradition(_ tradition: Tradition, file: URL) throws {
+        var piece = Piece.fromJSON(try JSONValue.parse(Data(contentsOf: file)))
+        try piece.setTradition(tradition, clearingPhonemes: true)
+        try piece.toJSON().serializedData().write(to: file, options: .atomic)
+    }
+
     // MARK: Recordings
 
     /// Where the recordings of local transcriptions are kept (a folder beside them; the

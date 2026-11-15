@@ -741,6 +741,67 @@ struct RootView: View {
     /// progress, and its transcription opens as a file on this Mac with the recording attached
     /// and sung trajectories in it. A second run is cancelled partway and leaves nothing behind.
     /// Exit 0 if every step held.
+    #if canImport(AppKit)
+    @MainActor static func traditionTest(app: AppModel, window: WindowModel, out: String, piece: String?) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        // A transcription on this Mac (editable), as Edit Tradition… needs.
+        if let piece, let item = app.local.importFiles([URL(fileURLWithPath: piece)]).imported.first {
+            await window.open(item.summary)
+        }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("tradition: \(cond ? "ok  " : "FAIL") \(step)") }
+        for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let doc = window.document, let start = doc.piece?.model else { check("the transcription opens", false); exit(1) }
+        func vowels(_ p: Piece?) -> Int {
+            (p?.phraseGrid ?? []).flatMap { $0 }.flatMap { $0.trajectoryGrid[0] }.filter { $0.vowel != nil }.count
+        }
+        let before = vowels(start)
+        check("it opens with no tradition set, \(before) vowels, editors shown, editable \(doc.canEditTradition)",
+              !start.namesTradition && before > 0 && start.legacyPhonemeEditorsShown && doc.canEditTradition)
+        let cost = start.traditionChangeCost(to: .cantonese)
+        check("switching to Cantonese states its cost: \(cost.summary)", cost.tracks.first.map { $0.hindiPhonemes > 0 } ?? false)
+        doc.applyEdit("Tradition") { try $0.setTradition(.cantonese) }
+        check("without clearing nothing changes (\(doc.lastEditMessage ?? "-"))",
+              doc.piece?.model?.namesTradition == false && vowels(doc.piece?.model) == before)
+        // The sheet opens.
+        doc.showTradition = true
+        try? await Task.sleep(for: .seconds(1))
+        let sheet = window.nsWindow?.attachedSheet
+        check("Edit Tradition… opens its sheet", sheet != nil)
+        doc.showTradition = false
+        try? await Task.sleep(for: .milliseconds(500))
+        // Keep a Copy, Then Switch.
+        let copy = try? LocalLibrary.saveCopy(of: start, title: "\(doc.displayTitle) (Hindustani copy)")
+        let copied = copy.flatMap { try? JSONValue.parse(Data(contentsOf: $0)) }.map { Piece.fromJSON($0) }
+        check("a copy keeps the vowels (\(vowels(copied))) without a server id",
+              vowels(copied) == before && copied?.id == nil && copied?.system == nil)
+        doc.applyEdit("Tradition") { try $0.setTradition(.cantonese, clearingPhonemes: true) }
+        let canto = doc.piece?.model
+        check("switching clears them (\(vowels(canto)) vowels), Cantonese, editors hidden",
+              canto?.tradition == .cantonese && vowels(canto) == 0 && canto?.legacyPhonemeEditorsShown == false)
+        doc.undo()
+        check("Undo brings them back (\(vowels(doc.piece?.model)))",
+              vowels(doc.piece?.model) == before && doc.piece?.model?.namesTradition == false)
+        doc.applyEdit("Tradition") { try $0.setTradition(.hindustani) }
+        check("Hindustani named explicitly keeps the vowels and the editors",
+              doc.piece?.model?.namesTradition == true && vowels(doc.piece?.model) == before
+              && doc.piece?.model?.legacyPhonemeEditorsShown == true)
+        doc.applyEdit("Tradition") { try $0.setTradition(nil) }
+        check("and can be unset again", doc.piece?.model?.namesTradition == false && vowels(doc.piece?.model) == before)
+        // A model transcription made for Kurmanji: pitches only.
+        let file = URL(fileURLWithPath: out).appendingPathComponent("model-output.json")
+        try? start.toJSON().serializedData().write(to: file, options: .atomic)
+        do { try LocalLibrary.setTradition(.kurmanji, file: file) } catch { log("tradition: \(error)") }
+        let km = (try? JSONValue.parse(Data(contentsOf: file))).map { Piece.fromJSON($0) }
+        check("a model file for Kurmanji keeps its \(km.map { $0.allTrajectories(track: 0).count } ?? 0) trajectories, no Hindi vowels",
+              km?.tradition == .kurmanji && vowels(km) == 0
+              && km?.allTrajectories(track: 0).count == start.allTrajectories(track: 0).count)
+        log("tradition: \(ok ? "all ok" : "FAILED")")
+        exit(ok ? 0 : 1)
+        
+    }
+    #endif
+
     @MainActor static func transcribeTest(app: AppModel, window: WindowModel, audio: URL) async {
         func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
         var ok = true
@@ -2012,6 +2073,15 @@ struct RootView: View {
             // IDTAP_MULTIWINDOW_TEST=1: open a second piece in a new window, then check one
             // window per piece, one piece playing at a time, the close prompt, and quitting
             // with unsaved edits in two windows (each asked in turn; then the app quits, exit 0).
+            // IDTAP_TRADITION_TEST=<scratch folder> (+ IDTAP_DEMO=1, IDTAP_TEST_PIECE=<a Hindi vocal
+            // transcription with vowels>, IDTAP_LOCAL_LIBRARY_DIR): Edit Tradition… states what a switch removes, keeps a
+            // copy, clears only when asked, undoes, unsets; a model file takes a tradition
+            // (Raymond, 2026-11-15).
+            if let out = env["IDTAP_TRADITION_TEST"] {
+                #if canImport(AppKit)
+                await Self.traditionTest(app: app, window: window, out: out, piece: env["IDTAP_TEST_PIECE"])
+                #endif
+            }
             if env["IDTAP_MULTIWINDOW_TEST"] != nil {
                 #if canImport(AppKit)
                 var ok = true
