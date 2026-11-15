@@ -14,6 +14,7 @@ struct ControlBar: View {
     @Binding var controlsMode: String
     @Binding var controlsShown: Bool
     private let theme = BarTheme(.mac)
+    @Environment(\.openWindow) private var openWindow
 
     /// (panel mode, SF Symbol, name): the bottom panels, as the player's icons were.
     static let panels: [(String, String, String)] = [
@@ -24,7 +25,7 @@ struct ControlBar: View {
         ("Meter", "metronome", "Meter"),
         ("Assemblage", "square.stack.3d.up", "Assemblages"),
     ]
-    static let morePanels: [(String, String)] = [("Analyze", "Analyze"), ("Share", "Share"), ("Download", "Download")]
+    static let morePanels: [(String, String)] = [("Analyze", "Analyzer…"), ("Share", "Share"), ("Download", "Download")]
 
     var body: some View {
         let _ = PerfBodies.hit("ControlBar")
@@ -48,6 +49,13 @@ struct ControlBar: View {
     // MARK: View buttons (Logic's Library / Inspector / Mixer)
 
     private func togglePanel(_ mode: String) {
+        // Analyze is its own window now (#20), following the transcription in front.
+        if mode == "Analyze" {
+            #if os(macOS)
+            openWindow(id: "analyzer")
+            #endif
+            return
+        }
         if controlsShown && controlsMode == mode { controlsShown = false }
         else { controlsMode = mode; controlsShown = true }
     }
@@ -65,7 +73,7 @@ struct ControlBar: View {
                     ContextMenuItem(name, isChecked: controlsShown && controlsMode == mode) { [self] in togglePanel(mode) }
                 }
             }) { Image(systemName: "ellipsis").font(.system(size: 12)) }
-            .tip("More panels: Analyze, Share, Download")
+            .tip("More: Analyzer, Share, Download")
         }
     }
 

@@ -221,7 +221,6 @@ struct ControlsPanelView: View {
                 case "Share": SharePanel(document: document)
                 case "Tuning": TuningPanel(document: document)
                 case "Assemblage": AssemblagePanel(document: document)
-                case "Analyze": AnalyzePanel(document: document)
                 default: MixPanel(document: document)
                 }
             }
