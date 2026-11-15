@@ -64,6 +64,8 @@ public struct TimelineConfiguration {
     public var onFreehandStroke: (([(time: Double, logFreq: Double)]) -> Void)? = nil
     /// A double-click on a trajectory's line: (trajectory, time, log2 frequency).
     public var onTrajectoryDoubleClick: ((DisplayTrajectory, Double, Double) -> Void)? = nil
+    /// Highlight Trajs: ids of the trajectories being played, drawn in the playing colour.
+    public var playingTrajectories: Set<String> = []
     /// Where a click at a time would really place its thing (a division snaps to a trajectory
     /// boundary); the guide line is drawn there. Nil result hides the guide.
     public var timeGuideSnap: ((Double) -> Double?)? = nil
@@ -194,6 +196,7 @@ public struct TimelineRepresentable {
             view.melograph = c.melograph
         }
         if view.selection != c.selection { view.selection = c.selection }
+        view.playingTrajectories = c.playingTrajectories
         if view.dragHandles != c.dragHandles { view.dragHandles = c.dragHandles }
         if view.selectedHandleIndex != c.selectedHandleIndex { view.selectedHandleIndex = c.selectedHandleIndex }
         if !idtapRegionsEqual(view.region, c.region) { view.region = c.region }

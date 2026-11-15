@@ -306,11 +306,56 @@ final class DocumentSession {
                 self.togglePlay()
             }
         }
+        notationObserver = NotificationCenter.default.addObserver(forName: PitchNotation.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let now = PitchNotation.stored
+                if self.pitchNotation != now { self.pitchNotation = now }
+            }
+        }
     }
 
     /// Posted with the session about to start playing.
     static let willPlay = Notification.Name("studio.swara.idtap.willPlay")
     @ObservationIgnored private var playObserver: NSObjectProtocol?
+    @ObservationIgnored private var notationObserver: NSObjectProtocol?
+
+    // MARK: Pitch names and Highlight Trajs
+
+    /// Display ▸ Pitch Names: the scale system and language (shared by every window).
+    var pitchNotation: PitchNotation = .stored {
+        didSet {
+            guard pitchNotation != oldValue else { return }
+            if PitchNotation.stored != pitchNotation { PitchNotation.stored = pitchNotation }
+            relabelPitches()
+        }
+    }
+    /// Renames the sargam labels and pitch-axis lines without rebuilding the drawing.
+    private func relabelPitches() {
+        guard var p = piece, let d = p.description else { return }
+        p.display = DisplayAdapter.displayPiece(from: d, notation: pitchNotation)
+        piece = p
+    }
+
+    static let highlightKey = "studio.swara.idtap.highlightTrajs"
+    /// Display ▸ Highlight Trajs: while playing, the trajectory under the playhead is drawn
+    /// in the playhead's orange (the web's "Highlight Trajs").
+    var highlightTrajs: Bool = UserDefaults.standard.object(forKey: DocumentSession.highlightKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(highlightTrajs, forKey: Self.highlightKey) }
+    }
+    /// Test snapshots: highlight as if playing, without sound.
+    @ObservationIgnored var highlightPreview = false
+    /// The trajectories under the playhead, while playing with Highlight Trajs on.
+    var playingTrajectoryIDs: Set<String> {
+        guard highlightTrajs, isPlaying || highlightPreview, let d = piece?.display else { return [] }
+        let t = playheadTime
+        var out = Set<String>()
+        for tr in d.trajectories where !tr.isSilent && !hiddenTracks.contains(tr.track) {
+            guard let a = tr.points.first?.t, let b = tr.points.last?.t, a <= t, t < b else { continue }
+            out.insert(tr.id)
+        }
+        return out
+    }
 
     // MARK: Display prefs
 
@@ -1013,7 +1058,7 @@ final class DocumentSession {
             if let c = traj.startConsonant { d += "  \(c)-" }
             if let c = traj.endConsonant { d += "  -\(c)" }
             lines.append(d)
-            lines.append(traj.pitches.map { $0.sargamLetter }.joined(separator: " "))
+            lines.append(traj.pitches.map { pitchNotation.name($0, octave: true) }.joined(separator: " "))
         }
         tooltipText = lines.joined(separator: "\n")
     }

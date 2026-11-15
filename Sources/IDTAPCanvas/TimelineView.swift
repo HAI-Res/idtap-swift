@@ -92,6 +92,8 @@ public final class TimelineView: TimelinePlatformView {
     private var spectrogramMax: Double = 255
     public var melograph: MelographData? { didSet { setNeedsRedraw() } }
     public var selection: Set<String> = [] { didSet { setNeedsRedraw() } }
+    /// Highlight Trajs: the trajectories under the playhead, drawn in the playing colour.
+    public var playingTrajectories: Set<String> = [] { didSet { if playingTrajectories != oldValue { setNeedsRedraw() } } }
     /// Control points to draw for the selected trajectory; dragging one and releasing calls
     /// `onHandleDragEnd`. Nothing moves until release except a hollow ghost under the pointer.
     public var dragHandles: [DragHandle] = [] { didSet { setNeedsRedraw() } }
@@ -629,7 +631,7 @@ public final class TimelineView: TimelinePlatformView {
         let shownRegion = pendingRegion ?? region
         r.draw(in: ctx, rect: bounds, viewport: viewport, cache: cache,
                melograph: options.melograph ? melograph : nil, selection: selection,
-               region: shownRegion.map { min($0.0, $0.1)...max($0.0, $0.1) })
+               region: shownRegion.map { min($0.0, $0.1)...max($0.0, $0.1) }, playing: playingTrajectories)
         // The handles, the rubber band and the tooltip are drawn in view coordinates, so in an
         // unflipped context they need the same flip the renderer applies to itself.
         if !pendingPoints.isEmpty {

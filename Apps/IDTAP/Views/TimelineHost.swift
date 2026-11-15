@@ -82,6 +82,7 @@ struct TimelineHost: View {
             pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },
             wheelScrollingEnabled: wheelScrolling)
         c.showsPausedPlayheadLine = !document.isPlaying
+        c.playingTrajectories = document.playingTrajectoryIDs
         c.reverseWheelDirection = reverseScroll
         // Select: a plain drag on empty space draws a box that selects what it touches.
         c.plainDragSelects = document.editMode == .select
