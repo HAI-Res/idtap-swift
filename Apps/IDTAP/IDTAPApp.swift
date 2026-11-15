@@ -1073,6 +1073,13 @@ struct RootView: View {
     // launch closure stays within the type checker's budget.
     @MainActor static func drawTest(doc: DocumentSession) async {
         func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        // The draw style is shared with the installed app: put it back however this ends.
+        let savedStyle = UserDefaults.standard.string(forKey: DocumentSession.drawStyleKey)
+        atexit_b {
+            if let savedStyle { UserDefaults.standard.set(savedStyle, forKey: DocumentSession.drawStyleKey) }
+            else { UserDefaults.standard.removeObject(forKey: DocumentSession.drawStyleKey) }
+            UserDefaults.standard.synchronize()
+        }
 
                 #if canImport(AppKit)
                 try? await Task.sleep(for: .seconds(1.2))
@@ -1187,6 +1194,22 @@ struct RootView: View {
                 exit(ok ? 0 : 4)
                 #endif
                 }
+
+    /// IDTAP_PITCH_NAMES for a snapshot: returns the stored choice to put back, or nil.
+    @MainActor static func snapshotPitchNames(_ doc: DocumentSession, _ value: String?) -> PitchNotation? {
+        guard let parts = value?.split(separator: ","), let sys = parts.first.flatMap({ PitchNotation.System(rawValue: String($0)) }) else { return nil }
+        let saved = PitchNotation.stored
+        let lang = parts.count > 1 ? PitchNotation.Language(rawValue: String(parts[1])) ?? .automatic : .automatic
+        doc.pitchNotation = PitchNotation(system: sys, language: lang)
+        return saved
+    }
+
+    /// IDTAP_HIGHLIGHT_AT=t for a snapshot: the playhead at t, highlighted as if playing (silent).
+    @MainActor static func snapshotHighlight(_ doc: DocumentSession, _ value: String?) {
+        guard let t = value.flatMap(Double.init) else { return }
+        doc.highlightPreview = true
+        doc.seek(to: t)
+    }
 
     // IDTAP_NUMBER_TEST: the shape card's number boxes. A trajectory
     // made a vibrato shows Rate / Extent / Offset boxes; scrolling over Rate steps it (Shift ×10),
@@ -2679,6 +2702,10 @@ struct RootView: View {
                 if let a = env["IDTAP_ADD_METER"]?.split(separator: ","), a.count == 4, let tempo = Double(a[1]), let reps = Int(a[2]), let start = Double(a[3]) {
                     doc.addMeter(tala: String(a[0]), tempo: tempo, repetitions: reps, startTime: start)
                 }
+                // IDTAP_PITCH_NAMES=System,Language (e.g. Sargam,Devanagari): name pitches so,
+                // put back afterwards (the setting is shared with the installed app).
+                let savedNames = Self.snapshotPitchNames(doc, env["IDTAP_PITCH_NAMES"])
+                Self.snapshotHighlight(doc, env["IDTAP_HIGHLIGHT_AT"])
                 // IDTAP_EDIT_MODE=Meter (any EditMode name): that mode first.
                 if let mode = env["IDTAP_EDIT_MODE"].flatMap(DocumentSession.EditMode.init(rawValue:)) { doc.editMode = mode }
                 // IDTAP_WINDOW_SIZE=WxH: resize the window first (layouts at other widths).
@@ -2688,7 +2715,9 @@ struct RootView: View {
                 }
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
                 await MainActor.run {
-                    guard Self.writeWindowSnapshot(to: out) else { exit(2) }
+                    let wrote = Self.writeWindowSnapshot(to: out)
+                    if let savedNames { PitchNotation.stored = savedNames }
+                    guard wrote else { exit(2) }
                 }
                 exit(0)
                 #endif

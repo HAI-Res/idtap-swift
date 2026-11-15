@@ -76,6 +76,8 @@ public struct CanvasStyle: Equatable, @unchecked Sendable {
     /// The draw-mode preview polyline (dashed, so it cannot be mistaken for a committed
     /// trajectory) and the ghost line a region edge leaves while it is being dragged.
     public var previewColor: CGColor
+    /// Highlight Trajs: the trajectory under the playhead while playing (the playhead's orange).
+    public var playingTrajectoryColor: CGColor = .idtapHex("#f08a24")
     public var previewWidth: CGFloat = 2
     public var previewDash: [CGFloat] = [5, 4]
     /// The block playhead is drawn at 50 % opacity (the web app's playhead rect).

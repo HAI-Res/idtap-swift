@@ -47,6 +47,12 @@ struct EditorScreen: View {
                 ControlsPanelView(document: document, mode: controlsMode, onClose: { controlsShown = false })
                     .frame(height: WebTheme.controlsHeight)
             }
+            #if DEBUG
+            Color.clear.frame(height: 0).onAppear {
+                // IDTAP_PANEL=<mode> (Display, Synthesis, Tuning, Meter…): open that panel, for snapshots.
+                if let mode = ProcessInfo.processInfo.environment["IDTAP_PANEL"] { controlsMode = mode; controlsShown = true }
+            }
+            #endif
             if !isMac {
                 PlayerBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
                     .frame(height: WebTheme.playerHeight)
@@ -210,26 +216,21 @@ struct ControlsPanelView: View {
     var mode: String
     var onClose: () -> Void = {}
 
+    /// Panels still laid out as a column (labels, assemblages, analyzer) scroll down; the
+    /// others are cards that scroll sideways on their own.
+    private static let columnModes: Set<String> = ["Tag", "Assemblage"]
+
     var body: some View {
-        ScrollView {
-            Group {
-                switch mode {
-                case "Display": DisplayPanel(document: document)
-                case "Tag": LabelsPanel(document: document)
-                case "Meter": MeterPanel(document: document)
-                case "Download": DownloadPanel(document: document)
-                case "Share": SharePanel(document: document)
-                case "Tuning": TuningPanel(document: document)
-                case "Assemblage": AssemblagePanel(document: document)
-                default: MixPanel(document: document)
-                }
+        Group {
+            if Self.columnModes.contains(mode) {
+                ScrollView { panel.padding(10).frame(maxWidth: .infinity, alignment: .leading) }
+            } else {
+                panel
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(WebTheme.panel)
         .foregroundStyle(WebTheme.text)
-        .tint(Color(white: 0.85))
+        .tint(WebTheme.isLight ? Color.accentColor : Color(white: 0.85))
         .overlay(alignment: .topTrailing) {
             Button(action: onClose) {
                 Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
@@ -243,15 +244,31 @@ struct ControlsPanelView: View {
         }
         .overlay(alignment: .top) { Rectangle().fill(WebTheme.hairline).frame(height: 1) }
     }
+
+    @ViewBuilder private var panel: some View {
+            Group {
+                switch mode {
+                case "Display": DisplayPanel(document: document)
+                case "Tag": LabelsPanel(document: document)
+                case "Meter": MeterPanel(document: document)
+                case "Download": DownloadPanel(document: document)
+                case "Share": SharePanel(document: document)
+                case "Tuning": TuningPanel(document: document)
+                case "Assemblage": AssemblagePanel(document: document)
+                default: MixPanel(document: document)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 struct DownloadPanel: View {
     @Bindable var document: DocumentSession
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Data").font(WebTheme.font(13, weight: .bold))
-            Text("JSON and Excel exports come from the server; use the web app's Download panel for now. An offline synthesis render of this piece is available from the Mix panel.")
-                .font(WebTheme.font(12)).foregroundStyle(WebTheme.secondaryText)
+        PanelCards {
+            PanelCard(title: "Download", symbol: "arrow.down.circle", width: 360) {
+                PanelNote("JSON and Excel exports come from the server; use the web app's Download panel for now. An offline synthesis render of this piece is available from the Mix panel.")
+            }
         }
     }
 }
@@ -259,15 +276,21 @@ struct DownloadPanel: View {
 struct SharePanel: View {
     @Bindable var document: DocumentSession
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Share").font(WebTheme.font(13, weight: .bold))
-            let link = "https://swara.studio/editor?id=\(document.summary.id)&t=\(Int(document.playheadTime))"
-            HStack {
-                TextField("", text: .constant(link)).font(WebTheme.font(12))
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(link, forType: .string)
-                }.buttonStyle(WebButtonStyle())
+        let link = "https://swara.studio/editor?id=\(document.summary.id)&t=\(Int(document.playheadTime))"
+        PanelCards {
+            PanelCard(title: "Share this moment", symbol: "square.and.arrow.up", width: 460) {
+                Text(link).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(2)
+                    .padding(6).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(WebTheme.panel))
+                HStack {
+                    Button("Copy Link") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(link, forType: .string)
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                }
+                PanelNote("Opens this transcription in the web editor at the playhead (\(Int(document.playheadTime)) s).")
             }
         }
     }
@@ -276,32 +299,60 @@ struct SharePanel: View {
 /// The tuning part of the web's tuning-fork panel: Sa frequency, cents per degree, drone levels.
 struct TuningPanel: View {
     @Bindable var document: DocumentSession
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Tuning").font(WebTheme.font(13, weight: .bold))
-                Spacer()
-                if document.isEditable {
-                    Text("Sa").foregroundStyle(WebTheme.secondaryText)
-                    TextField("Hz", value: Binding(get: { document.piece?.fundamental ?? 0 }, set: { document.setSaFrequency($0) }), format: .number.precision(.fractionLength(2)))
-                        .frame(width: 80)
-                    Button("Reset") { document.resetTunings() }.buttonStyle(WebButtonStyle())
+        PanelCards {
+            PanelCard(title: "Sa", symbol: "tuningfork", width: 200) {
+                PanelRow(label: "Frequency") {
+                    TextField("Hz", value: Binding(get: { document.piece?.fundamental ?? 0 }, set: { document.setSaFrequency($0) }),
+                              format: .number.precision(.fractionLength(2)))
+                        .multilineTextAlignment(.trailing).frame(width: 70)
+                        .disabled(!document.isEditable)
+                    Text("Hz").foregroundStyle(WebTheme.secondaryText)
                 }
+                Button("Reset tuning") { document.resetTunings() }
+                    .controlSize(.small)
+                    .disabled(!document.isEditable)
+                PanelNote(document.isEditable
+                          ? "Sa and each note's cents are part of the transcription (⌘Z undoes them)."
+                          : "This transcription is read-only; the drones still play.")
             }
-            if let tones = document.piece?.score.tuningTones {
-                ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
+            PanelCard(title: "Notes and drones", symbol: "music.note.list", width: 470, scrolls: true) {
+                if let tones = document.piece?.score.tuningTones, !tones.isEmpty {
+                    let names = noteNames(count: tones.count)
                     HStack {
-                        Text(tone.label).frame(width: 28, alignment: .leading)
-                        Text(String(format: "%.1f Hz", tone.frequency)).font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText).frame(width: 70, alignment: .leading)
-                        Slider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) }, set: { document.setTuningGain(i, Float($0)) }), in: 0...1)
-                        if document.isEditable {
+                        Text("Note").frame(width: 46, alignment: .leading)
+                        Text("Hz").frame(width: 62, alignment: .leading)
+                        Text("Drone").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Cents").frame(width: 92, alignment: .leading)
+                    }
+                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(WebTheme.secondaryText)
+                    ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
+                        HStack {
+                            Text(names[safe: i] ?? tone.label).font(.system(size: 13, weight: .semibold)).frame(width: 46, alignment: .leading)
+                            Text(String(format: "%.1f", tone.frequency)).font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(WebTheme.secondaryText).frame(width: 62, alignment: .leading)
+                            Slider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) }, set: { document.setTuningGain(i, Float($0)) }), in: 0...1)
+                                .controlSize(.small)
                             Stepper(value: Binding(get: { document.centsDeviation(at: i) }, set: { document.setCentsDeviation(at: i, $0) }), in: -100...100, step: 1) {
-                                Text(String(format: "%+.0f¢", document.centsDeviation(at: i))).font(WebTheme.font(11)).frame(width: 44)
+                                Text(String(format: "%+.0f¢", document.centsDeviation(at: i))).font(.system(size: 11, design: .monospaced)).frame(width: 40, alignment: .trailing)
                             }
+                            .controlSize(.small).frame(width: 92, alignment: .leading)
+                            .disabled(!document.isEditable)
                         }
                     }
+                } else {
+                    PanelNote("No notes to tune yet.")
                 }
             }
         }
+    }
+
+    /// The raga's notes from Sa up, named in Display ▸ Pitch Names, when they match the tones.
+    private func noteNames(count: Int) -> [String] {
+        guard let sa = document.piece?.fundamental, let raga = document.piece?.model?.raga else { return [] }
+        let pitches = raga.getPitches(low: sa * 0.999, high: sa * 1.999)
+        guard pitches.count == count else { return [] }
+        return pitches.map { document.pitchNotation.name($0) }
     }
 }

@@ -38,8 +38,10 @@ public struct DisplayDescription: Equatable, Sendable {
         public var label: String
         /// 0 = sa, 1 = pa, 2 = other.
         public var rank: Int
-        public init(logFreq: Double, label: String, rank: Int) {
-            self.logFreq = logFreq; self.label = label; self.rank = rank
+        /// The raga pitch, so the label can be named in another scale system.
+        public var pitch: Pitch?
+        public init(logFreq: Double, label: String, rank: Int, pitch: Pitch? = nil) {
+            self.logFreq = logFreq; self.label = label; self.rank = rank; self.pitch = pitch
         }
     }
 
@@ -67,6 +69,8 @@ public struct DisplayDescription: Equatable, Sendable {
         /// The phrase a per-phrase marker belongs to (divisions, section starts, glyphs, vowels,
         /// consonants); nil for track-level labels (sargam, bol, chikari) and meter pulses.
         public var phraseIdx: Int?
+        /// Sargam labels only: the pitch named, so it can be named in another scale system.
+        public var pitch: Pitch?
         public init(kind: Kind, time: Double, logFreq: Double? = nil, text: String? = nil, layer: Int = 0,
                     position: Int? = nil, trajectoryID: String? = nil, phraseIdx: Int? = nil) {
             self.kind = kind; self.time = time; self.logFreq = logFreq; self.text = text; self.layer = layer
@@ -375,7 +379,7 @@ public struct DisplayDescription: Equatable, Sendable {
     /// equals the previous one's. `position` is the web's placement choice from the neighbours.
     static func sargamLabels(_ trajs: [Trajectory], starts: [Double], track t: Int,
                              phraseEnds: [Double]) -> [Marker] {
-        struct Entry { var logFreq: Double; var time: Double; var text: String; var trajectoryID: String }
+        struct Entry { var logFreq: Double; var time: Double; var text: String; var trajectoryID: String; var pitch: Pitch? = nil }
         var entries: [Entry] = []
         var lastLogFreq: Double? = nil
         for (i, traj) in trajs.enumerated() where traj.id != 12 {
@@ -391,7 +395,7 @@ public struct DisplayDescription: Equatable, Sendable {
                 let logFreq = logFreqs[lfIdx]
                 if lastLogFreq != logFreq {
                     let pitch = traj.pitches[Swift.min(tpIdx, traj.pitches.count - 1)]
-                    entries.append(Entry(logFreq: logFreq, time: time, text: pitch.sargamLetter, trajectoryID: traj.uniqueId))
+                    entries.append(Entry(logFreq: logFreq, time: time, text: pitch.sargamLetter, trajectoryID: traj.uniqueId, pitch: pitch))
                 }
                 lastLogFreq = logFreq
             }
@@ -414,8 +418,10 @@ public struct DisplayDescription: Equatable, Sendable {
             if roundedEnds.contains((s.time * pwr).rounded()) {
                 pos = nextHigher ? 5 : 4
             }
-            return Marker(kind: .sargamLabel, time: s.time, logFreq: s.logFreq, text: s.text,
-                          layer: t, position: pos, trajectoryID: s.trajectoryID)
+            var m = Marker(kind: .sargamLabel, time: s.time, logFreq: s.logFreq, text: s.text,
+                           layer: t, position: pos, trajectoryID: s.trajectoryID)
+            m.pitch = s.pitch
+            return m
         }
     }
 
@@ -464,7 +470,7 @@ public struct DisplayDescription: Equatable, Sendable {
     public static func sargamLines(_ raga: Raga) -> [SargamLine] {
         raga.getPitches(low: lineRange.low, high: lineRange.high).map { p in
             SargamLine(logFreq: p.logFreq, label: p.octavedSargamLetter,
-                       rank: p.swara == 0 ? 0 : (p.swara == 4 ? 1 : 2))
+                       rank: p.swara == 0 ? 0 : (p.swara == 4 ? 1 : 2), pitch: p)
         }
     }
 }
