@@ -13,14 +13,24 @@ import AppKit
 import UIKit
 #endif
 
-/// mm:ss, or h:mm:ss past an hour.
-public func idtapFormatTime(_ t: Double) -> String {
-    let total = max(t, 0)
-    let hours = Int(total) / 3600
-    let minutes = (Int(total) % 3600) / 60
-    let seconds = Int(total) % 60
-    if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, seconds) }
-    return String(format: "%d:%02d", minutes, seconds)
+/// mm:ss, or h:mm:ss past an hour; `fractionDigits` adds tenths or hundredths (0:01.5).
+public func idtapFormatTime(_ t: Double, fractionDigits: Int = 0) -> String {
+    let d = max(0, min(fractionDigits, 3))
+    let scale = Int(pow(10, Double(d)).rounded())
+    // Round once, in the smallest unit shown, so 59.96 s reads 1:00.0, not 0:60.0.
+    let units = Int((max(t, 0) * Double(scale)).rounded(d == 0 ? .down : .toNearestOrAwayFromZero))
+    let whole = units / scale, frac = units % scale
+    let hours = whole / 3600, minutes = (whole % 3600) / 60, seconds = whole % 60
+    var out = hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, seconds) : String(format: "%d:%02d", minutes, seconds)
+    if d > 0 { out += "." + String(format: "%0\(d)d", frac) }
+    return out
+}
+
+/// The decimals a tick step needs so neighbouring labels differ: 0.5 s → 1, 0.25 s → 2.
+public func idtapTimeTickFractionDigits(step: Double) -> Int {
+    guard step < 1 else { return 0 }
+    for d in 1...3 where abs((step * pow(10, Double(d))).rounded() - step * pow(10, Double(d))) < 1e-9 { return d }
+    return 3
 }
 
 /// The tick step that gives roughly `target` labels across `span` seconds, from the set a
@@ -39,17 +49,60 @@ public func idtapTimeAxisTicks(viewport: Viewport, timeOffset: Double = 0,
                                target: Int = 8) -> [(time: Double, label: String)] {
     guard viewport.timeSpan > 0 else { return [] }
     let step = idtapTimeTickStep(span: viewport.timeSpan, target: target)
+    let digits = idtapTimeTickFractionDigits(step: step)
     var out: [(Double, String)] = []
     var t = (viewport.timeStart / step).rounded(.down) * step
     while t <= viewport.timeEnd + step * 1e-9 {
         if t >= viewport.timeStart - step * 1e-9 {
             // Snap away the accumulated floating-point crumbs so 0:40 does not print as 0:39.
             let snapped = (t / step).rounded() * step
-            out.append((snapped, idtapFormatTime(snapped + timeOffset)))
+            out.append((snapped, idtapFormatTime(snapped + timeOffset, fractionDigits: digits)))
         }
         t += step
     }
     return out
+}
+
+/// One tick of the ruler in Meter mode: a pulse of a meter, `level` deep (0 starts a cycle,
+/// 1 is a beat, 2… subdivide it), labelled as bar.beat ("3", "3.2").
+public struct MeterRulerTick: Equatable, Sendable {
+    public var time: Double
+    public var level: Int
+    public var label: String
+    public init(time: Double, level: Int, label: String) { self.time = time; self.level = level; self.label = label }
+}
+
+/// Which meter ticks the ruler draws and labels across `rect`: a level is drawn when its ticks
+/// are at least 4 pt apart; labels go cycles first, then beats, then subdivisions (only when
+/// they are 44 pt apart), each only where it clears the labels already placed.
+public func idtapMeterRulerLayout(_ ticks: [MeterRulerTick], viewport: Viewport, rect: CGRect,
+                                  textWidth: (String) -> CGFloat) -> [(tick: MeterRulerTick, x: CGFloat, labelled: Bool)] {
+    let shown = ticks.filter { viewport.containsTime($0.time) }
+    var byLevel: [Int: [CGFloat]] = [:]
+    for t in shown { byLevel[t.level, default: []].append(viewport.x(forTime: t.time, in: rect)) }
+    var drawn: Set<Int> = [], namable: Set<Int> = []
+    for (level, xs) in byLevel {
+        let sorted = xs.sorted()
+        let gaps = zip(sorted.dropFirst(), sorted).map { $0 - $1 }
+        // A lone tick of its level is drawn; otherwise the typical gap decides.
+        let typical = gaps.isEmpty ? .infinity : gaps.sorted()[gaps.count / 2]
+        if typical >= 4 { drawn.insert(level) }
+        // Subdivisions are named ("3.2.2") only with room to spare, so they never crowd a cycle.
+        if level < 2 || typical >= 44 { namable.insert(level) }
+    }
+    var placed: [ClosedRange<CGFloat>] = []
+    var labelled: Set<Int> = []
+    let order = shown.indices.sorted { (shown[$0].level, shown[$0].time) < (shown[$1].level, shown[$1].time) }
+    for i in order where drawn.contains(shown[i].level) && namable.contains(shown[i].level) {
+        let x = viewport.x(forTime: shown[i].time, in: rect).rounded() + 0.5
+        let span = (x + 1)...(x + 5 + textWidth(shown[i].label))
+        guard span.upperBound <= rect.maxX, !placed.contains(where: { $0.overlaps(span) }) else { continue }
+        placed.append(span)
+        labelled.insert(i)
+    }
+    return shown.indices.filter { drawn.contains(shown[$0].level) }.map { i in
+        (shown[i], viewport.x(forTime: shown[i].time, in: rect).rounded() + 0.5, labelled.contains(i))
+    }
 }
 
 public final class TimeAxisView: TimelinePlatformView {
@@ -72,6 +125,8 @@ public final class TimeAxisView: TimelinePlatformView {
     /// axis can show "real time" while the viewport stays in excerpt time. Ticks, the playhead
     /// and every callback keep using musical time.
     public var timeOffset: Double = 0 { didSet { if timeOffset != oldValue { redraw() } } }
+    /// Meter mode: the ruler counts cycles and beats at these pulses instead of seconds.
+    public var meterTicks: [MeterRulerTick]? { didSet { if meterTicks != oldValue { redraw() } } }
     /// The Mac look's ruler, after Logic's: dark, each label just right of a full-height tick,
     /// minor ticks between, the loop region as a cycle bar across the top (yellow while the
     /// loop is on, grey while it is off) and the playhead's head. False keeps the web's axis.
@@ -398,8 +453,23 @@ public final class TimeAxisView: TimelinePlatformView {
         }
         let tickRect = phraseStarts?.isEmpty == false
             ? CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height / 2) : r
+        if let meter = meterTicks {
+            for m in idtapMeterRulerLayout(meter, viewport: viewport, rect: tickRect,
+                                           textWidth: { renderer.textWidth($0, size: self.style.axisFontSize) }) {
+                ctx.setStrokeColor(style.axisColor)
+                ctx.setLineWidth(m.tick.level == 0 ? 1.5 : 1)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: m.x, y: tickRect.minY))
+                ctx.addLine(to: CGPoint(x: m.x, y: tickRect.minY + [9, 6, 3][min(m.tick.level, 2)]))
+                ctx.strokePath()
+                if m.labelled {
+                    renderer.drawText(m.tick.label, in: ctx, at: CGPoint(x: m.x + 3, y: tickRect.minY + 6 + style.axisFontSize),
+                                      size: style.axisFontSize, color: style.axisColor, anchor: .leftBaseline)
+                }
+            }
+        }
         // XAxis.vue: at least 40 px between ticks.
-        for tick in idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset,
+        for tick in meterTicks != nil ? [] : idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset,
                                        target: max(1, Int(r.width / 40))) {
             let r = tickRect
             let x = (viewport.x(forTime: tick.time, in: r)).rounded() + 0.5
@@ -495,7 +565,19 @@ public final class TimeAxisView: TimelinePlatformView {
         let step = idtapTimeTickStep(span: viewport.timeSpan, target: target)
         let divisions = Self.minorDivisions(step: step)
         let minor = step / Double(divisions)
-        if viewport.timeSpan > 0, CGFloat(minor / viewport.timeSpan) * r.width >= 4 {
+        let fontSize: CGFloat = 10
+        if let meter = meterTicks {
+            // Meter mode: cycles (tall, bright), beats (half), subdivisions (short), bar.beat labels.
+            for m in idtapMeterRulerLayout(meter, viewport: viewport, rect: ticks, textWidth: { renderer.textWidth($0, size: fontSize) }) {
+                let top = [ticks.minY, ticks.maxY - ticks.height * 0.5, ticks.maxY - 4][min(m.tick.level, 2)]
+                line(m.x, top, ticks.maxY, m.tick.level == 0 ? 0.7 : 0.42)
+                if m.labelled {
+                    renderer.drawText(m.tick.label, in: ctx, at: CGPoint(x: m.x + 3, y: ticks.minY + 1 + fontSize), size: fontSize,
+                                      color: gy(m.tick.level == 0 ? 0.92 : 0.72), anchor: .leftBaseline)
+                }
+            }
+        }
+        if meterTicks == nil, viewport.timeSpan > 0, CGFloat(minor / viewport.timeSpan) * r.width >= 4 {
             var i = Int((viewport.timeStart / minor).rounded(.down))
             while Double(i) * minor <= viewport.timeEnd {
                 if i % divisions != 0 {
@@ -506,8 +588,7 @@ public final class TimeAxisView: TimelinePlatformView {
                 i += 1
             }
         }
-        let fontSize: CGFloat = 10
-        for tick in idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset, target: target) {
+        for tick in meterTicks != nil ? [] : idtapTimeAxisTicks(viewport: viewport, timeOffset: timeOffset, target: target) {
             let x = viewport.x(forTime: tick.time, in: ticks).rounded() + 0.5
             line(x, ticks.minY, ticks.maxY, 0.42)
             let w = renderer.textWidth(tick.label, size: fontSize)
@@ -594,6 +675,9 @@ public final class PitchAxisView: TimelinePlatformView {
     public var style = CanvasStyle() { didSet { redraw() } }
     /// Sargam lines from the piece; when empty the axis falls back to octave ticks in Hz.
     public var sargamLines: [SargamLine] = [] { didSet { redraw() } }
+    /// Western names: the axis is a piano keyboard (a MIDI piano roll's), with these twelve
+    /// names from C. Nil for the sargam axis.
+    public var pianoKeyNames: [String]? { didSet { if pianoKeyNames != oldValue { redraw() } } }
 
     #if canImport(AppKit)
     public override var isFlipped: Bool { true }
@@ -608,6 +692,57 @@ public final class PitchAxisView: TimelinePlatformView {
     }
 
     public required init?(coder: NSCoder) { super.init(coder: coder) }
+
+    /// Log₂ frequency of MIDI note `m` (A4 = 69 = 440 Hz); `m` may be fractional (key edges).
+    static func logFreq(midi m: Double) -> Double { log2(440) + (m - 69) / 12 }
+    static let blackKeys: Set<Int> = [1, 3, 6, 8, 10]
+
+    /// The keyboard: white keys across the whole width, black keys over the left 60 % of them,
+    /// a line where two white keys meet, and the names on the white keys (each C always, the
+    /// rest when the keys are tall enough to read).
+    func drawPiano(in ctx: CGContext, rect r: CGRect, names: [String], renderer: TimelineRenderer) {
+        let lo = Int(floor(69 + 12 * (viewport.logFreqMin - log2(440)))) - 1
+        let hi = Int(ceil(69 + 12 * (viewport.logFreqMax - log2(440)))) + 1
+        let y = { (m: Double) in self.viewport.y(forLogFreq: Self.logFreq(midi: m), in: r) }
+        let keyH = abs(y(60) - y(61))
+        let white = CGColor(gray: 0.97, alpha: 1), black = CGColor(gray: 0.13, alpha: 1)
+        let line = CGColor(gray: 0.62, alpha: 1)
+        ctx.setFillColor(white)
+        ctx.fill(r)
+        let blackW = (r.width - 1) * 0.6
+        ctx.setLineWidth(1)
+        for m in lo...hi {
+            let pc = ((m % 12) + 12) % 12
+            let top = y(Double(m) + 0.5), bottom = y(Double(m) - 0.5)
+            if Self.blackKeys.contains(pc) {
+                ctx.setFillColor(black)
+                ctx.fill(CGRect(x: r.minX, y: top, width: blackW, height: bottom - top))
+                // The two white keys beside it meet behind its middle.
+                let mid = ((top + bottom) / 2).rounded() + 0.5
+                ctx.setStrokeColor(line)
+                ctx.beginPath(); ctx.move(to: CGPoint(x: r.minX + blackW, y: mid)); ctx.addLine(to: CGPoint(x: r.maxX, y: mid)); ctx.strokePath()
+            } else if pc == 4 || pc == 11 {
+                // E–F and B–C touch with no black key between.
+                let edge = top.rounded() + 0.5
+                ctx.setStrokeColor(pc == 11 ? CGColor(gray: 0.35, alpha: 1) : line)
+                ctx.beginPath(); ctx.move(to: CGPoint(x: r.minX, y: edge)); ctx.addLine(to: CGPoint(x: r.maxX, y: edge)); ctx.strokePath()
+            }
+        }
+        // Names, at each white key's middle (centred on its own semitone).
+        let size = min(style.axisFontSize, max(7, keyH * 1.4))
+        for m in lo...hi {
+            let pc = ((m % 12) + 12) % 12
+            guard !Self.blackKeys.contains(pc), names.indices.contains(pc) else { continue }
+            guard pc == 0 || keyH >= 9 else { continue }
+            let label = names[pc] + (pc == 0 ? "\(m / 12 - 1)" : "")
+            let cy = y(Double(m))
+            guard cy > r.minY - 4, cy < r.maxY + 4 else { continue }
+            renderer.drawText(label, in: ctx, at: CGPoint(x: r.maxX - 4, y: cy + size / 3),
+                              size: size, color: CGColor(gray: pc == 0 ? 0.05 : 0.38, alpha: 1), anchor: .rightBaseline)
+        }
+        ctx.setStrokeColor(style.axisColor)
+        ctx.beginPath(); ctx.move(to: CGPoint(x: r.maxX - 0.5, y: r.minY)); ctx.addLine(to: CGPoint(x: r.maxX - 0.5, y: r.maxY)); ctx.strokePath()
+    }
 
     public func redraw() {
         withoutImplicitAnimations {
@@ -643,6 +778,11 @@ public final class PitchAxisView: TimelinePlatformView {
             ctx.scaleBy(x: 1, y: -1)
         }
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        if let names = pianoKeyNames, names.count == 12 {
+            drawPiano(in: ctx, rect: r, names: names, renderer: renderer)
+            ctx.restoreGState()
+            return
+        }
         ctx.setFillColor(style.pitchAxisBackground ?? style.background)
         ctx.fill(r)
         ctx.setStrokeColor(style.axisColor)

@@ -115,17 +115,24 @@ extension LoadedPiece {
 }
 
 enum DisplayAdapter {
-    static func displayPiece(from d: DisplayDescription) -> DisplayPiece {
-        DisplayPiece(
+    /// `notation` names the sargam labels and the pitch-axis lines (Display ▸ Pitch Names);
+    /// Core writes the web's Latin sargam, which stays where a label has no pitch.
+    static func displayPiece(from d: DisplayDescription, notation: PitchNotation = .stored) -> DisplayPiece {
+        let latin = notation == PitchNotation(system: .sargam, language: .latin)
+            || (notation.system == .sargam && notation.resolvedLanguage() == .latin)
+        return DisplayPiece(
             duration: d.duration,
             trajectories: d.trajectories.map {
                 DisplayTrajectory(id: $0.id, track: $0.track, string: $0.string,
                                   points: $0.points.map { SIMDPoint(t: $0.t, lf: $0.lf) },
                                   trajectoryID: $0.trajectoryID, isSilent: $0.isSilent)
             },
-            sargamLines: d.sargamLines.map { SargamLine(logFreq: $0.logFreq, label: $0.label, rank: $0.rank) },
-            markers: d.markers.map {
-                DisplayMarker(kind: kind($0.kind), time: $0.time, logFreq: $0.logFreq, text: $0.text, layer: $0.layer, string: $0.string, position: $0.position, trajectoryID: $0.trajectoryID, phraseIdx: $0.phraseIdx)
+            sargamLines: d.sargamLines.map { l in
+                SargamLine(logFreq: l.logFreq, label: latin ? l.label : (l.pitch.map { notation.name($0, octave: true) } ?? l.label), rank: l.rank)
+            },
+            markers: d.markers.map { m in
+                let text = !latin && m.kind == .sargamLabel ? (m.pitch.map { notation.name($0) } ?? m.text) : m.text
+                return DisplayMarker(kind: kind(m.kind), time: m.time, logFreq: m.logFreq, text: text, layer: m.layer, string: m.string, position: m.position, trajectoryID: m.trajectoryID, phraseIdx: m.phraseIdx)
             })
     }
 

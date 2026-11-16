@@ -13,6 +13,33 @@ struct TimelineHost: View {
     @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = false
 
     private var style: CanvasStyle { WebTheme.canvasStyle() }
+    @State private var cardSize = CGSize(width: SelectionShapeCard.width, height: 160)
+
+    /// The selected trajectory's box in the plot (view coordinates, y down): one sounding
+    /// trajectory whose shape a pick would change (Select, or clicked in Draw), at least partly
+    /// in view; nil otherwise.
+    private func selectedTrajectoryRect(in bounds: CGRect) -> CGRect? {
+        guard document.shapePickRetypes, document.isEditable, document.selection.count == 1, let id = document.selection.first,
+              let t = document.piece?.display.trajectories.first(where: { $0.id == id }), !t.isSilent, !t.points.isEmpty else { return nil }
+        let v = document.viewport
+        let xs = t.points.map { v.x(forTime: $0.t, in: bounds) }, ys = t.points.map { v.y(forLogFreq: $0.lf, in: bounds) }
+        let r = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+        return r.intersects(bounds) ? r : nil
+    }
+
+    @ViewBuilder private var shapeCard: some View {
+        GeometryReader { geo in
+            let bounds = CGRect(origin: .zero, size: geo.size)
+            if let r = selectedTrajectoryRect(in: bounds) {
+                let o = SelectionShapeCard.origin(for: r, card: cardSize, in: bounds)
+                SelectionShapeCard(document: document)
+                    .fixedSize()
+                    .onGeometryChange(for: CGSize.self, of: { $0.size }) { cardSize = $0 }
+                    .offset(x: o.x, y: o.y)
+            }
+        }
+    }
+
 
     private var options: DisplayOptions {
         var o = DisplayOptions()
@@ -55,7 +82,20 @@ struct TimelineHost: View {
             pendingPoints: document.pendingPoints.map { SIMDPoint(t: $0.time, lf: $0.logFreq) },
             wheelScrollingEnabled: wheelScrolling)
         c.showsPausedPlayheadLine = !document.isPlaying
+        c.playingTrajectories = document.playingTrajectoryIDs
         c.reverseWheelDirection = reverseScroll
+        // Select: a plain drag on empty space draws a box that selects what it touches.
+        c.plainDragSelects = document.editMode == .select
+        // Draw ▸ Curve: a drag draws a freehand stroke that becomes a trajectory on release.
+        c.freehandDraws = document.isEditable && document.editMode == .draw && document.drawStyle == .curve
+        c.onFreehandStroke = { [document] pts in document.commitCurve(pts) }
+        // Draw: drag from a free end dot to draw the next trajectory from it.
+        c.strokeAnchors = document.drawAnchors
+        if !c.strokeAnchors.isEmpty { c.onAnchoredStroke = { [document] a, pts in document.commitStroke(from: a, pts) } }
+        // Select: a double-click on a line cuts it in two there and edits the new dot.
+        if document.isEditable && document.editMode == .select {
+            c.onTrajectoryDoubleClick = { [document] traj, t, _ in document.splitTrajectory(traj.id, at: t) }
+        }
         c.placesTimes = document.isEditable && (document.editMode == .phraseDivisions || document.editMode == .chikaris)
         if document.editMode == .phraseDivisions { c.timeGuideSnap = { [document] t in document.phraseDivisionTime(at: t) } }
         return c
@@ -67,7 +107,8 @@ struct TimelineHost: View {
 
     var body: some View {
         let _ = PerfBodies.hit("TimelineHost")
-        let axisWidth: CGFloat = 44
+        let pianoKeys = document.pitchNotation.pianoKeyNames()
+        let axisWidth: CGFloat = pianoKeys == nil ? 44 : 64
         // XAxis.vue stacks a phrase row under the ticks, doubling the axis.
         let phraseStarts = document.piece == nil ? nil : document.phraseStarts
         let axisHeight: CGFloat = WebTheme.axisThickness * (phraseStarts == nil ? 1 : 2)
@@ -101,7 +142,9 @@ struct TimelineHost: View {
                                       onRegionChange: { r in document.regionChanged(r) },
                                       onContextMenu: { t, tol in document.rulerMenu(time: t, tolerance: tol) },
                                       onPhraseRowClick: document.editMode == .phraseDivisions && document.isEditable
-                                          ? { t in document.insertPhraseDivision(at: t) } : nil)
+                                          ? { t in document.insertPhraseDivision(at: t) } : nil,
+                                      // Meter mode counts cycles and beats instead of seconds.
+                                      meterTicks: document.editMode == .meter && !document.meters.isEmpty ? document.meterRulerTicks : nil)
                     .frame(height: axisHeight)
                 HStack(spacing: 0) {
                     Text("−").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
@@ -115,7 +158,8 @@ struct TimelineHost: View {
             }
             HStack(spacing: 0) {
                 PitchAxisRepresentable(viewport: document.viewport, style: WebTheme.pitchAxisStyle(),
-                                       sargamLines: document.piece?.display.sargamLines ?? [])
+                                       sargamLines: document.piece?.display.sargamLines ?? [],
+                                       pianoKeyNames: pianoKeys)
                     .frame(width: axisWidth)
                 TimelineRepresentable(
                     viewport: $document.viewport,
@@ -141,6 +185,8 @@ struct TimelineHost: View {
                     onRegionChange: { r in document.regionChanged(r) })
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { document.timelinePixelWidth = $0 }
                     .areaTooltip("The transcription: pitch goes up, time goes across. What a click does depends on the mode above. Wheel: through time (Shift + wheel: pitch); pinch or ⌘= ⌘− zoom; Space plays.\nTime axis (top): click to move the playhead; the tan row names the phrases. Pitch axis (left): the raga's notes. The +/− corners zoom pitch (left) and time (right).")
+                    // The shape card pops out beside the one selected trajectory (#12).
+                    .overlay(alignment: .topLeading) { shapeCard }
                 // The vertical scroll column: ▲ ▼ and a pitch scroll bar between them.
                 PitchScrollBar(document: document)
                     .frame(width: WebTheme.scrollBar)

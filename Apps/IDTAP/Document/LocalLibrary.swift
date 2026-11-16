@@ -119,8 +119,13 @@ final class LocalLibrary {
 
     func reload() {
         let index = Self.readIndex()
+        let recs = Self.readRecordingsIndex(), places = Self.readLocations()
         items = Self.summaries.all(in: Self.folder).map { url, s in
             let up = index[url.lastPathComponent]
+            var s = s
+            // The location rule (#18): the file's own, else its recording's label from this Mac.
+            let l = Self.location(file: s.location, recordingLabel: recs[url.lastPathComponent].flatMap { places[$0] })
+            s.location = l.isEmpty ? nil : l
             return Item(url: url, summary: s, uploadedID: up?.id, uploadedDate: up?.date)
         }
     }
@@ -138,7 +143,8 @@ final class LocalLibrary {
         return TranscriptionSummary(id: id(for: url), title: title, audioID: obj["audioID"] as? String,
                                     instrumentation: inst, ragaName: raga, userID: nil, dateModified: nil,
                                     canEdit: true, durTot: obj["durTot"] as? Double,
-                                    soloist: soloist?.isEmpty == false ? soloist : nil)
+                                    soloist: soloist?.isEmpty == false ? soloist : nil,
+                                    location: obj["location"] as? String)   // as stored; reload applies the rule
     }
 
     /// The Piece JSON object in a file: a transcription document, or one wrapped in
@@ -298,8 +304,50 @@ final class LocalLibrary {
         (try? Data(contentsOf: locationsIndexURL)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
     }
 
-    /// Where a recording on this Mac was made (room, mic, source), as labelled, or nil. Kept with
-    /// the recording, not the transcription (Piece.location defaults to "Santa Cruz" on the web).
+    /// Transcription Info on a file in the library (#18), without opening it: title, singer and
+    /// location written into the file at once (dateModified too), as ⌘S would.
+    nonisolated static func setInfo(of url: URL, title: String, singer: String, location: String) throws {
+        var p = Piece.fromJSON(try JSONValue.parse(Data(contentsOf: url)))
+        let t = title.trimmingCharacters(in: .whitespaces), s = singer.trimmingCharacters(in: .whitespaces)
+        let l = location.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty { p.title = t }
+        p.soloist = s.isEmpty ? nil : s
+        // Untouched, the field keeps what it had (the web's default stays the default).
+        if l != Self.location(file: p.location, recordingLabel: nil) { p.location = l }
+        p.dateModified = Date()
+        try p.toJSON().serializedData().write(to: url, options: .atomic)
+    }
+
+    /// A transcription's `location` field when it says something (#18): not empty, and not the
+    /// web's default "Santa Cruz", which every transcription made there carries unasked.
+    nonisolated static func meaningfulLocation(_ s: String?) -> String? {
+        let t = s?.trimmingCharacters(in: .whitespaces) ?? ""
+        return t.isEmpty || t == webDefaultLocation ? nil : t
+    }
+    nonisolated static let webDefaultLocation = "Santa Cruz"
+
+    /// A transcription's location (#18): its file's own, even when cleared to nothing; only
+    /// the web's untouched default (or none at all) falls back to the label this Mac kept for
+    /// the recording before locations were saved in files.
+    nonisolated static func location(file: String?, recordingLabel: String?) -> String {
+        let t = file?.trimmingCharacters(in: .whitespaces) ?? webDefaultLocation
+        return t == webDefaultLocation ? (recordingLabel ?? "") : t
+    }
+
+    /// Each recording's location by that rule, for voice pooling and the Location menu.
+    nonisolated private static func effectiveLocations() -> [String: String] {
+        var out = readLocations()
+        let recs = readRecordingsIndex()
+        for (url, s) in summaries.all(in: folder) {
+            guard let rec = recs[url.lastPathComponent] else { continue }
+            let l = location(file: s.location, recordingLabel: out[rec])
+            out[rec] = l.isEmpty ? nil : l
+        }
+        return out
+    }
+
+    /// Where a recording on this Mac was made (room, mic, source), as labelled, or nil. This is
+    /// the label kept with the recording; a transcription's own `location` comes first (#18).
     nonisolated static func location(ofRecording rec: URL) -> String? {
         readLocations()[rec.lastPathComponent]
     }
@@ -313,14 +361,14 @@ final class LocalLibrary {
 
     /// The locations named on this Mac, for the Location menu.
     nonisolated static func locations() -> [String] {
-        Array(Set(readLocations().values)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        Array(Set(effectiveLocations().values)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
     /// Recordings on this Mac at `location` (case ignored); of `singer` too when one is given.
     nonisolated static func recordings(atLocation location: String, singer: String?) -> [URL] {
         let key = location.trimmingCharacters(in: .whitespaces).lowercased()
         guard !key.isEmpty else { return [] }
-        let index = readLocations()
+        let index = effectiveLocations()
         let pool: [URL]
         if let singer, !singer.trimmingCharacters(in: .whitespaces).isEmpty {
             pool = recordings(ofSinger: singer)

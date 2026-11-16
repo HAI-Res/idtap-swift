@@ -1,125 +1,72 @@
 import SwiftUI
 import IDTAPCore
 
-/// The right-hand panel, in labelled sections: Playback, Snapping, (Vocal), Save, Shape, and
-/// a collapsible keyboard and mouse reference.
-struct ControlBoxView: View {
-    @Bindable var document: DocumentSession
-    @AppStorage("studio.swara.idtap.keysReferenceOpen") private var keysOpen = false
+// The right-hand inspector is gone (#12). What it held now lives here:
+// - the shape tiles, octave, pluck/dampen, slope and vibrato: `SelectionShapeCard`, which pops
+//   out beside the selected trajectory;
+// - the singer's voice: `VoiceSheet` (Edit Transcription ▸ Singer's Voice…);
+// - the keys reference: `InstructionsView` (Help ▸ Keys & Mouse);
+// - Playhead Return: Transport ▸ Return Playhead on Pause; pluck/dampen for new sitar
+//   trajectories: Edit Transcription.
+// Loop, Back to Start and Save are in the control bar; the magnets in the editor bar's Snap;
+// Add Recording in the File menu. Uniform Vowel was never connected and is dropped.
 
-    private var isVocal: Bool {
-        document.piece?.tracks.contains(where: { $0.instrument == .vocalMale || $0.instrument == .vocalFemale }) == true
-    }
+/// The shape card: pops out next to the one selected trajectory in Select.
+struct SelectionShapeCard: View {
+    @Bindable var document: DocumentSession
+    static let width: CGFloat = 212
 
     var body: some View {
-        let _ = PerfBodies.hit("ControlBoxView")
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                section("Playback")
-                row("Loop", isOn: $document.loopEnabled)
-                    .tip("Repeat the loop region while playing; play starts at its start. Drag along the ruler to set the region.")
-                row("Playhead Return", isOn: $document.playheadReturn)
-                    .tip("When you pause, the playhead jumps back to where you pressed play.")
-                Button("Back to Start") { document.seek(to: 0) }
-                    .buttonStyle(WebButtonStyle())
-                    .tip("Move the playhead to the beginning of the piece")
-
-                section("Snapping")
-                row("Meter Magnet", isOn: $document.meterMagnet)
-                    .tip("Arrow-key nudges of a selected point in time snap to the meter's pulses.")
-                row("Sargam Magnet", isOn: $document.sargamMagnet)
-                    .tip("Dragged or nudged points snap to the raga's notes.")
-
-                if isVocal {
-                    section("Vocal")
-                    row("Uniform Vowel", isOn: $document.uniformVowel)
-                        .tip("Not connected in this app yet: switching it has no effect.")
-                }
-
-                if document.localFileURL != nil {
-                    section("Recording")
-                    HStack(spacing: 8) {
-                        Text(document.recordingFileName ?? "None")
-                            .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
-                            .lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        #if os(macOS)
-                        if document.recordingFileName == nil {
-                            Button("Add…") {
-                                if let url = RecordingPicker.choose() { Task { await document.addRecording(from: url) } }
-                            }
-                            .buttonStyle(WebButtonStyle())
-                            .tip("Choose an audio file on this Mac to play with this transcription; it is copied in beside it (File ▸ Add Recording…). It can't be replaced afterwards.")
-                        }
-                        #endif
-                    }
-                    .padding(.trailing, 4)
-                    #if os(macOS)
-                    if isVocal, document.recordingFileName != nil { voiceRows }
-                    #endif
-                }
-
-                section("Save")
-                HStack(spacing: 8) {
-                    Button("Save") { Task { await document.save() } }
-                        .buttonStyle(WebButtonStyle())
-                        .disabled(!document.canSave)
-                        .tip("Save your edits to swara.studio (⌘S)")
-                    saveStatus
-                }
-                .tip(document.localFileURL != nil
-                      ? "Save writes your edits back to the file on this Mac (⌘S)."
-                      : "Save sends your edits to swara.studio (⌘S). Edits are also kept as a draft on this Mac.")
-
-                section("Shape")
-                TrajSelectPanelView(document: document)
-
-                Divider().background(WebTheme.hairline).padding(.top, 6)
-                DisclosureGroup(isExpanded: $keysOpen) {
-                    InstructionsView().padding(.top, 4)
-                } label: {
-                    Text("Keys & Mouse").font(WebTheme.font(11, weight: .semibold)).foregroundStyle(WebTheme.secondaryText)
-                }
-            }
+        let _ = PerfBodies.hit("SelectionShapeCard")
+        TrajSelectPanelView(document: document, compact: true)
             .padding(8)
-        }
-        .background(WebTheme.panel)
-        .foregroundStyle(WebTheme.text)
-        .tint(WebTheme.controlTint)
+            .frame(width: Self.width)
+            .background(WebTheme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(WebTheme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
+            .foregroundStyle(WebTheme.text)
+            .tint(WebTheme.controlTint)
+            .font(WebTheme.font())
     }
 
-    /// One short line: what state the piece is in with respect to saving.
-    @ViewBuilder private var saveStatus: some View {
-        if document.localFileURL != nil {
-            Text(document.isDirty ? "Unsaved changes (⌘S saves to this Mac)" : "Saved on this Mac")
-                .font(WebTheme.font(11)).foregroundStyle(document.isDirty ? WebTheme.text : WebTheme.secondaryText)
-        } else if document.isDirty, document.canSave {
-            Label("Unsaved changes", systemImage: "circle.fill")
-                .labelStyle(StatusLabelStyle(color: Color(red: 0.95, green: 0.6, blue: 0.2)))
-        } else if !document.canSave {
-            Text(DemoPiece.isDemo(document.summary.id) || document.summary.id.hasPrefix("local:")
-                 ? "Can't be saved (not on swara.studio)" : "Read-only for you")
-                .font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
-        } else if !document.loadedDateModifiedText.isEmpty {
-            Text("Saved \(document.loadedDateModifiedText)").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
-        } else {
-            Text("Not saved yet").font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
+    /// Where the card goes in a plot of `bounds`, for a trajectory drawn in `traj` (view
+    /// coordinates, y down): below it, else above, else beside it; always inside the plot.
+    static func origin(for traj: CGRect, card: CGSize, in bounds: CGRect) -> CGPoint {
+        let gap: CGFloat = 14, edge: CGFloat = 6
+        func clampX(_ x: CGFloat) -> CGFloat { min(max(x, bounds.minX + edge), max(bounds.minX + edge, bounds.maxX - card.width - edge)) }
+        func clampY(_ y: CGFloat) -> CGFloat { min(max(y, bounds.minY + edge), max(bounds.minY + edge, bounds.maxY - card.height - edge)) }
+        let x = clampX(traj.midX - card.width / 2)
+        if traj.maxY + gap + card.height <= bounds.maxY - edge { return CGPoint(x: x, y: traj.maxY + gap) }
+        if traj.minY - gap - card.height >= bounds.minY + edge { return CGPoint(x: x, y: traj.minY - gap - card.height) }
+        // Neither fits: beside it, on the side with more room.
+        let right = bounds.maxX - traj.maxX >= traj.minX - bounds.minX
+        return CGPoint(x: clampX(right ? traj.maxX + gap : traj.minX - gap - card.width), y: clampY(traj.midY - card.height / 2))
+    }
+}
+
+#if os(macOS)
+/// Edit Transcription ▸ Singer's Voice…: the voice controls that were in the inspector.
+struct VoiceSheet: View {
+    @Bindable var document: DocumentSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Singer's Voice").font(.headline)
+            voiceRows
+            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
         }
+        .padding(16)
+        .frame(width: 440)
     }
 
-    #if os(macOS)
     /// The voice: IDTAP's Klatt voice moved toward the singer by a voice preset (two-pass Klatt
     /// predictor, HAI-Res/autotranscribe-synth-loss), made on this Mac — from all recordings of
     /// the transcription's Singer pooled, or from this recording alone when it has no singer.
     @ViewBuilder private var voiceRows: some View {
-        LabelField(title: "Singer", value: document.singer, known: LocalLibrary.singers(),
-                   help: "Who sings in this recording. Transcriptions with the same singer share open phase and bandwidth, made from all their recordings together.") {
-            document.setSinger($0)
-        }
-        LabelField(title: "Location", value: document.location, known: LocalLibrary.locations(),
-                   help: "Where this recording was made: room, mic or source (e.g. \"Memorial Dr\", \"AIR broadcast\"). Tilt and vocal-tract scale follow the recording chain more than the singer, so they are made from the singer's recordings at this location only.") {
-            document.setLocation($0)
-        }
+        // Singer and Location are the whole transcription's labels now (#18): File ▸
+        // Transcription Info… (⌘I) sets them, and the window title shows them.
         let whose: String = {
             switch document.voiceSource {
             case .pooled(let singer, let location):
@@ -146,19 +93,10 @@ struct ControlBoxView: View {
                 .buttonStyle(WebButtonStyle())
                 .disabled(document.voiceMaker.isRunning)
                 .help(document.singer.isEmpty && document.location.isEmpty
-                      ? "Makes a voice from this recording alone (after removing hum). Give the transcription a Singer (and Location) to pool their recordings on this Mac: a short take alone gives a rough voice. Uses Jon Myers' two-pass Klatt predictor."
+                      ? "Makes a voice from this recording alone (after removing hum). Give the transcription a Singer (and Location) in File ▸ Transcription Info… (⌘I) to pool their recordings on this Mac: a short take alone gives a rough voice. Uses Jon Myers' two-pass Klatt predictor."
                       : "Makes the voice from recordings on this Mac (after removing hum): open phase and bandwidth from \(document.singer.isEmpty ? "-" : "all \(n) of \(document.singer)'s"), tilt and tract from \(document.location.isEmpty ? "the same" : "the \(m) at \(document.location)"). About 2 minutes of singing or more each gives a steady voice. Uses Jon Myers' two-pass Klatt predictor.")
         }
         .padding(.trailing, 4)
-    }
-    #endif
-
-    private func section(_ title: String) -> some View {
-        Text(title.uppercased())
-            .font(WebTheme.font(10, weight: .semibold))
-            .kerning(0.6)
-            .foregroundStyle(WebTheme.secondaryText)
-            .padding(.top, 8)
     }
 
     private func row(_ label: String, isOn: Binding<Bool>) -> some View {
@@ -170,15 +108,18 @@ struct ControlBoxView: View {
         .padding(.trailing, 4)
     }
 }
+#endif
 
-/// A small coloured dot before a short status text.
-private struct StatusLabelStyle: LabelStyle {
-    let color: Color
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 4) {
-            configuration.icon.font(.system(size: 7)).foregroundStyle(color)
-            configuration.title.font(WebTheme.font(11)).foregroundStyle(WebTheme.text)
+/// Help ▸ Keys & Mouse.
+struct KeysReferenceSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            InstructionsView()
+            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
         }
+        .padding(16)
+        .frame(width: 460)
     }
 }
 
@@ -186,6 +127,8 @@ private struct StatusLabelStyle: LabelStyle {
 /// pluck / dampen / grouped checkboxes for the selection.
 struct TrajSelectPanelView: View {
     @Bindable var document: DocumentSession
+    /// In the pop-out card: no name line for the selected trajectory (it is right there).
+    var compact = false
     @State private var hoveredShape: Int?
 
     private var shapes: [Int] {
@@ -196,6 +139,11 @@ struct TrajSelectPanelView: View {
         return m.instrumentation[document.editingTrack].possibleTrajectoryIDs
     }
 
+    /// " (key 3)" for the first eight tiles (Edit Transcription ▸ Shape).
+    private func shapeKey(_ id: Int) -> String {
+        shapes.firstIndex(of: id).flatMap { $0 < 8 ? " (key \($0 + 1))" : nil } ?? ""
+    }
+
     private var isSitar: Bool {
         document.piece?.tracks.first(where: { $0.id == document.editingTrack })?.instrument == .sitar
     }
@@ -204,7 +152,7 @@ struct TrajSelectPanelView: View {
         let _ = PerfBodies.hit("TrajSelectPanelView")
         // The highlighted tile: the selected trajectory's shape, else the shape new trajectories
         // are drawn with.
-        let current = document.selectedTrajectory?.id ?? document.drawShapeID
+        let current = (document.shapePickRetypes ? document.selectedTrajectory?.id : nil) ?? document.drawShapeID
         VStack(alignment: .leading, spacing: 6) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 1), count: 4), spacing: 1) {
                 ForEach(shapes, id: \.self) { id in
@@ -212,13 +160,12 @@ struct TrajSelectPanelView: View {
                         .aspectRatio(1, contentMode: .fit)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            document.drawShapeID = id
-                            if document.editMode == .select, !document.selection.isEmpty { document.retypeSelected(to: id) }
+                            document.pickShape(id)
                         }
                         .onHover { inside in
                             if inside { hoveredShape = id } else if hoveredShape == id { hoveredShape = nil }
                         }
-                        .tip("\(Trajectory.names[id]). Click: new trajectories are drawn with this curve; in Select mode it also changes the selected trajectory's shape.")
+                        .tip("\(Trajectory.names[id])\(shapeKey(id)). Click: new trajectories are drawn with this curve; in Select mode it also gives the selected trajectory this shape and lets you drag its dots.")
                 }
             }
             // The name of the hovered tile, else the highlighted one.
@@ -230,10 +177,12 @@ struct TrajSelectPanelView: View {
                     .lineLimit(1)
             }
             if let traj = document.selectedTrajectory {
-                Text(traj.name).font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText)
+                if !compact { Text(traj.name).font(WebTheme.font(11)).foregroundStyle(WebTheme.secondaryText) }
                 HStack {
                     Button("↑") { document.shiftSelectedOctave(1) }.buttonStyle(WebButtonStyle())
+                        .tip("Octave up")
                     Button("↓") { document.shiftSelectedOctave(-1) }.buttonStyle(WebButtonStyle())
+                        .tip("Octave down")
                     Spacer()
                     if isSitar {
                         Toggle("Pluck", isOn: Binding(get: { traj.articulations["0.00"]?.name == "pluck" },
@@ -320,7 +269,7 @@ struct InstructionsView: View {
             Text("Editor").font(.headline)
             Group {
                 Text("Mode tiles (⌘1–⌘5): Select, Draw a series of points (⏎ commits), Phrases (divisions), Meter, Chikari. Drag along the ruler to set the loop.")
-                Text("Click a trajectory to select it; shift-drag a box; drag its dots (applied on release); ←→ nudge the selected dot, ↑↓ pitch, ⇧ snaps to the raga, ⌥ ×5.")
+                Text("Click a trajectory to select it, or drag a box on empty space; its shape card pops out beside it. Press a shape (or 1–8) to edit it: then drag its dots (applied on release); ←→ nudge the selected dot, ↑↓ pitch, ⇧ snaps to the raga, ⌥ ×5.")
                 Text("Right-click trajectories, divisions and chikaris for the full menus. ⌘Z undo, ⌘C/⌘V copy and paste at the playhead, ⌘S save.")
                 Text("Nothing on screen slides: while playing the playhead steps a second at a time, and the view jumps when it leaves. While paused, a line marks the playhead's exact time.")
             }
@@ -328,39 +277,3 @@ struct InstructionsView: View {
         }
     }
 }
-
-#if os(macOS)
-/// A label typed or picked from those already used on this Mac (Singer, Location). Return or
-/// leaving the field applies it.
-private struct LabelField: View {
-    let title: String
-    let value: String
-    let known: [String]
-    let help: String
-    let apply: (String) -> Void
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title).font(WebTheme.font(11)).foregroundStyle(WebTheme.text).frame(width: 52, alignment: .leading)
-            TextField("Name", text: $text)
-                .textFieldStyle(.roundedBorder).font(WebTheme.font(11))
-                .focused($focused)
-                .onSubmit { apply(text) }
-                .onChange(of: focused) { _, f in if !f { apply(text) } }
-            if !known.isEmpty {
-                Menu {
-                    ForEach(known, id: \.self) { name in Button(name) { text = name; apply(name) } }
-                } label: { Image(systemName: "chevron.down") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("One already used on this Mac")
-            }
-        }
-        .padding(.trailing, 4)
-        .help(help)
-        .onAppear { text = value }
-        .onChange(of: value) { _, v in if !focused { text = v } }
-    }
-}
-#endif

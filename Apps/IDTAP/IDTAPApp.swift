@@ -44,7 +44,6 @@ struct EditorCommands: Commands {
     let app: AppModel
     @FocusedValue(\.windowModel) private var window
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(Inspector.storageKey) private var inspectorShown = true
     private var document: DocumentSession? { window?.document }
 
     var body: some Commands {
@@ -101,9 +100,9 @@ struct EditorCommands: Commands {
                 Button("Sign In…") { Task { await app.signIn() } }
             }
         }
-        CommandGroup(after: .toolbar) {
-            Toggle("Show Inspector", isOn: $inspectorShown)
-                .keyboardShortcut("0", modifiers: [.command, .option])
+        CommandGroup(after: .help) {
+            Button("Keys & Mouse") { document?.showKeysReference = true }
+                .disabled(document == nil)
         }
         CommandMenu("Go") {
             Button(window?.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await window?.goBack() } }
@@ -130,6 +129,9 @@ struct EditorCommands: Commands {
             Button("Save") { Task { await document?.save() } }
                 .keyboardShortcut("s", modifiers: [.command])
                 .disabled(!(document?.canSave ?? false))
+            Button("Transcription Info…") { document?.showInfo = true }
+                .keyboardShortcut("i", modifiers: [.command])
+                .disabled(document?.isEditable != true)
             Divider()
             Button((window?.deleteOpenPieceVerb ?? "Move to Trash") + "…") { window?.confirmDeleteOpenPiece = true }
                 .disabled(window?.deleteOpenPieceVerb == nil)
@@ -154,6 +156,14 @@ struct EditorCommands: Commands {
                 .keyboardShortcut("a", modifiers: [.command])
         }
         CommandMenu("Edit Transcription") {
+            // Several transcriptions in one file, as tracks (#17).
+            Button("Add Empty Track…") { document?.showAddTrack = true }
+                .disabled(document?.isEditable != true)
+            Button("Transcribe into New Track…") { document?.showModelTrack = true }
+                .disabled(document?.isEditable != true || document?.transcribableRecording == nil)
+            Button("Delete Track…") { document?.showDeleteTrack = true }
+                .disabled(document?.isEditable != true || (document?.barTracks.count ?? 0) < 2)
+            Divider()
             Button("Commit Drawn Points") { TextFocus.route(text: { $0.insertNewline(nil) }) { document?.commitPendingPoints() } }
                 .keyboardShortcut(.return, modifiers: [])
                 .disabled((document?.pendingPoints.count ?? 0) < 2)
@@ -167,6 +177,16 @@ struct EditorCommands: Commands {
             Button("Insert Fixed Left") { document?.insertFixed(left: true) }
             Button("Insert Fixed Right") { document?.insertFixed(left: false) }
             Divider()
+            Menu("Shape") {
+                let shapes = document?.editingTrackShapes ?? Instrument.vocalM.possibleTrajectoryIDs
+                ForEach(Array(shapes.prefix(8).enumerated()), id: \.offset) { i, id in
+                    let key = Character("\(i + 1)")
+                    Button(Trajectory.names[id]) { TextFocus.route(text: { TextFocus.type(String(key), into: $0) }) { document?.chooseShape(number: i + 1) } }
+                        .keyboardShortcut(KeyEquivalent(key), modifiers: [])
+                }
+            }
+            .disabled(document?.isEditable != true)
+            Divider()
             Button("Slope Up (⌥→ / ⌥↑ with a trajectory)") { document?.nudgeSelectedSlope(up: true) }
             Button("Slope Down (⌥← / ⌥↓ with a trajectory)") { document?.nudgeSelectedSlope(up: false) }
             Divider()
@@ -179,6 +199,15 @@ struct EditorCommands: Commands {
             Divider()
             Button("Edit Tradition…") { document?.showTradition = true }
                 .disabled(!(document?.canEditTradition ?? false))
+            #if os(macOS)
+            Button("Singer's Voice…") { document?.showVoice = true }
+                .disabled(document?.canMakeVoice != true)
+            #endif
+            if document?.editingTrackIsSitar == true, let d = document {
+                Divider()
+                Toggle("New Trajectories Start with a Pluck", isOn: Binding(get: { d.drawPluck }, set: { d.drawPluck = $0 }))
+                Toggle("New Trajectories End with a Dampen", isOn: Binding(get: { d.drawDampen }, set: { d.drawDampen = $0 }))
+            }
             Divider()
             Button("Escape: Clear Selection, Back to Select") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.escapeKey() } }
                 .keyboardShortcut(.escape, modifiers: [])
@@ -187,6 +216,9 @@ struct EditorCommands: Commands {
             Button(document?.isPlaying == true ? "Pause" : "Play") { TextFocus.route(text: { TextFocus.type(" ", into: $0) }) { document?.togglePlay() } }
                 .keyboardShortcut(.space, modifiers: [])
                 .disabled(document == nil)
+            Toggle("Return Playhead on Pause", isOn: Binding(get: { document?.playheadReturn ?? false }, set: { document?.playheadReturn = $0 }))
+                .disabled(document == nil)
+            Divider()
             Button("Back 15 s") { TextFocus.route(text: { $0.moveToLeftEndOfLine(nil) }) { document?.nudge(by: -15) } }
                 .keyboardShortcut(.leftArrow, modifiers: [.command])
                 .disabled(document == nil)
@@ -341,6 +373,53 @@ struct RootView: View {
         await window.open(item.summary); await waitReady()
         check("reopened, it plays its recording again (\(window.document?.recordingFileName ?? "-"))",
               window.document?.recordingFileName != nil && abs((window.document?.recordingDuration ?? 0) - 24) < 0.1)
+        // #18: Transcription Info — title, singer, location as one edit, saved in the file.
+        if let d = window.document, let rec = LocalLibrary.recordingURL(for: item.url) {
+            check("a new file's location counts as unset (\(d.piece?.model?.location ?? "-") → \"\(d.location)\")", d.location.isEmpty)
+            window.document?.showInfo = true
+            try? await Task.sleep(for: .milliseconds(600))
+            check("⌘I shows the Transcription Info sheet", window.nsWindow?.attachedSheet != nil)
+            if let out = ProcessInfo.processInfo.environment["IDTAP_INFO_SNAPSHOT"], let v = window.nsWindow?.attachedSheet?.contentView,
+               let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+            }
+            window.document?.showInfo = false
+            try? await Task.sleep(for: .milliseconds(400))
+            let undoBefore = d.undoTitle
+            d.setInfo(title: "Scripted renamed", singer: "Test Singer", location: "Test Room")
+            check("one undoable edit (\(d.undoTitle))", d.undoTitle == "Undo Transcription info" && undoBefore != d.undoTitle)
+            check("the window title and subtitle follow (\(d.displayTitle) — \(d.subtitle(currentUserID: nil)))",
+                  d.displayTitle == "Scripted renamed" && d.subtitle(currentUserID: nil) == "Yaman · Test Singer · Test Room")
+            await d.save()
+            let f = (try? Data(contentsOf: item.url)).flatMap { try? JSONValue.parse($0) }.map { Piece.fromJSON($0) }
+            check("⌘S saves them in the file (\(f?.title ?? "-"), \(f?.soloist ?? "-"), \(f?.location ?? "-"))",
+                  f?.title == "Scripted renamed" && f?.soloist == "Test Singer" && f?.location == "Test Room")
+            app.local.reload()
+            let row = app.local.items.first { $0.url == item.url }
+            check("the library shows them (\(row?.summary.title ?? "-"), \(row?.summary.soloist ?? "-"), \(row?.summary.location ?? "-"))",
+                  row?.summary.title == "Scripted renamed" && row?.summary.soloist == "Test Singer" && row?.summary.location == "Test Room")
+            check("voice pooling finds the recording at that location",
+                  LocalLibrary.recordings(atLocation: "test room", singer: "Test Singer").contains { $0.lastPathComponent == rec.lastPathComponent }
+                  && LocalLibrary.locations().contains("Test Room"))
+            d.undo()
+            check("undo restores all three (\(d.displayTitle), \"\(d.singer)\", \"\(d.location)\")",
+                  d.displayTitle != "Scripted renamed" && d.singer.isEmpty && d.location.isEmpty)
+            d.redo()
+            d.setInfo(location: "")
+            check("a location cleared to nothing stays cleared (\"\(d.location)\")", d.location.isEmpty)
+            d.undo()
+            // Right-click: the canvas and the ruler offer it; the item shows the sheet.
+            let canvasItem = d.contextMenu(trajectory: nil, marker: nil, time: 50, logFreq: log2(220)).first { $0.title.hasPrefix("Transcription Info") }
+            let rulerItem = d.rulerMenu(time: 50, tolerance: 0.1).first { $0.title.hasPrefix("Transcription Info") }
+            check("right-clicking the canvas or the ruler offers Transcription Info…", canvasItem != nil && rulerItem != nil)
+            canvasItem?.action()
+            try? await Task.sleep(for: .milliseconds(600))
+            check("and it shows the sheet", window.nsWindow?.attachedSheet != nil && d.showInfo)
+            d.showInfo = false
+            try? await Task.sleep(for: .milliseconds(400))
+            await d.save()          // leave it as saved, so the next file opens in this window
+        } else { check("#18: the reopened file has its recording", false) }
         // 3. With a recording from the start: the recording's length.
         await window.showLibrary()
         guard let withAudio = try? app.local.createTranscription(title: "Scripted with audio", ragaName: "Bhairavi", fundamental: 233,
@@ -351,6 +430,16 @@ struct RootView: View {
               abs((d2?.piece?.model?.durTot ?? 0) - 24) < 0.1 && d2?.recordingFileName != nil)
         check("raga and Sa as asked (\(d2?.piece?.model?.raga.name ?? "-"), \(d2?.piece?.model?.raga.fundamental ?? -1))",
               d2?.piece?.model?.raga.name == "Bhairavi" && abs((d2?.piece?.model?.raga.fundamental ?? 0) - 233) < 1e-6)
+        // #18: the library's right-click Transcription Info… on a file no window has open.
+        do {
+            try LocalLibrary.setInfo(of: item.url, title: "From the library", singer: "Lib Singer", location: "Lib Room")
+            app.local.reload()
+            let r = app.local.items.first { $0.url == item.url }?.summary
+            let f = (try? Data(contentsOf: item.url)).flatMap { try? JSONValue.parse($0) }.map { Piece.fromJSON($0) }
+            check("the library's Transcription Info writes the closed file (\(r?.title ?? "-"), \(r?.soloist ?? "-"), \(r?.location ?? "-"))",
+                  r?.title == "From the library" && r?.soloist == "Lib Singer" && r?.location == "Lib Room"
+                  && f?.phraseGrid.first?.first?.trajectories.contains { $0.id == 1 } == true)
+        } catch { check("the library's Transcription Info writes the closed file (\(error))", false) }
         exit(ok ? 0 : 1)
     }
 
@@ -748,6 +837,7 @@ struct RootView: View {
         }
         check("Sa is the estimate (\(doc?.piece?.model?.raga.fundamental ?? -1))",
               abs((doc?.piece?.model?.raga.fundamental ?? 0) - (t.tonicHz ?? -1)) < 0.05)
+        if let d = doc { await multiTrackChecks(d, item: item, check: check) }
         // Cancel partway.
         let c = ModelTranscriber()
         c.start(audio: audio, title: "Scripted cancel", raga: "Bilawal", female: false, tonic: 146)
@@ -758,6 +848,86 @@ struct RootView: View {
         app.local.reload()
         check("and adds nothing", app.local.items.count == before + 1)
         exit(ok ? 0 : 1)
+    }
+
+    /// #17: a hand track and a model track in the transcription just made (part of IDTAP_TRANSCRIBE_TEST).
+    @MainActor static func multiTrackChecks(_ d: DocumentSession, item: LocalLibrary.Item, check: (String, Bool) -> Void) async {
+        guard let sa = d.piece?.model?.raga.fundamental else { check("multi-track: the transcription is open", false); return }
+        // Add Empty Track, then draw into it.
+        d.addEmptyTrack(title: "Hand")
+        check("Add Empty Track adds track 2 and switches to it (\(d.piece?.model?.instrumentation.count ?? 0) tracks, editing \(d.editingTrack + 1))",
+              d.piece?.model?.instrumentation.count == 2 && d.editingTrack == 1 && d.piece?.model?.trackTitles.last == "Hand")
+        let lf = log2(sa)
+        d.applyEdit("Draw", track: 1) { _ = try $0.insertTrajectory(track: 1, points: [TrajectoryPoint(time: 2, logFreq: lf), TrajectoryPoint(time: 3, logFreq: lf + 0.25)], id: 1) }
+        let handSung = d.piece?.model?.phraseGrid[1].flatMap(\.trajectories).filter { $0.id != 12 }.count ?? 0
+        check("drawing goes into the hand track (\(handSung) sung)", handSung == 1)
+        d.renameTrack(1, title: "Hand (renamed)")
+        check("Rename Track renames it in the bar (\(d.barTracks.map(\.name)))", d.barTracks.last?.name == "Hand (renamed)")
+        d.undo()
+        check("undo restores the title", d.barTracks.last?.name == "Hand")
+        // Shape keys 1–8 (vocal tiles: Fixed, Bend: Simple, …, Vibrato).
+        d.chooseShape(number: 3)
+        check("key 3 picks the third shape for drawing (\(Trajectory.names[d.drawShapeID]))", d.drawShapeID == 2)
+        d.chooseShape(number: 8)
+        check("key 8 picks Vibrato", d.drawShapeID == 13)
+        if let hand = d.piece?.display.trajectories.first(where: { $0.track == 1 && !$0.isSilent }) {
+            d.editMode = .select
+            d.selection = [hand.id]
+            d.chooseShape(number: 4)
+            check("with a trajectory selected, key 4 changes its shape (\(d.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))",
+                  d.selectedTrajectory?.id == 3)
+            // #12: as in the bar and the panel, the key also puts it in edit, so its dots drag.
+            check("key 4 also puts it in edit (\(d.editingTrajectoryID == hand.id))", d.editingTrajectoryID == hand.id)
+            d.undo(); d.selection = []
+        } else { check("the hand track's trajectory is drawn", false) }
+        d.chooseShape(number: 2)
+        // Transcribe into New Track, as the sheet does it.
+        guard let audio = d.transcribableRecording else { check("multi-track: the recording can be transcribed", false); return }
+        let t = ModelTranscriber()
+        t.start(audio: audio, title: "Model", raga: d.piece?.model?.raga.name ?? "", female: false, tonic: sa)
+        while t.isRunning { try? await Task.sleep(for: .milliseconds(200)) }
+        guard case .finished(let out) = t.state else { check("multi-track: the model finishes (\(t.state))", false); return }
+        _ = try? ModelTranscriber.dividePhrases(file: out, at: t.phraseDivisions)
+        guard let added = try? d.addModelTrack(from: out) else { check("Transcribe into New Track adds the model's track", false); return }
+        let runDir = try? ModelOutputStore.save(piece: out, decoded: t.decodedURL(for: out), transcription: item.url, track: added.index,
+                                                importedTrack: added.phrases, audio: audio, audioID: nil, provenance: t.provenance,
+                                                phraseDivisions: t.phraseDivisions, title: "multi-track check")
+        try? FileManager.default.removeItem(at: out.deletingLastPathComponent())
+        let m = d.piece?.model
+        let modelSung = m.map { $0.phraseGrid[added.index].flatMap(\.trajectories).filter { $0.id != 12 }.count } ?? 0
+        check("Transcribe into New Track adds track 3 \"Model\" and switches to it (\(modelSung) sung, \(m?.phraseGrid[added.index].count ?? 0) phrases)",
+              added.index == 2 && d.editingTrack == 2 && m?.trackTitles == ["", "Hand", "Model"] && modelSung > 10
+              && (m?.phraseGrid[2].count ?? 0) > 1)
+        // Delete Track: take the hand track out, then undo.
+        d.mutedTracks = [2]
+        d.deleteTrack(1)
+        check("Delete Track takes track 2 out; the model track moves up and keeps its mute (\(d.barTracks.map(\.name)), editing \(d.editingTrack + 1), muted \(d.mutedTracks.sorted()))",
+              d.barTracks.map(\.name) == ["Vocal (M)", "Model"] && d.editingTrack == 1 && d.mutedTracks == [1] && d.piece?.model?.validate() == [])
+        d.undo(); d.mutedTracks = []; d.editingTrack = 2
+        check("undo brings it back", d.barTracks.map(\.name) == ["Vocal (M)", "Hand", "Model"])
+        check("the model track used this transcription's Sa (\(t.tonicHz ?? -1) vs \(sa))", !t.tonicEstimated && abs((t.tonicHz ?? 0) - sa) < 0.05)
+        check("tracks 1 and 2 are unchanged by it", m?.phraseGrid[1].flatMap(\.trajectories).filter { $0.id != 12 }.count == 1)
+        check("the piece is consistent (\(m?.validate().first ?? "no problems"))", m?.validate().isEmpty == true)
+        d.undo()
+        check("Undo removes the model track (\(d.piece?.model?.instrumentation.count ?? 0) tracks, editing \(d.editingTrack + 1))",
+              d.piece?.model?.instrumentation.count == 2 && d.editingTrack <= 1)
+        d.redo()
+        d.editingTrack = 2
+        await d.save()
+        let onDisk = (try? Data(contentsOf: item.url)).flatMap { try? JSONValue.parse($0) }.map { Piece.fromJSON($0) }
+        check("after ⌘S the file has all three tracks (\(onDisk?.trackTitles ?? []))",
+              onDisk?.instrumentation.count == 3 && onDisk?.trackTitles == ["", "Hand", "Model"] && onDisk?.validate().isEmpty == true)
+        // The kept run names its track, and the track as added equals the saved file's track.
+        if let runDir,
+           let prov = (try? Data(contentsOf: runDir.appendingPathComponent("provenance.json"))).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
+           let kept = (try? Data(contentsOf: runDir.appendingPathComponent("imported_track.json"))).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? NSArray,
+           let file = (try? Data(contentsOf: item.url)).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
+           let grid = file["phraseGrid"] as? [Any], grid.count > 2 {
+            check("the model track's run is kept as track 3, and matches the saved track (\(prov["kind"] ?? "-"))",
+                  prov["track"] as? Int == 2 && prov["kind"] as? String == "track" && kept.isEqual(grid[2]))
+        } else {
+            check("the model track's run is kept with its track", false)
+        }
     }
 
     /// See IDTAP_DOT_SWEEP.
@@ -779,15 +949,15 @@ struct RootView: View {
         var dead = 0, total = 0
         func points() -> [SIMDPoint] { doc.piece?.display.trajectories.first { $0.id == tid }?.points ?? [] }
         for shape in ids {
-            doc.selectTrajectory(tid, extend: false)
+            doc.selectTrajectory(tid, extend: false); doc.editSelected()
             doc.retypeSelected(to: shape)
-            doc.selectTrajectory(tid, extend: false)
-            let handles = doc.dragHandles
+            doc.selectTrajectory(tid, extend: false); doc.editSelected()
+            let handles = doc.dragHandles.filter { !$0.isOrientation }
             var line = "sweep: shape \(shape) (\(Trajectory.names[shape])) \(handles.count) dots:"
             for h in handles {
                 let span = (handles.last!.time - handles.first!.time)
                 for (name, dt, dlf) in [("up", 0.0, 0.08), ("down", 0.0, -0.08), ("left", -span * 0.1, 0.0), ("right", span * 0.1, 0.0)] {
-                    doc.selectTrajectory(tid, extend: false)
+                    doc.selectTrajectory(tid, extend: false); doc.editSelected()
                     let before = points()
                     doc.lastEditMessage = nil
                     doc.endHandleDrag(h, time: h.time + dt, logFreq: h.logFreq + dlf)
@@ -888,7 +1058,188 @@ struct RootView: View {
         exit(ok ? 0 : 1)
     }
 
-    // IDTAP_NUMBER_TEST: the inspector's number boxes. A trajectory
+    // IDTAP_DRAW_TEST=1 (issue #12): see the comment at its call. Its own function so the
+    // launch closure stays within the type checker's budget.
+    /// DRAW test: pull the next trajectory from a free end dot.
+    @MainActor static func drawFromEndStep(doc: DocumentSession, mouse: (NSEvent.EventType, CGPoint) -> Void, pt: (Double, Double) -> CGPoint,
+                                           sounding: () -> Int, check: (Bool, String) -> Void, n0: Int, t0: Double, t1: Double, lf: Double) async {
+        let tm = (t0 + t1) / 2, top = lf + 0.2
+        mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf))
+        mouse(.leftMouseDown, pt(tm, top)); mouse(.leftMouseUp, pt(tm, top))
+        try? await Task.sleep(for: .milliseconds(300))
+        let anchor = doc.drawAnchors.min { abs($0.t - tm) < abs($1.t - tm) }
+        check(sounding() == n0 + 1 && anchor.map { abs($0.t - tm) < 0.01 } == true, "a drawn trajectory's end is a free end dot (\(doc.drawAnchors.count))")
+        guard let a = anchor else { return }
+        mouse(.leftMouseDown, pt(a.t, a.lf))
+        for i in 1...12 {
+            let u = Double(i) / 12
+            mouse(.leftMouseDragged, pt(a.t + (t1 - a.t) * u, a.lf - 0.25 * u + 0.02 * sin(u * 9)))
+        }
+        mouse(.leftMouseUp, pt(t1, a.lf - 0.25))
+        try? await Task.sleep(for: .milliseconds(300))
+        let next = doc.selectedTrajectory
+        let loc = next.flatMap { n in doc.piece?.model?.location(ofTrajectory: n.uniqueId) }
+        let start = loc.flatMap { doc.piece?.model?.absoluteStart(of: $0) }
+        check(sounding() == n0 + 2 && start.map { abs($0 - a.t) < 1e-6 } == true
+              && next.map { abs($0.logFreqs[0] - a.lf) < 0.01 } == true,
+              "dragging from it draws the next trajectory, starting on that dot (\(next.map { Trajectory.names[$0.id] } ?? "-"))")
+        check(doc.undoTitle == "Undo Draw from an end", "one undo step (\(doc.undoTitle))")
+        doc.undo(); doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+        check(sounding() == n0, "⌘Z twice takes both back")
+    }
+
+    @MainActor static func drawTest(doc: DocumentSession) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        // The draw style is shared with the installed app: put it back however this ends.
+        let savedStyle = UserDefaults.standard.string(forKey: DocumentSession.drawStyleKey)
+        atexit_b {
+            if let savedStyle { UserDefaults.standard.set(savedStyle, forKey: DocumentSession.drawStyleKey) }
+            else { UserDefaults.standard.removeObject(forKey: DocumentSession.drawStyleKey) }
+            UserDefaults.standard.synchronize()
+        }
+
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(1.2))
+                guard let nsw = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let content = nsw.contentView,
+                      let model = doc.piece?.model else { log("draw: no window or model"); exit(2) }
+                func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                guard let tv = all(content).first(where: { $0 is IDTAPCanvas.TimelineView }) as? IDTAPCanvas.TimelineView else { log("draw: no timeline"); exit(2) }
+                var ok = true
+                func check(_ cond: Bool, _ what: String) { ok = ok && cond; log("draw: \(cond ? "ok  " : "FAIL") \(what)") }
+                @MainActor func mouse(_ type: NSEvent.EventType, _ q: CGPoint, clicks: Int = 1) {
+                    if let e = NSEvent.mouseEvent(with: type, location: tv.convert(q, to: nil), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: nsw.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: clicks, pressure: type == .leftMouseUp ? 0 : 1) {
+                        switch type {
+                        case .leftMouseDown: tv.mouseDown(with: e)
+                        case .leftMouseDragged: tv.mouseDragged(with: e)
+                        default: tv.mouseUp(with: e)
+                        }
+                    }
+                }
+                @MainActor func pt(_ t: Double, _ lf: Double) -> CGPoint {
+                    CGPoint(x: doc.viewport.x(forTime: t, in: tv.bounds), y: doc.viewport.y(forLogFreq: lf, in: tv.bounds))
+                }
+                @MainActor func sounding() -> Int { doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).filter { $0.id != 12 }.count ?? 0 }
+                // A silence of at least 0.45 s on track 1, brought into view.
+                var gap: (Double, Double)? = nil
+                for ph in model.phraseGrid[0] {
+                    for t in ph.trajectories where t.id == 12 && t.durTot >= 0.45 && gap == nil {
+                        let a = (ph.startTime ?? 0) + (t.startTime ?? 0)
+                        gap = (a, a + t.durTot)
+                    }
+                }
+                guard let (g0, g1) = gap else { log("draw: no silence in the piece"); exit(2) }
+                doc.viewport.timeStart = max(0, g0 - 1); doc.viewport.timeEnd = g1 + 1
+                try? await Task.sleep(for: .milliseconds(400))
+                log("draw: silence \(g0)–\(g1), view \(doc.viewport.timeStart)–\(doc.viewport.timeEnd)")
+                let t0 = g0 + 0.08, t1 = min(g1 - 0.08, t0 + 1.0)
+                let lf = (doc.viewport.logFreqMin + doc.viewport.logFreqMax) / 2
+                doc.editMode = .draw
+                doc.drawStyle = .dots
+                doc.drawShapeID = 1
+                let n0 = sounding()
+                try? await Task.sleep(for: .milliseconds(300))
+                mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf)); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.pendingPoints.count == 1 && sounding() == n0, "Dots: a click places one dot (\(doc.pendingPoints.count))")
+                check(doc.undoTitle == "Undo Dot", "Edit ▸ Undo names it (\(doc.undoTitle))")
+                doc.undo()
+                check(doc.pendingPoints.isEmpty, "⌘Z takes the dot back")
+                doc.redo()
+                check(doc.pendingPoints.count == 1, "⇧⌘Z puts it again")
+                mouse(.leftMouseDown, pt(t1, lf + 0.3)); mouse(.leftMouseUp, pt(t1, lf + 0.3)); try? await Task.sleep(for: .milliseconds(300))
+                let made = doc.selectedTrajectory
+                check(doc.pendingPoints.isEmpty && sounding() == n0 + 1 && made?.id == 1, "the second dot makes a Bend (\(made.map { Trajectory.names[$0.id] } ?? "-"))")
+                // Retyping in Draw: a shape picked right after drawing is for the next drawing;
+                // once the trajectory is clicked, a pick changes it (one undo step).
+                doc.pickShape(2)
+                check(doc.selectedTrajectory?.id == 1 && doc.drawShapeID == 2, "a pick after drawing sets the next shape, not this one")
+                let mid = pt((t0 + t1) / 2, lf + 0.15)
+                mouse(.leftMouseDown, mid); mouse(.leftMouseUp, mid); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.shapePickRetypes && doc.selection == [made?.uniqueId ?? "-"], "clicking it selects it for retyping")
+                doc.pickShape(3)
+                check(doc.selectedTrajectory?.id == 3 && sounding() == n0 + 1, "Draw: a pick changes the clicked trajectory (\(doc.selectedTrajectory.map { Trajectory.names[$0.id] } ?? "-"))")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.selectedTrajectory?.id == 1 || doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).contains { $0.uniqueId == made?.uniqueId && $0.id == 1 } == true, "⌘Z undoes the retype")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(sounding() == n0, "one ⌘Z takes the trajectory back")
+                await drawFromEndStep(doc: doc, mouse: { mouse($0, $1) }, pt: pt, sounding: sounding, check: check, n0: n0, t0: t0, t1: t1, lf: lf)
+                // Curve.
+                doc.drawStyle = .curve
+                doc.selection = []
+                try? await Task.sleep(for: .milliseconds(300))
+                mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf)); try? await Task.sleep(for: .milliseconds(200))
+                check(doc.pendingPoints.isEmpty && sounding() == n0, "Curve: a click draws nothing")
+                mouse(.leftMouseDown, pt(t0, lf))
+                for i in 1...40 {
+                    let f = Double(i) / 40
+                    mouse(.leftMouseDragged, pt(t0 + (t1 - t0) * f, lf + 0.25 * sin(f * 2 * .pi)))
+                }
+                mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
+                let curve = doc.selectedTrajectory
+                let curveID: Int = curve?.id ?? -1
+                let curvePitches: Int = curve?.pitches.count ?? 0
+                let curveMade: Bool = sounding() == n0 + 1 && curveID == 6 && (3...5).contains(curvePitches)
+                check(curveMade, "a wavy drag makes a Simple Multiple (id \(curveID), \(curvePitches) pitches)")
+                if let c = curve {
+                    let hi = c.logFreqs.max() ?? 0, lo = c.logFreqs.min() ?? 0
+                    check(hi > lf + 0.15 && lo < lf - 0.15, String(format: "it follows the line: %.2f…%.2f around %.2f", lo, hi, lf))
+                }
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(sounding() == n0, "one ⌘Z takes the curve back")
+                mouse(.leftMouseDown, pt(t0, lf))
+                for i in 1...20 { mouse(.leftMouseDragged, pt(t0 + (t1 - t0) * Double(i) / 20, lf)) }
+                mouse(.leftMouseUp, pt(t1, lf)); try? await Task.sleep(for: .milliseconds(400))
+                let levelID: Int = doc.selectedTrajectory?.id ?? -1
+                check(levelID == 0, "a level drag makes a Fixed note (id \(levelID))")
+                // Selected in Select, then into Draw: still the one a shape pick changes.
+                let fixedID = doc.selection.first ?? "-"
+                doc.editMode = .select; doc.selection = [fixedID]; doc.editMode = .draw
+                check(doc.shapePickRetypes, "Select → Draw keeps the selected trajectory's shape in the bar")
+                // Double-click in Select cuts it in two and edits the new dot.
+                doc.editMode = .select; doc.selection = []
+                try? await Task.sleep(for: .milliseconds(300))
+                let n1 = sounding()
+                let cutX = pt(t0 + (t1 - t0) * 0.5, lf)
+                mouse(.leftMouseDown, cutX); mouse(.leftMouseUp, cutX); try? await Task.sleep(for: .milliseconds(150))
+                mouse(.leftMouseDown, cutX, clicks: 2); mouse(.leftMouseUp, cutX, clicks: 2); try? await Task.sleep(for: .milliseconds(300))
+                let n2: Int = sounding()
+                let cutDot: Int = doc.selectedDot ?? -1
+                let cutOK: Bool = n2 == n1 + 1 && doc.editingTrajectoryID == fixedID && cutDot == 1
+                check(cutOK, "a double-click cuts it in two and edits the new dot (\(n1) → \(n2), dot \(cutDot))")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+                check(sounding() == n1, "one ⌘Z joins it again")
+                exit(ok ? 0 : 4)
+                #endif
+                }
+
+    /// IDTAP_PITCH_NAMES for a snapshot: returns the stored choice to put back, or nil.
+    @MainActor static func snapshotPitchNames(_ doc: DocumentSession, _ value: String?) -> PitchNotation? {
+        guard let parts = value?.split(separator: ","), let sys = parts.first.flatMap({ PitchNotation.System(rawValue: String($0)) }) else { return nil }
+        let saved = PitchNotation.stored
+        let lang = parts.count > 1 ? PitchNotation.Language(rawValue: String(parts[1])) ?? .automatic : .automatic
+        doc.pitchNotation = PitchNotation(system: sys, language: lang)
+        return saved
+    }
+
+    /// IDTAP_HIGHLIGHT_AT=t for a snapshot: the playhead at t, highlighted as if playing (silent).
+    @MainActor static func snapshotHighlight(_ doc: DocumentSession, _ value: String?) {
+        guard let t = value.flatMap(Double.init) else { return }
+        doc.highlightPreview = true
+        doc.seek(to: t)
+    }
+
+    /// IDTAP_SELECT_AT=t: select the trajectory sounding at t (how a selection looks).
+    @MainActor static func snapshotSelect(_ doc: DocumentSession, _ value: String?) {
+        guard let t = value.flatMap(Double.init), let d = doc.piece?.display else { return }
+        let hit = d.trajectories.first { tr in
+            guard !tr.isSilent, let a = tr.points.first?.t, let b = tr.points.last?.t else { return false }
+            return a <= t && t < b
+        }
+        if let hit { doc.selectTrajectory(hit.id, extend: false) }
+    }
+
+    // IDTAP_NUMBER_TEST: the shape card's number boxes. A trajectory
     // made a vibrato shows Rate / Extent / Offset boxes; scrolling over Rate steps it (Shift ×10),
     // typing a value and pressing Return sets it (clamped), ↑ while typing steps it; a sloped
     // shape's Slope box does the same. Also: the hover tooltips over the AppKit areas are
@@ -897,17 +1248,15 @@ struct RootView: View {
         func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
                 var ok = true
                 @MainActor func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("num: \(cond ? "ok  " : "FAIL") \(step)") }
-                let defaults = UserDefaults.standard
-                let hadInspector = defaults.object(forKey: Inspector.storageKey)
-                defaults.set(true, forKey: Inspector.storageKey)
-                defer { if let hadInspector { defaults.set(hadInspector, forKey: Inspector.storageKey) } else { defaults.removeObject(forKey: Inspector.storageKey) } }
+                // The number boxes are in the shape card beside the selected trajectory (#12).
+                doc.editMode = .select
                 doc.selectTrajectory(firstID, extend: false)
                 doc.retypeSelected(to: 13)
                 try? await Task.sleep(for: .milliseconds(1200))
                 guard let nsw = window.nsWindow, let content = nsw.contentView else { log("num: no window"); exit(2) }
                 func all<T: NSView>(_ type: T.Type, in v: NSView) -> [T] { ((v as? T).map { [$0] } ?? []) + v.subviews.flatMap { all(type, in: $0) } }
                 // Top to bottom: Rate, Extent, Offset.
-                log("num: selected=\(doc.selection.count) traj id=\(doc.selectedTrajectory?.id ?? -1) inspector=\(UserDefaults.standard.bool(forKey: Inspector.storageKey)) lastEdit=\(doc.lastEditMessage ?? "-") editable=\(doc.isEditable)")
+                log("num: selected=\(doc.selection.count) traj id=\(doc.selectedTrajectory?.id ?? -1) lastEdit=\(doc.lastEditMessage ?? "-") editable=\(doc.isEditable)")
                 var fields = all(ScrollableNumberField.self, in: content).sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
                 check("vibrato shows its number boxes (\(fields.map(\.stringValue)))", fields.count >= 3)
                 guard let rate = fields.first else { exit(1) }
@@ -1165,6 +1514,7 @@ struct RootView: View {
                 let titles = menu.items.map(\.title).filter { !$0.isEmpty }
                 log("del: menu: \(titles)")
                 check("the row menu has Move to Trash…", titles.contains("Move to Trash…"))
+                check("and Transcription Info… (#18)", titles.contains("Transcription Info…"))
                 let before = Set(app.local.items.map(\.url.lastPathComponent))
                 if let i = menu.items.firstIndex(where: { $0.title == "Move to Trash…" }) { menu.performActionForItem(at: i) }
                 check("it asks first (clicked Move to Trash on the prompt)", await RootView.clickPromptButton("Move to Trash", on: nsw))
@@ -1389,7 +1739,9 @@ struct RootView: View {
                             doc.pasteAtPlayhead()
                             pasteResult = "\(sounding())"
                         }
-                        log("demo: draw silence=\(sil) sounding before=\(before) after=\(after) msg=\(doc.lastEditMessage ?? "-") pasteSounding=\(pasteResult)")
+                        let msg: String = doc.lastEditMessage ?? "-"
+                        let line: String = "demo: draw silence=\(sil) sounding before=\(before) after=\(after)"
+                        log(line + " msg=" + msg + " pasteSounding=" + pasteResult)
                         doc.editMode = .select
                     } else { log("demo: draw skipped, no silence ≥ 0.3 s (\(silences))") }
                 }
@@ -1455,8 +1807,8 @@ struct RootView: View {
                 }
                 log("demo: phrases before=\(p0) afterInsert=\(p1) afterDelete=\(p2) msg=\(doc.lastEditMessage ?? "-")")
                 if let third = doc.piece?.display.trajectories.first(where: { !$0.isSilent }) {
-                    doc.selectTrajectory(third.id, extend: false)
-                    if let h = doc.dragHandles.last {
+                    doc.selectTrajectory(third.id, extend: false); doc.editSelected()
+                    if let h = doc.dragHandles.last(where: { !$0.isOrientation }) {
                         doc.endHandleDrag(h, time: h.time - 0.05, logFreq: h.logFreq + 0.1)
                         let moved = doc.dragHandles.last
                         doc.selectedDot = doc.dragHandles.count - 1
@@ -1619,18 +1971,19 @@ struct RootView: View {
                 if env["IDTAP_DRAG_MAGNET"] == "0" { doc.sargamMagnet = false }
                 log("drag: sargam magnet \(doc.sargamMagnet ? "on" : "off")")
                 dragFrameTiming(doc)
-                for (label, phraseIdx, trajIdx, dotLast, dx, dy) in [("end dot of phrase 1, trajectory 3 → right", 0, 2, true, CGFloat(40), CGFloat(0)),
+                let dragCases: [(String, Int, Int, Bool, CGFloat, CGFloat)] = [("end dot of phrase 1, trajectory 3 → right", 0, 2, true, CGFloat(40), CGFloat(0)),
                                                                      ("start dot of phrase 2, trajectory 4 → left", 1, 3, false, CGFloat(-40), CGFloat(0)),
                                                                      ("start dot of a Fixed (phrase 1, trajectory 4) → down", 0, 3, false, CGFloat(-6), CGFloat(60)),
                                                                      ("start dot of the Fixed after a silence (phrase 2, trajectory 2) → far left and down", 1, 1, false, CGFloat(-80), CGFloat(60)),
                                                                      ("start dot of a Fixed (phrase 3, trajectory 4) → straight down (pitch only)", 2, 3, false, CGFloat(0), CGFloat(60)),
-                                                                     ("end dot of a Fixed (phrase 3, trajectory 6) → straight up (pitch only)", 2, 5, true, CGFloat(0), CGFloat(-60))] {
+                                                                     ("end dot of a Fixed (phrase 3, trajectory 6) → straight up (pitch only)", 2, 5, true, CGFloat(0), CGFloat(-60))]
+                for (label, phraseIdx, trajIdx, dotLast, dx, dy) in dragCases {
                     guard let m = doc.piece?.model, m.phraseGrid[0].indices.contains(phraseIdx) else { continue }
                     let target = m.phraseGrid[0][phraseIdx].trajectories[trajIdx]
                     doc.editMode = .select
-                    doc.selectTrajectory(target.uniqueId, extend: false)
+                    doc.selectTrajectory(target.uniqueId, extend: false); doc.editSelected()
                     try? await Task.sleep(for: .milliseconds(500))
-                    let handles = doc.dragHandles
+                    let handles = doc.dragHandles.filter { !$0.isOrientation }
                     guard let h = dotLast ? handles.last : handles.first else { log("drag: no handles"); allOK = false; continue }
                     let before = spans()
                     // What the VIEW holds (and draws), not the document's copy.
@@ -1671,7 +2024,11 @@ struct RootView: View {
                     let ok = (wantChanged == 0 ? changed.count <= 2 : (changed.count == 2 && changed.contains { $0.hasPrefix(target.uniqueId) }))
                         && stale.isEmpty && pitchMoved
                     allOK = allOK && ok
-                    log("drag: \(ok ? "ok  " : "FAIL") \(label): dot \(h.index) at \(String(format: "%.3f", h.time)) s; \(changed.count) trajectories' times changed (want \(wantChanged == 2 ? "2" : "≤ 2")); pitch moved in the model: \(pitchMoved); \(stale.count) drawn differently from the model")
+                    let verdict: String = ok ? "ok  " : "FAIL"
+                    let at: String = String(format: "%.3f", h.time)
+                    let want: String = wantChanged == 2 ? "2" : "≤ 2"
+                    let head: String = "drag: \(verdict) \(label): dot \(h.index) at \(at) s; "
+                    log(head + "\(changed.count) trajectories' times changed (want \(want)); pitch moved in the model: \(pitchMoved); \(stale.count) drawn differently from the model")
                     for c in changed { log("drag:      \(c)") }
                     for c in stale { log("drag:      STALE \(c)") }
                     if doc.isDirty { doc.undo() }
@@ -1757,6 +2114,153 @@ struct RootView: View {
                 await PerfHarness.run(doc: doc)
                 #endif
                 exit(0)
+            }
+            // IDTAP_EDIT_TEST=1 (issue #12): Select vs edit. A selected trajectory shows no dots
+            // and a press where its dot is only selects; pressing Sloped Start puts it in edit
+            // with its dots and an orientation dot; dragging that dot with real mouse events
+            // changes the slope and only the slope; selecting another trajectory ends edit.
+            if env["IDTAP_EDIT_TEST"] != nil {
+                #if canImport(AppKit)
+                try? await Task.sleep(for: .seconds(1.2))
+                guard let nsw = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let content = nsw.contentView,
+                      let p = doc.piece, let model = p.model else { log("edit: no window or model"); exit(2) }
+                func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                guard let tv = all(content).first(where: { $0 is IDTAPCanvas.TimelineView }) as? IDTAPCanvas.TimelineView else { log("edit: no timeline"); exit(2) }
+                var ok = true
+                func check(_ cond: Bool, _ what: String) { ok = ok && cond; log("edit: \(cond ? "ok  " : "FAIL") \(what)") }
+                // A sounding trajectory with two distinct pitches near the middle of the view.
+                let lo = doc.viewport.timeStart, hi = doc.viewport.timeEnd
+                let sounding = p.display.trajectories.filter { t in
+                    !t.isSilent && t.points.count > 4 && t.points.first!.t >= lo && t.points.last!.t <= hi
+                        && abs((t.points.first?.lf ?? 0) - (t.points.last?.lf ?? 0)) > 0.05
+                }
+                guard let target = sounding.first, let other = sounding.dropFirst().first else { log("edit: no suitable trajectories"); exit(2) }
+                @MainActor func mouse(_ type: NSEvent.EventType, _ q: CGPoint) {
+                    if let e = NSEvent.mouseEvent(with: type, location: tv.convert(q, to: nil), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: nsw.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                        switch type {
+                        case .leftMouseDown: tv.mouseDown(with: e)
+                        case .leftMouseDragged: tv.mouseDragged(with: e)
+                        default: tv.mouseUp(with: e)
+                        }
+                    }
+                }
+                @MainActor func pt(_ t: Double, _ lf: Double) -> CGPoint {
+                    CGPoint(x: doc.viewport.x(forTime: t, in: tv.bounds), y: doc.viewport.y(forLogFreq: lf, in: tv.bounds))
+                }
+                doc.selectTrajectory(target.id, extend: false)
+                try? await Task.sleep(for: .milliseconds(300))
+                check(!doc.dragHandles.isEmpty && !tv.dragHandles.isEmpty && doc.editingTrajectoryID == nil,
+                      "Select: a selected trajectory shows its dots (\(doc.dragHandles.count)) and is not in edit")
+                // A click on the end dot only picks it: no edit, nothing moves.
+                let end = target.points.last!
+                let before = doc.piece?.display.trajectories.first { $0.id == target.id }?.points
+                mouse(.leftMouseDown, pt(end.t, end.lf)); mouse(.leftMouseUp, pt(end.t, end.lf)); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.editingTrajectoryID == nil && doc.piece?.display.trajectories.first { $0.id == target.id }?.points == before,
+                      "Select: a click on a dot moves nothing and does not enter edit")
+                // Dragging it enters edit and moves it, as one undo step.
+                mouse(.leftMouseDown, pt(end.t, end.lf))
+                for i in 1...5 { mouse(.leftMouseDragged, pt(end.t, end.lf + 0.04 * Double(i))); try? await Task.sleep(for: .milliseconds(30)) }
+                mouse(.leftMouseUp, pt(end.t, end.lf + 0.2)); try? await Task.sleep(for: .milliseconds(400))
+                let moved = doc.piece?.display.trajectories.first { $0.id == target.id }?.points != before
+                check(doc.editingTrajectoryID == target.id && moved, "Select: dragging a dot enters edit and moves it (editing \(doc.editingTrajectoryID == target.id))")
+                doc.undo(); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.piece?.display.trajectories.first { $0.id == target.id }?.points == before, "one ⌘Z takes the drag back")
+                // Press Sloped Start.
+                doc.selectTrajectory(target.id, extend: false)
+                doc.pickShape(2)
+                try? await Task.sleep(for: .milliseconds(300))
+                let traj = doc.piece?.model.flatMap { m in m.location(ofTrajectory: target.id).flatMap { m.trajectory(at: $0) } }
+                let orient = doc.dragHandles.filter(\.isOrientation)
+                check(traj?.id == 2 && doc.editingTrajectoryID == target.id, "pressing Sloped Start retypes it and puts it in edit (shape \(traj?.id ?? -1))")
+                check(doc.dragHandles.count >= 3 && orient.count == 1 && tv.dragHandles.contains(where: \.isOrientation), "edit: \(doc.dragHandles.count - orient.count) dots and \(orient.count) orientation dot")
+                // The whole window (the shape card is SwiftUI, outside the canvas snapshot).
+                if let out = env["IDTAP_EDIT_WINDOW_SNAPSHOT"], let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                    content.cacheDisplay(in: content.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                }
+                if let out = env["IDTAP_EDIT_SNAPSHOT"], let img = tv.snapshotImage(scale: 2),
+                   let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dest, img, nil); CGImageDestinationFinalize(dest)
+                }
+                if let h = orient.first, let slope0 = traj?.slope {
+                    let dots0 = doc.dragHandles.filter { !$0.isOrientation }
+                    let p0 = pt(h.time, h.logFreq)
+                    // Toward the second pitch: the curve should get there sooner (a larger slope).
+                    let toward: CGFloat = (traj!.logFreqs[1] > traj!.logFreqs[0]) ? -1 : 1
+                    mouse(.leftMouseDown, p0)
+                    for i in 1...6 { mouse(.leftMouseDragged, CGPoint(x: p0.x, y: p0.y + toward * CGFloat(i) * 3)); try? await Task.sleep(for: .milliseconds(40)) }
+                    mouse(.leftMouseUp, CGPoint(x: p0.x, y: p0.y + toward * 18)); try? await Task.sleep(for: .milliseconds(400))
+                    let after = doc.piece?.model.flatMap { m in m.location(ofTrajectory: target.id).flatMap { m.trajectory(at: $0) } }
+                    let dots1 = doc.dragHandles.filter { !$0.isOrientation }
+                    check((after?.slope ?? slope0) > slope0 + 0.05, String(format: "orientation dot drag changes the slope: %.2f → %.2f", slope0, after?.slope ?? -1))
+                    check(dots1 == dots0, "the ordinary dots stay where they were")
+                    check(doc.canUndo, "one undo step")
+                }
+                doc.selectTrajectory(other.id, extend: false)
+                try? await Task.sleep(for: .milliseconds(200))
+                check(doc.editingTrajectoryID == nil && doc.dragHandles.allSatisfy { $0.trajectoryID == other.id || $0.trajectoryID == "slope:" + other.id },
+                      "selecting another trajectory ends edit; its own dots show")
+                // A plain drag on empty space (no Shift) draws a box that selects what it touches;
+                // a click there without a drag still clears the selection.
+                doc.editMode = .select
+                doc.selection = []
+                try? await Task.sleep(for: .milliseconds(200))
+                let t0 = target.points.first!.t, t1 = target.points.last!.t
+                let vlo = doc.viewport.logFreqMin, vhi = doc.viewport.logFreqMax, pad = (vhi - vlo) * 0.02
+                var a = pt(t0, vhi - pad)
+                if tv.trajectory(at: a) != nil { a = pt(t0, vlo + pad) }
+                let b = a.y == pt(t0, vhi - pad).y ? pt(t1, vlo + pad) : pt(t1, vhi - pad)
+                let startsEmpty = tv.trajectory(at: a) == nil
+                let wantBox = Set(tv.trajectoryIDs(in: CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))))
+                mouse(.leftMouseDown, a)
+                for i in 1...6 {
+                    let f = CGFloat(i) / 6
+                    mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)); try? await Task.sleep(for: .milliseconds(30))
+                }
+                mouse(.leftMouseUp, b); try? await Task.sleep(for: .milliseconds(300))
+                check(startsEmpty && doc.selection.contains(target.id) && doc.selection == wantBox,
+                      "a plain drag on empty space box-selects (\(doc.selection.count) selected, want \(wantBox.count))")
+                mouse(.leftMouseDown, a); mouse(.leftMouseUp, a); try? await Task.sleep(for: .milliseconds(300))
+                check(doc.selection.isEmpty, "a click on empty space without a drag clears the selection")
+                _ = model
+                exit(ok ? 0 : 4)
+                #endif
+            }
+            // IDTAP_DRAW_TEST=1 (issue #12): Draw, with real mouse events. Dots: a click places a
+            // dot, ⌘Z takes it back and ⇧⌘Z puts it again; the second dot makes the trajectory
+            // (one undo step). Curve: a drag draws a freehand line that becomes a Simple
+            // Multiple with few dots (a level one a Fixed note); a click draws nothing. A clicked
+            // trajectory takes a picked shape. Exit 0 if all held.
+            if env["IDTAP_DRAW_TEST"] != nil { await Self.drawTest(doc: doc) }
+            // IDTAP_FIT_TEST=1: the editor bar's fit buttons. Fit time with nothing selected shows
+            // the whole piece; with one trajectory selected, about that trajectory; fit pitch
+            // brackets the notes. Exit 0 if all three hold.
+            if env["IDTAP_FIT_TEST"] != nil {
+                try? await Task.sleep(for: .seconds(1))
+                guard let p = doc.piece else { log("fit: no piece"); exit(2) }
+                var ok = true
+                doc.viewport.timeStart = 5; doc.viewport.timeEnd = 10
+                doc.fitTime()
+                let whole = abs(doc.viewport.timeStart) < 1e-6 && abs(doc.viewport.timeSpan - p.duration) < 1e-6
+                ok = ok && whole
+                log("fit: \(whole ? "ok  " : "FAIL") fit time, nothing selected: \(doc.viewport.timeStart)–\(doc.viewport.timeEnd) of \(p.duration)")
+                if let t = p.display.trajectories.first(where: { !$0.isSilent && ($0.points.last?.t ?? 0) - ($0.points.first?.t ?? 0) > 0.5 }),
+                   let t0 = t.points.first?.t, let t1 = t.points.last?.t {
+                    doc.selection = [t.id]
+                    doc.fitTime()
+                    let around = doc.viewport.timeStart <= t0 && doc.viewport.timeEnd >= t1 && doc.viewport.timeSpan < max(p.duration / 2, 3)
+                    ok = ok && around
+                    log("fit: \(around ? "ok  " : "FAIL") fit time, one selected (\(t0)–\(t1)): \(doc.viewport.timeStart)–\(doc.viewport.timeEnd)")
+                    doc.viewport.logFreqMin = 5; doc.viewport.logFreqMax = 11
+                    doc.fitPitch()
+                    let lo = t.points.map(\.lf).min() ?? 0, hi = t.points.map(\.lf).max() ?? 0
+                    let brackets = doc.viewport.logFreqMin <= lo && doc.viewport.logFreqMax >= hi && doc.viewport.logFreqSpan < 6
+                    ok = ok && brackets
+                    log("fit: \(brackets ? "ok  " : "FAIL") fit pitch, selection \(lo)–\(hi): \(doc.viewport.logFreqMin)–\(doc.viewport.logFreqMax)")
+                }
+                exit(ok ? 0 : 4)
             }
             // IDTAP_WHEEL_TEST=1: two-finger trackpad scrolls (pixel deltas, as a trackpad sends
             // them) handed to the view under the middle of the plot, which must be the timeline:
@@ -1895,11 +2399,13 @@ struct RootView: View {
                     log("sbtest: (track did not settle at \(expected))")
                 }
                 // Control: the same synthetic click on a mode tile, so a failure below is the bar's.
+                // Only in the web look: there (113, 67) is the Draw tile; in the Mac look it is a
+                // pop-up menu, which opens and blocks the run.
                 let modeBefore = doc.editMode
-                await click(113, 67)
+                if BarAppearance.current == .web { await click(113, 67) }
                 // An inactive window rightly spends a first click on activation; macOS may refuse to
                 // bring a terminal-launched app forward, so the control only counts when active.
-                let tileWorked = doc.editMode != modeBefore || !NSApp.isActive
+                let tileWorked = doc.editMode != modeBefore || !NSApp.isActive || BarAppearance.current != .web
                 log("sbtest: after control click: playing=\(doc.isPlaying) playhead=\(doc.playheadTime)")
                 log("sbtest: \(doc.editMode != modeBefore ? "ok  " : (NSApp.isActive ? "FAIL" : "skip")) control — Draw tile click: mode \(modeBefore) → \(doc.editMode)\(NSApp.isActive ? "" : " (app not frontmost)")")
                 doc.editMode = modeBefore
@@ -1985,8 +2491,56 @@ struct RootView: View {
                 mouse(.leftMouseDragged, ptrack.midX, ptrack.minY); try? await Task.sleep(for: .milliseconds(150))
                 mouse(.leftMouseUp, ptrack.midX, ptrack.minY); try? await Task.sleep(for: .milliseconds(1000))
                 reportPitch("thumb drag to the top", top)
+                // Drag each end of each thumb (issue #12): the span changes along that axis and
+                // the opposite end stays where it was.
+                var endsOK = 0
+                for vertical in [false, true] {
+                    func find(_ v: NSView) -> ScrollTrackView? {
+                        if let t = v as? ScrollTrackView, t.vertical == vertical { return t }
+                        for sub in v.subviews { if let f = find(sub) { return f } }
+                        return nil
+                    }
+                    guard let tv = find(content) else { log("sbtest: FAIL no \(vertical ? "pitch" : "time") track"); continue }
+                    for leading in [false, true] {
+                        // Start from a middle-sized view so either end has room both ways.
+                        var v = doc.viewport
+                        if vertical { v.logFreqMin = 7.5; v.logFreqMax = 9 } else { v.timeStart = 10; v.timeEnd = 25 }
+                        doc.viewport = v
+                        try? await Task.sleep(for: .milliseconds(400))
+                        let t = tv.thumbRect
+                        let p0 = vertical ? CGPoint(x: t.midX, y: leading ? t.minY + 2 : t.maxY - 2)
+                                          : CGPoint(x: leading ? t.minX + 2 : t.maxX - 2, y: t.midY)
+                        let out: CGFloat = leading ? -1 : 1   // drag outward: the view should grow
+                        func send(_ type: NSEvent.EventType, _ q: CGPoint) {
+                            if let e = NSEvent.mouseEvent(with: type, location: tv.convert(q, to: nil), modifierFlags: [],
+                                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: nsw.windowNumber,
+                                                          context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                                NSApp.sendEvent(e)
+                            }
+                        }
+                        let before = doc.viewport
+                        send(.leftMouseDown, p0); try? await Task.sleep(for: .milliseconds(60))
+                        for i in 1...6 {
+                            let d = out * CGFloat(i) * 5
+                            send(.leftMouseDragged, vertical ? CGPoint(x: p0.x, y: p0.y + d) : CGPoint(x: p0.x + d, y: p0.y))
+                            try? await Task.sleep(for: .milliseconds(40))
+                        }
+                        let end = vertical ? CGPoint(x: p0.x, y: p0.y + out * 30) : CGPoint(x: p0.x + out * 30, y: p0.y)
+                        send(.leftMouseUp, end); try? await Task.sleep(for: .milliseconds(400))
+                        let after = doc.viewport
+                        let spanBefore = vertical ? before.logFreqSpan : before.timeSpan
+                        let spanAfter = vertical ? after.logFreqSpan : after.timeSpan
+                        // The end that was not dragged: time start for the trailing (right) end,
+                        // pitch top for the leading (top) end of the pitch bar, and so on.
+                        let heldBefore = vertical ? (leading ? before.logFreqMin : before.logFreqMax) : (leading ? before.timeEnd : before.timeStart)
+                        let heldAfter = vertical ? (leading ? after.logFreqMin : after.logFreqMax) : (leading ? after.timeEnd : after.timeStart)
+                        let ok = spanAfter > spanBefore * 1.02 && abs(heldAfter - heldBefore) < spanBefore * 0.01
+                        if ok { endsOK += 1 }
+                        log("sbtest: \(ok ? "ok  " : "FAIL") \(vertical ? "pitch" : "time") bar, \(leading ? "leading" : "trailing") end dragged out: span \(String(format: "%.3f", spanBefore)) → \(String(format: "%.3f", spanAfter)), other end \(String(format: "%.3f", heldBefore)) → \(String(format: "%.3f", heldAfter))")
+                    }
+                }
                 UserDefaults.standard.removeObject(forKey: TimelineNavigator.storageKey)
-                exit(tileWorked && moved == 4 && pitchMoved == 3 ? 0 : 4)
+                exit(tileWorked && moved == 4 && pitchMoved == 3 && endsOK == 4 ? 0 : 4)
                 #endif
             }
             // IDTAP_KEY_TEST=1: focus a text field and type into it through NSApp.sendEvent, the
@@ -2095,6 +2649,17 @@ struct RootView: View {
                     doc.loopStart = a; doc.loopEnd = b; doc.loopEnabled = l.count < 3 || l[2] != "off"
                 }
                 if let t = env["IDTAP_SEEK"].flatMap(Double.init) { doc.seek(to: t) }
+                // IDTAP_ADD_METER=tala,tempo,repetitions,start: a meter first (e.g. Tintal,90,2,0.5).
+                if let a = env["IDTAP_ADD_METER"]?.split(separator: ","), a.count == 4, let tempo = Double(a[1]), let reps = Int(a[2]), let start = Double(a[3]) {
+                    doc.addMeter(tala: String(a[0]), tempo: tempo, repetitions: reps, startTime: start)
+                }
+                // IDTAP_PITCH_NAMES=System,Language (e.g. Sargam,Devanagari): name pitches so,
+                // put back afterwards (the setting is shared with the installed app).
+                let savedNames = Self.snapshotPitchNames(doc, env["IDTAP_PITCH_NAMES"])
+                Self.snapshotHighlight(doc, env["IDTAP_HIGHLIGHT_AT"])
+                Self.snapshotSelect(doc, env["IDTAP_SELECT_AT"])
+                // IDTAP_EDIT_MODE=Meter (any EditMode name): that mode first.
+                if let mode = env["IDTAP_EDIT_MODE"].flatMap(DocumentSession.EditMode.init(rawValue:)) { doc.editMode = mode }
                 // IDTAP_WINDOW_SIZE=WxH: resize the window first (layouts at other widths).
                 if let size = env["IDTAP_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2,
                    let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }) {
@@ -2102,7 +2667,9 @@ struct RootView: View {
                 }
                 try? await Task.sleep(for: .seconds(Double(env["IDTAP_SNAPSHOT_DELAY"] ?? "") ?? 3))
                 await MainActor.run {
-                    guard Self.writeWindowSnapshot(to: out) else { exit(2) }
+                    let wrote = Self.writeWindowSnapshot(to: out)
+                    if let savedNames { PitchNotation.stored = savedNames }
+                    guard wrote else { exit(2) }
                 }
                 exit(0)
                 #endif

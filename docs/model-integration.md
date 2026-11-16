@@ -281,3 +281,24 @@ app looks the same.
   hand-edited.
 - **Eval hygiene:** each pair records its audio sha1 and swara.studio id, so these recordings can
   be kept out of eval sets.
+
+## Several transcriptions in one file: model and hand tracks (#17)
+
+A transcription file can hold the model's transcription and a hand transcription of the same
+recording as separate tracks; the format always allowed it, and the editor's Track picker and the
+Mix panel's Show/Sonify already handle it.
+
+- **Edit Transcription ▸ Add Empty Track** adds a track (one silence over the piece) with track 1's
+  instrument, titled with the signed-in name, and switches the Track picker to it.
+- **Edit Transcription ▸ Transcribe into New Track…** runs the pinned model on the transcription's
+  whole recording (a file on this Mac or the swara.studio recording; not for excerpts), with the
+  transcription's own Sa and raga, divides it at its pauses and adds it as a track titled
+  "Model". Both are one undoable edit (`Piece.addTrack`, `DocumentSession.addModelTrack`).
+- **Training pairs follow the track.** The run's provenance has `"kind": "track"` and `"track"`,
+  and `imported_track.json` holds the track as added; `model_pairs.py` calls it edited once the
+  saved file's track differs. Any other track with sung notes that didn't come from the model is
+  a hand transcription of the same audio, exported as an *independent* pair (`kinds` in
+  pairs.jsonl: `edit`, `independent`). Runs on swara.studio transcriptions are listed but not
+  exported yet.
+- Drawing the tracks you aren't editing faded, and only the edited one taking clicks and drags,
+  is #17 step 5, on the UI/UX session's branch.

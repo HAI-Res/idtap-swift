@@ -59,6 +59,8 @@ struct EditorBar: View, Equatable {
     /// per dot-drag frame) re-rendered the whole bar, ~40 buttons (issue #9).
     nonisolated static func == (a: EditorBar, b: EditorBar) -> Bool { a.document === b.document }
     @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
+    @State private var renamingTrack = false
+    @State private var trackTitle = ""
     /// What Snap turns back on after it was switched off.
     @AppStorage("studio.swara.idtap.snapChoice") private var lastSnap = SnapChoice.sargam.rawValue
 
@@ -123,7 +125,7 @@ struct EditorBar: View, Equatable {
         let n = document.selection.count
         if n == 0 { return ("Trajectory", "none selected") }
         if n == 1, let t = document.barSelectedShape {
-            return ("Trajectory", t.name + (document.selectedDot.map { " · point \($0 + 1)" } ?? ""))
+            return ("Trajectory", t.name + (document.editingTrajectoryID != nil ? " · editing" : "") + (document.selectedDot.map { " · point \($0 + 1)" } ?? ""))
         }
         return ("Trajectories", "\(n) selected")
     }
@@ -236,29 +238,81 @@ struct EditorBar: View, Equatable {
         return shapes[document.editingTrack]
     }
 
+    static func drawStyleSymbol(_ style: DocumentSession.DrawStyle) -> String {
+        style == .dots ? "point.topleft.down.to.point.bottomright.curvepath" : "scribble"
+    }
+
     private var drawControls: some View {
         HStack(spacing: 6) {
-            Text("\(document.pendingPoints.count) points").foregroundStyle(theme.secondary).lineLimit(1)
-            BarButton(theme: theme, on: false, action: { document.commitPendingPoints() }) { Text("Commit ⏎") }
-                .disabled(document.pendingPoints.count < 2)
-                .tip("Make a trajectory from the clicked points (⏎)")
+            // How Draw draws: a dropdown of Dots or Curve.
+            BarMenu(theme: theme) {
+                Picker("Draw with", selection: $document.drawStyle) {
+                    ForEach(DocumentSession.DrawStyle.allCases, id: \.self) { style in
+                        Label(style == .dots ? "Dots — click the start and end" : "Curve — drag the line freehand",
+                              systemImage: Self.drawStyleSymbol(style)).tag(style)
+                    }
+                }
+                .pickerStyle(.inline).labelsHidden()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: Self.drawStyleSymbol(document.drawStyle))
+                    Text(document.drawStyle.rawValue)
+                }
+            }
+            .tip(document.drawStyle == .dots
+                 ? "Draw with Dots: click the start and end of the trajectory (a ladle also its turn); it is made as soon as the shape has its dots. ⌘Z takes a dot back. Click to draw with a Curve instead."
+                 : "Draw with a Curve: drag to draw the line freehand; on release it becomes one trajectory of the simplest shape that follows it. Click to draw with Dots instead.")
+            if document.drawStyle == .dots {
+                let n = DocumentSession.referenceDotCount(document.drawShapeID)
+                Text(n.map { "\(document.pendingPoints.count) of \($0) dots" } ?? "\(document.pendingPoints.count) points")
+                    .foregroundStyle(theme.secondary).lineLimit(1)
+                if n == nil {
+                    BarButton(theme: theme, on: false, action: { document.commitPendingPoints() }) { Text("Commit ⏎") }
+                        .disabled(document.pendingPoints.count < 2)
+                        .tip("Make a trajectory from the clicked points (⏎)")
+                }
+            }
         }
     }
 
     // MARK: Track and string
 
+    /// The track you draw and paste on, each with its canvas colour, and the two ways to add
+    /// one (#17): an empty track to transcribe by hand, or the model's transcription.
     @ViewBuilder private var trackAndString: some View {
-        if case let tracks = document.barTracks, tracks.count > 1 {
-            BarMenu(theme: theme) {
+        let tracks = document.barTracks
+        let current = tracks.first { $0.id == document.editingTrack }
+        BarMenu(theme: theme) {
+            if tracks.count > 1 {
                 Picker("Track", selection: $document.editingTrack) {
                     ForEach(tracks) { Text("\($0.id + 1) · \($0.name)").tag($0.id) }
                 }
                 .pickerStyle(.inline).labelsHidden()
-            } label: {
-                Text("Track: \(tracks.first { $0.id == document.editingTrack }.map { "\($0.id + 1) · \($0.name)" } ?? "–")")
+                Divider()
             }
-            .tip("The instrument you draw and paste on")
+            Button("Rename Track…") { trackTitle = document.editingTrackTitle; renamingTrack = true }
+                .disabled(!document.isEditable)
+            Button("Delete Track…") { [document] in document.showDeleteTrack = true }
+                .disabled(!document.isEditable || tracks.count < 2)
+            Divider()
+            Button("Add Empty Track…") { [document] in document.showAddTrack = true }
+                .disabled(!document.isEditable)
+            #if os(macOS)
+            Button("Transcribe into New Track…") { [document] in document.showModelTrack = true }
+                .disabled(!document.isEditable || document.transcribableRecording == nil)
+            #endif
+        } label: {
+            HStack(spacing: 5) {
+                Circle().fill(WebTheme.trackColor(document.editingTrack)).frame(width: 8, height: 8)
+                Text(tracks.count > 1 ? "Track: \(current.map { "\($0.id + 1) · \($0.name)" } ?? "–")" : "Track")
+            }
         }
+        .tip("The track you draw and paste on, and adding a track (empty, or the model's transcription)")
+        .alert("Rename track \(document.editingTrack + 1)", isPresented: $renamingTrack) {
+            TextField("Title", text: $trackTitle)
+            Button("Rename") { [document] in document.renameTrack(document.editingTrack, title: trackTitle) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Leave it empty to show the instrument.") }
         if document.barTracks.first(where: { $0.id == document.editingTrack })?.hasSecondString == true {
             BarMenu(theme: theme) {
                 Picker("String", selection: $document.editingString) {
@@ -387,6 +441,15 @@ struct ZoomSliders: View {
         let pitch = Binding<Double>(get: { -log(max(document.viewport.logFreqSpan, 1e-6)) },
                                     set: { document.setPitchSpan(exp(-$0)) })
         HStack(spacing: 10) {
+            // Logic's two fit buttons, side by side in one box, left of the sliders.
+            HStack(spacing: 0) {
+                FitButton(theme: theme, vertical: true) { document.fitPitch() }
+                    .tip("Fit pitch: zoom the octaves to the notes in view (or to the selection)")
+                Rectangle().fill(theme.secondary.opacity(0.35)).frame(width: 1, height: 14)
+                FitButton(theme: theme, vertical: false) { document.fitTime() }
+                    .tip("Fit time: show the whole piece (or just the selection)")
+            }
+            .background(RoundedRectangle(cornerRadius: theme.corner).fill(theme.sliderTrack.opacity(0.6)))
             ZoomSlider(theme: theme, symbol: "arrow.up.and.down", value: pitch,
                        range: -log(pl.upperBound)...(-log(pl.lowerBound)), width: width)
                 .tip("Pitch zoom: drag right to see fewer octaves, bigger. Click the icon to zoom out step by step. (Also ⌥ pinch, or the − + boxes at the left of the ruler.)")
@@ -394,6 +457,42 @@ struct ZoomSliders: View {
                        range: -log(tl.upperBound)...(-log(tl.lowerBound)), width: width)
                 .tip("Time zoom: drag right to see fewer seconds, wider. Click the icon to zoom out step by step. (Also pinch, ⌘= and ⌘−.)")
         }
+    }
+}
+
+/// One of the fit buttons: |↔| (time) or the same turned upright (pitch), drawn so it matches
+/// Logic's glyphs rather than the nearest SF Symbol.
+struct FitButton: View {
+    let theme: BarTheme
+    let vertical: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            FitGlyph()
+                .stroke(hovering ? theme.text : theme.secondary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+                .frame(width: 13, height: 11)
+                .rotationEffect(vertical ? .degrees(90) : .zero)
+                .frame(width: 26, height: theme.controlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// |↔|: a bar at each side and a double arrow between them.
+struct FitGlyph: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+        p.move(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        let y = r.midY, a = r.width * 0.22, l = r.minX + r.width * 0.2, rt = r.maxX - r.width * 0.2
+        p.move(to: CGPoint(x: l, y: y)); p.addLine(to: CGPoint(x: rt, y: y))
+        p.move(to: CGPoint(x: l + a, y: y - a)); p.addLine(to: CGPoint(x: l, y: y)); p.addLine(to: CGPoint(x: l + a, y: y + a))
+        p.move(to: CGPoint(x: rt - a, y: y - a)); p.addLine(to: CGPoint(x: rt, y: y)); p.addLine(to: CGPoint(x: rt - a, y: y + a))
+        return p
     }
 }
 
@@ -469,7 +568,9 @@ struct ShapeControl: View {
     @State private var open = false
     @State private var hovered: Int?
 
-    private var current: Int { document.barSelectedShape?.id ?? document.drawShapeID }
+    /// The selected trajectory's shape when a pick would change it, else the drawing shape.
+    private var retyped: DocumentSession.BarShape? { document.shapePickRetypes ? document.barSelectedShape : nil }
+    private var current: Int { retyped?.id ?? document.drawShapeID }
     private func name(_ id: Int) -> String { Trajectory.names.indices.contains(id) ? Trajectory.names[id] : "–" }
 
     var body: some View {
@@ -483,7 +584,7 @@ struct ShapeControl: View {
             }
         }
         .disabled(!document.barEditable)
-        .tip(document.barSelectedShape == nil
+        .tip(retyped == nil
              ? "Shape: \(name(current)). Choose the curve new trajectories are drawn with; with one trajectory selected it changes its shape."
              : "Shape of the selected trajectory: \(name(current)). Click to change it.")
         .popover(isPresented: $open, arrowEdge: .bottom) { palette }
@@ -491,7 +592,7 @@ struct ShapeControl: View {
 
     private var palette: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(document.barSelectedShape == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
+            Text(retyped == nil ? "Shape for new trajectories" : "Change the selected trajectory's shape")
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(50), spacing: 4), count: 4), spacing: 4) {
                 ForEach(shapes, id: \.self) { id in
@@ -503,7 +604,7 @@ struct ShapeControl: View {
                         .contentShape(Rectangle())
                         .onHover { inside in if inside { hovered = id } else if hovered == id { hovered = nil } }
                         .onTapGesture { choose(id) }
-                        .tip(name(id))
+                        .tip(name(id) + (shapes.firstIndex(of: id).flatMap { $0 < 8 ? "  (key \($0 + 1))" : nil } ?? ""))
                 }
             }
             Text(name(hovered ?? current)).font(.system(size: 12, weight: hovered == nil ? .semibold : .regular))
@@ -512,8 +613,7 @@ struct ShapeControl: View {
     }
 
     private func choose(_ id: Int) {
-        document.drawShapeID = id
-        if document.barSelectedShape.map({ $0.id != id }) == true { document.retypeSelected(to: id) }
+        document.pickShape(id)
         open = false
     }
 }

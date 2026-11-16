@@ -46,7 +46,8 @@ public struct TimelineRenderer {
                      cache: DisplayCache?,
                      melograph: MelographData? = nil,
                      selection: Set<String> = [],
-                     region: ClosedRange<Double>? = nil) {
+                     region: ClosedRange<Double>? = nil,
+                     playing: Set<String> = []) {
         ctx.saveGState()
         if !flipped {
             ctx.translateBy(x: 0, y: rect.maxY + rect.minY)
@@ -62,7 +63,7 @@ public struct TimelineRenderer {
         }
         if let cache {
             if options.trajectories {
-                drawTrajectories(in: ctx, rect: rect, viewport: viewport, cache: cache, selection: selection)
+                drawTrajectories(in: ctx, rect: rect, viewport: viewport, cache: cache, selection: selection, playing: playing)
             }
             if options.markers {
                 drawMarkers(in: ctx, rect: rect, viewport: viewport, cache: cache, selection: selection)
@@ -132,7 +133,7 @@ public struct TimelineRenderer {
     // MARK: - Trajectories
 
     public func drawTrajectories(in ctx: CGContext, rect: CGRect, viewport: Viewport,
-                                 cache: DisplayCache, selection: Set<String>) {
+                                 cache: DisplayCache, selection: Set<String>, playing: Set<String> = []) {
         let indices = cache.entryIndices(from: viewport.timeStart, to: viewport.timeEnd)
         guard !indices.isEmpty else { return }
         ctx.setLineJoin(.round)
@@ -141,26 +142,42 @@ public struct TimelineRenderer {
         // once per trajectory — but each trajectory is still stroked on its own. CoreGraphics
         // stroking is superlinear in path size: merging 500 curves into one path costs 5 s where
         // 500 separate strokes cost 11 ms (measured, see HANDOFF.md).
-        struct StrokeKey: Hashable { let track: Int; let string: Int; let selected: Bool; let silent: Bool }
+        struct StrokeKey: Hashable { let track: Int; let string: Int; let selected: Bool; let silent: Bool; var playing = false }
         var groups: [StrokeKey: [Int]] = [:]
         for i in indices {
             let traj = cache.entries[i].trajectory
             if options.hiddenTracks.contains(traj.track) { continue }
             let key = StrokeKey(track: traj.track, string: traj.string,
-                                selected: selection.contains(traj.id), silent: traj.isSilent)
+                                selected: selection.contains(traj.id), silent: traj.isSilent,
+                                playing: !traj.isSilent && playing.contains(traj.id))
             groups[key, default: []].append(i)
         }
         var buffer: [CGPoint] = []
         buffer.reserveCapacity(512)
-        for (key, idxs) in groups.sorted(by: { ($0.key.track, $0.key.string) < ($1.key.track, $1.key.string) }) {
-            var color = style.color(track: key.track, string: key.string, selected: key.selected)
+        // The trajectories being played (Highlight Trajs) are stroked last, on top, wider and in
+        // the playing colour.
+        // Selected ones go on top of the rest (and under the playing ones), a little wider.
+        func layer(_ k: StrokeKey) -> Int { k.playing ? 2 : k.selected ? 1 : 0 }
+        for (key, idxs) in groups.sorted(by: { (layer($0.key), $0.key.track, $0.key.string) < (layer($1.key), $1.key.track, $1.key.string) }) {
+            var color = key.playing ? style.playingTrajectoryColor : style.color(track: key.track, string: key.string, selected: key.selected)
             if key.silent { color = color.idtapWithAlpha(style.silentTrajectoryAlpha) }
             ctx.setStrokeColor(color)
-            ctx.setLineWidth(style.width(string: key.string))
+            ctx.setLineWidth(style.width(string: key.string) + (key.playing ? 1.5 : key.selected ? style.selectedTrajectoryExtraWidth : 0))
+            // A selected line gets a border: first a wider stroke in the track's own (darker)
+            // colour, then the pale selection colour inside it.
+            let outline = key.selected && !key.playing
             for i in idxs {
                 screenPoints(cache.entries[i].trajectory.points, into: &buffer,
                              rect: rect, viewport: viewport)
                 guard buffer.count >= 2 else { continue }
+                if outline {
+                    ctx.saveGState()
+                    ctx.setStrokeColor(style.color(track: key.track, string: key.string, selected: false))
+                    ctx.setLineWidth(style.width(string: key.string) + style.selectedTrajectoryExtraWidth + 2.5)
+                    ctx.addLines(between: buffer)
+                    ctx.strokePath()
+                    ctx.restoreGState()
+                }
                 ctx.addLines(between: buffer)
                 ctx.strokePath()
             }

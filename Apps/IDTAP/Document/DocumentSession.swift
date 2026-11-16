@@ -78,7 +78,16 @@ final class DocumentSession {
     /// Tracks hidden from the timeline (the web's `track.displaying`).
     var hiddenTracks: Set<Int> = []
     /// Tracks muted in the mix (the web's `track.sounding`).
-    var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
+    var mutedTracks: Set<Int> = [] { didSet { pushMix() } }
+    /// Tracks soloed in the mixer: while any channel (a track or the recording) is soloed, only
+    /// the soloed ones are heard.
+    var soloTracks: Set<Int> = [] { didSet { pushMix() } }
+    /// The recording's own channel strip: mute, solo and pan.
+    var recordingMuted = false { didSet { pushMix() } }
+    var recordingSoloed = false { didSet { pushMix() } }
+    var recordingPan: Float = 0 { didSet { engine?.setRecordingPan(recordingPan) } }
+    /// Pan per track, -1 (left) … 1 (right).
+    var trackPans: [Int: Float] = [:]
 
     enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
     /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
@@ -87,7 +96,11 @@ final class DocumentSession {
     var legendText: String? {
         guard piece != nil else { return nil }
         var lines = ["Mode: \(editMode.rawValue)"]
-        if editMode == .draw { lines.append("\(pendingPoints.count) points · \(Trajectory.names[drawShapeID]) · ⏎ commits") }
+        if editMode == .draw {
+            if drawStyle == .curve { lines.append("Curve · drag to draw") }
+            else if let n = Self.referenceDotCount(drawShapeID) { lines.append("\(pendingPoints.count) of \(n) dots · \(Trajectory.names[drawShapeID]) · ⌘Z takes a dot back") }
+            else { lines.append("\(pendingPoints.count) points · \(Trajectory.names[drawShapeID]) · ⏎ commits") }
+        }
         if !selection.isEmpty { lines.append("\(selection.count) selected" + (selectedDot.map { " · dot \($0)" } ?? "")) }
         if let r = loopRegion { lines.append(String(format: "Loop %.2f–%.2f s", r.0, r.1)) }
         if isDirty { lines.append("unsaved changes") }
@@ -107,8 +120,51 @@ final class DocumentSession {
         return f.string(from: d)
     }
 
-    /// Draw mode: clicked points waiting for Return (committed through insertTrajectory).
-    var pendingPoints: [TrajectoryPoint] = []
+    /// Draw mode: clicked points waiting to become a trajectory (insertTrajectory). Every
+    /// change is one step of its own undo (⌘Z takes back the last dot), until it is committed.
+    var pendingPoints: [TrajectoryPoint] = [] {
+        didSet {
+            guard !restoringPending, pendingPoints != oldValue else { return }
+            pendingUndo.append(oldValue)
+            pendingRedo = []
+        }
+    }
+    @ObservationIgnored private var restoringPending = false
+    private(set) var pendingUndo: [[TrajectoryPoint]] = []
+    private(set) var pendingRedo: [[TrajectoryPoint]] = []
+    /// Drop the pending dots and their undo steps (after a commit, on Esc).
+    private func resetPending() {
+        restoringPending = true
+        pendingPoints = []
+        restoringPending = false
+        pendingUndo = []
+        pendingRedo = []
+    }
+    private func restorePending(_ pts: [TrajectoryPoint]) {
+        restoringPending = true
+        pendingPoints = pts
+        restoringPending = false
+    }
+
+    /// How Draw draws: two reference dots (the trajectory is made as soon as the shape has
+    /// its dots) or a freehand curve (drag; made on release).
+    enum DrawStyle: String, CaseIterable { case dots = "Dots", curve = "Curve" }
+    static let drawStyleKey = "studio.swara.idtap.drawStyle"
+    var drawStyle: DrawStyle = DrawStyle(rawValue: UserDefaults.standard.string(forKey: DocumentSession.drawStyleKey) ?? "") ?? .dots {
+        didSet {
+            UserDefaults.standard.set(drawStyle.rawValue, forKey: Self.drawStyleKey)
+            if drawStyle == .curve { resetPending() }
+        }
+    }
+    /// Dots a shape is made from in Dots: start and end (a ladle also its turn); nil for the
+    /// shapes made of any number of dots (Simple Multiple, the krintins), which wait for ⏎.
+    static func referenceDotCount(_ id: Int) -> Int? {
+        switch id {
+        case 0, 1, 2, 3, 13: return 2
+        case 4, 5: return 3
+        default: return nil
+        }
+    }
     /// Shape id used when committing pending points (Trajectory.names index).
     var drawShapeID: Int = 1
     /// The Pluck / Dampen checkboxes when nothing is selected: what a newly drawn sitar
@@ -116,7 +172,11 @@ final class DocumentSession {
     var drawPluck = true
     var drawDampen = false
     var clipboard: TrajectoryClipboard?
-    var editMode: EditMode = .select
+    var editMode: EditMode = .select {
+        // Into Draw with one trajectory already selected: it stays the one a shape pick
+        // changes, so the bar and the shape card keep showing its shape.
+        didSet { if editMode == .draw, oldValue != .draw { drawSelectionPicked = selection.count == 1 } }
+    }
     /// Track that background clicks and insertions apply to.
     var editingTrack = 0
     /// String that drawing and pasting target (0 main, 1 jor/second).
@@ -128,7 +188,45 @@ final class DocumentSession {
     @ObservationIgnored private var loadedRules: JSONValue?
 
     // Editing (M4): selection by trajectory uniqueId, undo/redo by value snapshot of the model.
-    var selection: Set<String> = [] { didSet { if selection.count != 1 { selectedDot = nil }; refreshBarSelection() } }
+    var selection: Set<String> = [] {
+        didSet {
+            if selection.count != 1 { selectedDot = nil }
+            if let e = editingTrajectoryID, selection != [e] { editingTrajectoryID = nil }
+            refreshBarSelection()
+        }
+    }
+    /// The trajectory being edited (issue #12). A selected trajectory shows its dots; a click
+    /// only selects, and the first drag of one of its dots (or its orientation dot) puts it here,
+    /// as does pressing a shape (the bar's Shape menu, the shape card, keys 1–8). Cleared when
+    /// the selection changes and on Esc.
+    var editingTrajectoryID: String?
+    /// Put the single selected trajectory in edit, so its dots can be dragged.
+    func editSelected() {
+        guard selection.count == 1, let id = selection.first, piece?.model?.location(ofTrajectory: id) != nil else { return }
+        editingTrajectoryID = id
+    }
+    /// A shape pressed in the bar's Shape menu or the panel's grid: the shape new trajectories
+    /// get, and with one trajectory selected in Select, that trajectory's new shape and edit.
+    func pickShape(_ id: Int) {
+        drawShapeID = id
+        guard shapePickRetypes else { return }
+        if barSelectedShape?.id != id { retypeSelected(to: id) }
+        if editMode == .select { editSelected() }
+    }
+    /// Draw: the selection was clicked (not just drawn), so a shape pick retypes it.
+    var drawSelectionPicked = false
+    /// Whether picking a shape changes the selected trajectory (else it only sets the shape new
+    /// trajectories are drawn with): one trajectory selected in Select, or one clicked in Draw
+    /// with no dots pending. A trajectory just drawn stays selected but isn't retyped, so
+    /// picking the next shape to draw doesn't change it.
+    var shapePickRetypes: Bool {
+        guard selection.count == 1, barSelectedShape != nil else { return false }
+        switch editMode {
+        case .select: return true
+        case .draw: return drawSelectionPicked && pendingPoints.isEmpty
+        default: return false
+        }
+    }
     /// Index of the selected control point of the single selected trajectory (arrow keys nudge it).
     var selectedDot: Int?
     var isDirty = false
@@ -146,16 +244,35 @@ final class DocumentSession {
     static let undoLimit = 200
     /// Edit ▸ Show Edit History (the History sheet).
     var showHistory = false
+    /// Edit Transcription ▸ Singer's Voice… (VoiceSheet).
+    var showVoice = false
+    /// Help ▸ Keys & Mouse (KeysReferenceSheet).
+    var showKeysReference = false
+    /// A vocal track with a recording on this Mac: the singer's voice can be made.
+    var canMakeVoice: Bool {
+        localFileURL != nil && recordingFileName != nil &&
+            piece?.tracks.contains(where: { $0.instrument == .vocalMale || $0.instrument == .vocalFemale }) == true
+    }
+    /// The track being edited is a sitar (pluck and dampen apply).
+    var editingTrackIsSitar: Bool { piece?.tracks.first(where: { $0.id == editingTrack })?.instrument == .sitar }
+    /// Edit Transcription ▸ Transcribe into New Track… (ModelTrackSheet).
+    var showModelTrack = false
+    /// Add Empty Track… (asks for the new track's title, EditorScreen).
+    var showAddTrack = false
+    /// Delete Track… (asks first, EditorScreen).
+    var showDeleteTrack = false
+    /// File ▸ Transcription Info… (TranscriptionInfoSheet, #18).
+    var showInfo = false
     /// "Edit Tradition…" (editors only: a piece this user can save).
     var showTradition = false
     var canEditTradition: Bool { canSave && piece?.model != nil }
     private(set) var undoStack: [HistoryStep] = []
     private(set) var redoStack: [HistoryStep] = []
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    var canUndo: Bool { !undoStack.isEmpty || !pendingUndo.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty || !pendingRedo.isEmpty }
     /// "Undo Drag dot" / "Redo Delete" for the Edit menu.
-    var undoTitle: String { undoStack.last.map { "Undo \($0.label)" } ?? "Undo" }
-    var redoTitle: String { redoStack.last.map { "Redo \($0.label)" } ?? "Redo" }
+    var undoTitle: String { !pendingUndo.isEmpty ? "Undo Dot" : (undoStack.last.map { "Undo \($0.label)" } ?? "Undo") }
+    var redoTitle: String { !pendingRedo.isEmpty ? "Redo Dot" : (redoStack.last.map { "Redo \($0.label)" } ?? "Redo") }
     var isEditable: Bool { piece?.model != nil }
     var canSave: Bool {
         guard barEditable else { return false }
@@ -173,7 +290,7 @@ final class DocumentSession {
     var loopEnabled = false { didSet { pushLoop() } }
     var loopStart: Double = 0 { didSet { pushLoop() } }
     var loopEnd: Double = 0 { didSet { pushLoop() } }
-    var recordingGain: Float = 1 { didSet { engine?.setRecordingGain(recordingGain) } }
+    var recordingGain: Float = 1 { didSet { pushMix() } }
     var masterGain: Float = 0.8 { didSet { engine?.setMasterGain(masterGain) } }
     var metronomeEnabled = false { didSet { engine?.setMetronome(enabled: metronomeEnabled) } }
     var metronomeGain: Float = 0.6 { didSet { engine?.setMetronomeGain(metronomeGain) } }
@@ -198,11 +315,56 @@ final class DocumentSession {
                 self.togglePlay()
             }
         }
+        notationObserver = NotificationCenter.default.addObserver(forName: PitchNotation.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let now = PitchNotation.stored
+                if self.pitchNotation != now { self.pitchNotation = now }
+            }
+        }
     }
 
     /// Posted with the session about to start playing.
     static let willPlay = Notification.Name("studio.swara.idtap.willPlay")
     @ObservationIgnored private var playObserver: NSObjectProtocol?
+    @ObservationIgnored private var notationObserver: NSObjectProtocol?
+
+    // MARK: Pitch names and Highlight Trajs
+
+    /// Display ▸ Pitch Names: the scale system and language (shared by every window).
+    var pitchNotation: PitchNotation = .stored {
+        didSet {
+            guard pitchNotation != oldValue else { return }
+            if PitchNotation.stored != pitchNotation { PitchNotation.stored = pitchNotation }
+            relabelPitches()
+        }
+    }
+    /// Renames the sargam labels and pitch-axis lines without rebuilding the drawing.
+    private func relabelPitches() {
+        guard var p = piece, let d = p.description else { return }
+        p.display = DisplayAdapter.displayPiece(from: d, notation: pitchNotation)
+        piece = p
+    }
+
+    static let highlightKey = "studio.swara.idtap.highlightTrajs"
+    /// Display ▸ Highlight Trajs: while playing, the trajectory under the playhead is drawn
+    /// in the playhead's orange (the web's "Highlight Trajs").
+    var highlightTrajs: Bool = UserDefaults.standard.object(forKey: DocumentSession.highlightKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(highlightTrajs, forKey: Self.highlightKey) }
+    }
+    /// Test snapshots: highlight as if playing, without sound.
+    @ObservationIgnored var highlightPreview = false
+    /// The trajectories under the playhead, while playing with Highlight Trajs on.
+    var playingTrajectoryIDs: Set<String> {
+        guard highlightTrajs, isPlaying || highlightPreview, let d = piece?.display else { return [] }
+        let t = playheadTime
+        var out = Set<String>()
+        for tr in d.trajectories where !tr.isSilent && !hiddenTracks.contains(tr.track) {
+            guard let a = tr.points.first?.t, let b = tr.points.last?.t, a <= t, t < b else { continue }
+            out.insert(tr.id)
+        }
+        return out
+    }
 
     // MARK: Display prefs
 
@@ -335,12 +497,20 @@ final class DocumentSession {
         if let d = engine?.recordingDuration, d > rebuilt.duration { rebuilt.duration = d }
         piece = rebuilt
         engine?.load(score: rebuilt.score)
+        // An undone Add Track leaves the picker on a track that is gone.
+        if editingTrack >= model.instrumentation.count { editingTrack = max(0, model.instrumentation.count - 1) }
         let ids = Set(rebuilt.display.trajectories.map(\.id))
         selection = selection.intersection(ids)
         if playheadTime != t { playheadTime = t }
     }
 
     func undo() {
+        // Dots placed but not yet a trajectory come off one at a time first.
+        if let prev = pendingUndo.popLast() {
+            pendingRedo.append(pendingPoints)
+            restorePending(prev)
+            return
+        }
         guard let current = piece?.model, let prev = undoStack.popLast() else { return }
         redoStack.append(HistoryStep(label: prev.label, model: current, date: prev.date))
         replaceModel(prev.model)
@@ -348,6 +518,11 @@ final class DocumentSession {
     }
 
     func redo() {
+        if let next = pendingRedo.popLast() {
+            pendingUndo.append(pendingPoints)
+            restorePending(next)
+            return
+        }
         guard let current = piece?.model, let next = redoStack.popLast() else { return }
         undoStack.append(HistoryStep(label: next.label, model: current, date: next.date))
         replaceModel(next.model)
@@ -461,9 +636,39 @@ final class DocumentSession {
         var xs = [0.0]
         var acc = 0.0
         for d in traj.durArray ?? [1] { acc += d; xs.append(acc) }
-        return zip(times, xs).enumerated().map { i, pair in
+        var handles = zip(times, xs).enumerated().map { i, pair in
             DragHandle(trajectoryID: id, index: i, time: pair.0, logFreq: traj.compute(min(1, max(0, pair.1)), logScale: true))
         }
+        if let seg = Self.slopeSegment(traj), times.indices.contains(seg.dots.1) {
+            // The orientation dot sits on the curve halfway through its sloped part.
+            let t = (times[seg.dots.0] + times[seg.dots.1]) / 2
+            let x = (xs[seg.dots.0] + xs[seg.dots.1]) / 2
+            handles.append(DragHandle(trajectoryID: "slope:" + id, index: 0, time: t,
+                                      logFreq: traj.compute(min(1, max(0, x)), logScale: true), isOrientation: true))
+        }
+        return handles
+    }
+
+    /// The sloped part of a sloped shape: its two end dots, the pitches at them, and whether
+    /// it eases out (Sloped Start, Ladle: `id2`) or in (Sloped End, Reverse Ladle: `id3`).
+    static func slopeSegment(_ traj: Trajectory) -> (dots: (Int, Int), easesOut: Bool, lf: (Double, Double))? {
+        let l = traj.logFreqs
+        switch traj.id {
+        case 2 where l.count >= 2: return ((0, 1), true, (l[0], l[1]))
+        case 3 where l.count >= 2: return ((0, 1), false, (l[0], l[1]))
+        case 4 where l.count >= 3: return ((0, 1), true, (l[0], l[1]))
+        case 5 where l.count >= 3: return ((1, 2), false, (l[1], l[2]))
+        default: return nil
+        }
+    }
+
+    /// The slope that puts the sloped part's midpoint at `logFreq` (0.1–10).
+    static func slope(for traj: Trajectory, logFreq: Double) -> Double? {
+        guard let seg = slopeSegment(traj), abs(seg.lf.1 - seg.lf.0) > 1e-6 else { return nil }
+        let f = min(max((logFreq - seg.lf.0) / (seg.lf.1 - seg.lf.0), 0.001), 0.999)
+        // id2 at x = ½: a + (b − a)(1 − ½^s); id3: a + (b − a)·½^s.
+        let s = seg.easesOut ? log(1 - f) / log(0.5) : log(f) / log(0.5)
+        return min(max(s, 0.1), 10)
     }
 
     /// The model from before a dot drag began, while the drag is shown live (nil otherwise).
@@ -472,12 +677,27 @@ final class DocumentSession {
 
     /// The dot drag shown live: the move is applied to the model from before the drag and
     /// drawn (not played, not undoable) at most ~40 times a second; `endHandleDrag` commits it.
+    /// Dragging a trajectory's dot (or its orientation dot) puts that trajectory in edit.
+    private func enterEdit(for handle: DragHandle) {
+        let id = handle.trajectoryID.hasPrefix("slope:") ? String(handle.trajectoryID.dropFirst(6)) : handle.trajectoryID
+        if editingTrajectoryID != id, selection == [id] { editingTrajectoryID = id }
+    }
+
     func previewHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
         guard !handle.trajectoryID.hasPrefix("meter:"), handle.trajectoryID != "pending" else { return }
+        enterEdit(for: handle)
         let now = Date()
         guard now.timeIntervalSince(lastDragPreview) > 1.0 / 40 else { return }
         lastDragPreview = now
         if dragBase == nil { dragBase = piece?.model }
+        if handle.trajectoryID.hasPrefix("slope:") {
+            let id = String(handle.trajectoryID.dropFirst(6))
+            guard var m = dragBase, let loc = m.location(ofTrajectory: id), let traj = m.trajectory(at: loc),
+                  let s = Self.slope(for: traj, logFreq: logFreq), (try? m.setSlope(at: loc, s)) != nil else { return }
+            piece = LoadedPiece.make(from: m, previous: piece?.description, changedTrack: loc.track, changedPhrases: [loc.phraseIdx],
+                                     reusingScore: piece?.score)
+            return
+        }
         guard var m = dragBase, let loc = m.location(ofTrajectory: handle.trajectoryID) else { return }
         // While dragging, the curve follows the pointer exactly; the Sargam Magnet snaps it to
         // a note only on release.
@@ -514,6 +734,18 @@ final class DocumentSession {
         applyEdit("Divide into \(parts)", track: loc.track, phrases: [loc.phraseIdx]) { try $0.divideIntoSimpleMultiple(at: loc, parts: parts) }
     }
 
+    /// Double-click in Select: cut the trajectory in two at `time` (one undo step) and edit
+    /// the first half with its new end dot, where the halves meet, selected.
+    func splitTrajectory(_ id: String, at time: Double) {
+        guard isEditable, let loc = piece?.model?.location(ofTrajectory: id) else { return }
+        var ids: [String] = []
+        applyEdit("Cut in two", track: loc.track, phrases: [loc.phraseIdx]) { ids = try $0.splitTrajectory(at: loc, time: time) }
+        guard let first = ids.first else { return }
+        selection = [first]
+        editingTrajectoryID = first
+        if let traj = selectedTrajectory { selectedDot = (traj.durArray?.count ?? 1) }
+    }
+
     /// Split the selected Simple Multiple into separate simple bends, one per segment; the
     /// first becomes the selection.
     func splitSelectedIntoBends() {
@@ -524,6 +756,14 @@ final class DocumentSession {
     }
 
     func endHandleDrag(_ handle: DragHandle, time: Double, logFreq: Double) {
+        if !handle.trajectoryID.hasPrefix("meter:"), handle.trajectoryID != "pending" { enterEdit(for: handle) }
+        if handle.trajectoryID.hasPrefix("slope:") {
+            let id = String(handle.trajectoryID.dropFirst(6))
+            guard let model = dragBase ?? piece?.model, let loc = model.location(ofTrajectory: id),
+                  let traj = model.trajectory(at: loc), let s = Self.slope(for: traj, logFreq: logFreq) else { cancelDragPreview(); return }
+            applyEdit("Slope", track: loc.track, phrases: [loc.phraseIdx]) { try $0.setSlope(at: loc, s) }
+            return
+        }
         if handle.trajectoryID.hasPrefix("meter:") {
             let parts = handle.trajectoryID.split(separator: ":").map(String.init)
             guard parts.count == 3 else { return }
@@ -533,8 +773,9 @@ final class DocumentSession {
         }
         if handle.trajectoryID == "pending" {
             guard pendingPoints.indices.contains(handle.index) else { return }
-            pendingPoints[handle.index] = TrajectoryPoint(time: time, logFreq: logFreq)
-            pendingPoints.sort { $0.time < $1.time }
+            var pts = pendingPoints
+            pts[handle.index] = TrajectoryPoint(time: time, logFreq: logFreq)
+            pendingPoints = pts.sorted { $0.time < $1.time }
             return
         }
         guard let model = dragBase ?? piece?.model, let loc = model.location(ofTrajectory: handle.trajectoryID) else { cancelDragPreview(); return }
@@ -560,8 +801,11 @@ final class DocumentSession {
     func clickHandle(_ handle: DragHandle) {
         cancelDragPreview()
         if handle.trajectoryID.hasPrefix("meter:") { seek(to: handle.time); return }
+        if handle.isOrientation { return }
         if handle.trajectoryID == "pending" {
-            pendingPoints.remove(at: handle.index)   // click a pending point to drop it
+            var pts = pendingPoints
+            pts.remove(at: handle.index)   // click a pending point to drop it
+            pendingPoints = pts
             return
         }
         selectedDot = selectedDot == handle.index ? nil : handle.index
@@ -724,6 +968,10 @@ final class DocumentSession {
             items.append(.separator)
             items.append(ContextMenuItem("Edit Phrases (Phrases tool, ⌘3)") { [weak self] in self?.editMode = .phraseDivisions })
         }
+        if isEditable {
+            items.append(.separator)
+            items.append(ContextMenuItem("Transcription Info…  (⌘I)") { [weak self] in self?.showInfo = true })
+        }
         return items
     }
 
@@ -739,36 +987,89 @@ final class DocumentSession {
         case .meter:
             break   // the canvas draws the region and reports it through onRegionChange
         case .draw:
-            pendingPoints.append(TrajectoryPoint(time: time, logFreq: logFreq))
-            pendingPoints.sort { $0.time < $1.time }
+            guard drawStyle == .dots else { return }   // Curve draws by dragging
+            if pendingPoints.isEmpty, !selection.isEmpty { selection = [] }   // a new drawing starts
+            pendingPoints = (pendingPoints + [TrajectoryPoint(time: time, logFreq: logFreq)]).sorted { $0.time < $1.time }
             auditionPitch(track: editingTrack, logFreq: logFreq)
+            if let n = Self.referenceDotCount(drawShapeID), pendingPoints.count >= n { commitPendingPoints() }
         }
     }
 
     /// Commit the pending points as a new trajectory of `drawShapeID` on the editing track.
     func commitPendingPoints() {
         guard pendingPoints.count >= 2 else { lastEditMessage = "Click at least two points"; return }
-        let pts = pendingPoints
-        let track = editingTrack, id = drawShapeID
+        if insertDrawn(pendingPoints, id: drawShapeID, label: "Draw trajectory") { resetPending() }
+    }
+
+    /// Draw ▸ Curve: a freehand stroke's key points (left to right) become one trajectory: a
+    /// Fixed note when it stays on one pitch, a simple Bend for two points, else a Simple
+    /// Multiple through them. Points closer than 30 ms are merged.
+    func commitCurve(_ raw: [(time: Double, logFreq: Double)]) {
+        guard editMode == .draw, drawStyle == .curve, isEditable else { return }
+        // One stroke is one trajectory: the simplest shape that follows the hand's wobble (#12).
+        let stroke = raw.map { TrajectoryPoint(time: $0.time, logFreq: $0.logFreq) }
+        guard let fit = StrokeFit.fit(stroke), fit.points.last!.time - fit.points[0].time >= 0.03 else {
+            lastEditMessage = "Draw a longer curve"; return
+        }
+        let pts = fit.points, id = fit.id
+        _ = insertDrawn(pts, id: id, label: "Draw curve")
+    }
+
+    /// Draw: the free ends on the editing track and string, those with nothing sounding right
+    /// after them (so a new trajectory fits there). A drag from one sketches the next.
+    var drawAnchors: [SIMDPoint] {
+        guard editMode == .draw, isEditable, pendingPoints.isEmpty, let d = piece?.display else { return [] }
+        let mine = d.trajectories.filter { $0.track == editingTrack && $0.string == editingString && !$0.isSilent }
+        let starts = mine.compactMap { $0.points.first?.t }.sorted()
+        let end = piece?.duration ?? .infinity
+        return mine.compactMap { tr in
+            guard let last = tr.points.last, last.t < end - 0.03 else { return nil }
+            // Something starting at this end (within a millisecond) leaves no room.
+            var lo = 0, hi = starts.count
+            while lo < hi { let m = (lo + hi) / 2; if starts[m] < last.t - 1e-3 { lo = m + 1 } else { hi = m } }
+            if lo < starts.count, starts[lo] <= last.t + 1e-3 { return nil }
+            return last
+        }
+    }
+
+    /// A drag from a free end: the next trajectory, starting exactly at that end and following
+    /// the stroke (fitted like a drawn curve, `StrokeFit`).
+    func commitStroke(from anchor: SIMDPoint, _ raw: [(time: Double, logFreq: Double)]) {
+        guard editMode == .draw, isEditable else { return }
+        var stroke = [TrajectoryPoint(time: anchor.t, logFreq: anchor.lf)]
+        stroke += raw.filter { $0.time > anchor.t + 1e-4 }.map { TrajectoryPoint(time: $0.time, logFreq: $0.logFreq) }
+        guard stroke.count >= 2, var fit = StrokeFit.fit(stroke), fit.points.last!.time - anchor.t >= 0.03 else {
+            lastEditMessage = "Drag further to the right to draw the next trajectory"; return
+        }
+        // It starts on the end it was pulled from, exactly, so the two join.
+        fit.points[0] = TrajectoryPoint(time: anchor.t, logFreq: anchor.lf)
+        if fit.id == 0 { fit.points = fit.points.map { TrajectoryPoint(time: $0.time, logFreq: anchor.lf) } }
+        _ = insertDrawn(fit.points, id: fit.id, label: "Draw from an end")
+    }
+
+    /// One drawn trajectory on the editing track, as one undo step; it becomes the selection.
+    @discardableResult
+    private func insertDrawn(_ pts: [TrajectoryPoint], id: Int, label: String) -> Bool {
+        let track = editingTrack
         var opts = NewTrajectoryOptions()
         opts.stringIdx = editingString
         opts.pluck = drawPluck
         opts.dampen = drawDampen
         var made: TrajectoryLocation? = nil
-        applyEdit("Draw trajectory") { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
-        if made != nil {
-            pendingPoints = []
-            if let loc = made, let t = piece?.model?.trajectory(at: loc) { selection = [t.uniqueId] }
-        }
+        applyEdit(label) { made = try $0.insertTrajectory(track: track, points: pts, id: id, options: opts) }
+        if let loc = made, let t = piece?.model?.trajectory(at: loc) { selection = [t.uniqueId] }
+        drawSelectionPicked = false
+        return made != nil
     }
 
-    func clearPendingPoints() { pendingPoints = [] }
+    func clearPendingPoints() { resetPending() }
 
     /// Escape: out of whatever is going on, in one press. Drops pending Draw points, the
     /// selected dot and the selection, and returns to the Select tool.
     func escapeKey() {
-        pendingPoints = []
+        resetPending()
         selectedDot = nil
+        editingTrajectoryID = nil
         selection = []
         if editMode != .select { editMode = .select }
     }
@@ -798,7 +1099,7 @@ final class DocumentSession {
             if let c = traj.startConsonant { d += "  \(c)-" }
             if let c = traj.endConsonant { d += "  -\(c)" }
             lines.append(d)
-            lines.append(traj.pitches.map { $0.sargamLetter }.joined(separator: " "))
+            lines.append(traj.pitches.map { pitchNotation.name($0, octave: true) }.joined(separator: " "))
         }
         tooltipText = lines.joined(separator: "\n")
     }
@@ -1052,6 +1353,30 @@ final class DocumentSession {
         applyEdit(label, track: 0, phrases: []) { try $0.updateMeter(m) }
     }
 
+    /// Meter mode's ruler: every pulse of the meters in view (with a little margin), as cycle
+    /// (level 0, "3"), beat (level 1, "3.2") or subdivision ticks. Read from the model, so the
+    /// ruler follows a dragged pulse.
+    var meterRulerTicks: [MeterRulerTick] {
+        let lo = viewport.timeStart - viewport.timeSpan * 0.1, hi = viewport.timeEnd + viewport.timeSpan * 0.1
+        var out: [MeterRulerTick] = []
+        for m in meters where m.startTime <= hi && m.startTime + m.durTot >= lo {
+            let perCycle = max(1, m.getPulsesPerCycle())
+            for (i, pulse) in m.allPulses.enumerated() where pulse.realTime >= lo && pulse.realTime <= hi && pulse.corporeal {
+                let pos = m.pulseIndexToHierarchicalPosition(i)
+                let cycle = i / perCycle + 1
+                let deepest = pos.lastIndex { $0 != 0 }
+                let level = deepest.map { $0 + 1 } ?? 0
+                let label: String
+                switch level {
+                case 0: label = "\(cycle)"
+                default: label = ([cycle] + pos.prefix(level).map { $0 + 1 }).map(String.init).joined(separator: ".")
+                }
+                out.append(MeterRulerTick(time: pulse.realTime, level: level, label: label))
+            }
+        }
+        return out
+    }
+
     /// The meter whose span contains `time`, if any.
     func meter(at time: Double) -> Meter? {
         meters.first { time >= $0.startTime && time <= $0.startTime + $0.durTot }
@@ -1152,10 +1477,13 @@ final class DocumentSession {
             items.append(ContextMenuItem(String(format: "Add Phrase Division at %.2f s", time)) { [weak self] in self?.insertPhraseDivision(at: time) })
             items.append(ContextMenuItem(String(format: "Add Chikari at %.2f s", time)) { [weak self] in self?.insertChikari(at: time) })
         }
+        items.append(.separator)
+        items.append(ContextMenuItem("Transcription Info…  (⌘I)") { [weak self] in self?.showInfo = true })
         return items
     }
 
     func selectTrajectory(_ id: String, extend: Bool) {
+        drawSelectionPicked = editMode == .draw
         if extend {
             if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
         } else {
@@ -1333,6 +1661,7 @@ final class DocumentSession {
                 status = "Loading spectrogram…"
                 let fileDuration = MediaLoaders.recordingDuration(of: media.audioURL) ?? loaded.duration
                 let excerpt = loaded.excerpt
+                transcribableRecording = excerpt == nil ? media.audioURL : nil   // an excerpt's times aren't the file's
                 let specDuration = excerpt.map { $0.end - $0.start } ?? fileDuration
                 async let spec = MediaLoaders.spectrogram(from: media, duration: fileDuration)
                 async let melo = MediaLoaders.melograph(from: media)
@@ -1360,6 +1689,7 @@ final class DocumentSession {
                 do {
                     try await engine.loadRecording(url: rec)
                     recordingFileName = rec.lastPathComponent
+                    transcribableRecording = rec
                     localRecordingToAnalyse = rec
                     loadRecordingVoice(for: rec)
                     if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
@@ -1379,6 +1709,9 @@ final class DocumentSession {
 
     /// The file name of the recording a transcription on this Mac plays, if it has one.
     var recordingFileName: String?
+    /// The whole recording this transcription plays, on this Mac, for the model to transcribe
+    /// into a new track (#17). Nil without a recording, or for an excerpt of one.
+    var transcribableRecording: URL?
     @ObservationIgnored private var localRecordingToAnalyse: URL?
 
     // MARK: Voice (Klatt voice preset): singer, location, or the recording alone
@@ -1386,10 +1719,15 @@ final class DocumentSession {
     /// The singer of this transcription (its `soloist`). Transcriptions on this Mac with the same
     /// singer share open phase and bandwidth, the voice fields, made from all their recordings.
     var singer: String { piece?.model?.soloist?.trimmingCharacters(in: .whitespaces) ?? "" }
-    /// Where this transcription's recording was made (room, mic, source). Recordings of the
+    /// Where this transcription's recording was made (room, mic, source): the file's own
+    /// `location` (#18), else the label this Mac keeps for the recording. Recordings of the
     /// singer at the same location share tilt and tract scale, which follow the recording chain
     /// rather than the singer (atsl TWO_PASS.md §5).
-    private(set) var location = ""
+    var location: String {
+        LocalLibrary.location(file: piece?.model?.location, recordingLabel: recordingLocation.isEmpty ? nil : recordingLocation)
+    }
+    /// This Mac's location label for the recording (from before locations were kept in files).
+    private(set) var recordingLocation = ""
 
     /// Where the voice playing now came from.
     enum VoiceSource: Equatable { case none, recording, pooled(singer: String, location: String) }
@@ -1414,7 +1752,7 @@ final class DocumentSession {
 
     private func loadRecordingVoice(for rec: URL) {
         voiceRecording = rec
-        location = LocalLibrary.location(ofRecording: rec) ?? ""
+        recordingLocation = LocalLibrary.location(ofRecording: rec) ?? ""
         reloadVoice()
     }
 
@@ -1439,21 +1777,46 @@ final class DocumentSession {
     }
 
     /// Label this transcription with its singer (an undoable edit; ⌘S saves it).
-    func setSinger(_ name: String) {
-        let clean = name.trimmingCharacters(in: .whitespaces)
-        guard clean != singer else { return }
-        applyEdit("Singer") { $0.soloist = clean.isEmpty ? nil : clean }
-        reloadVoice()
+    func setSinger(_ name: String) { setInfo(singer: name) }
+
+    /// Label where the recording was made: the file's `location` (an undoable edit; ⌘S saves
+    /// it), and this Mac's label for the recording, which voice pooling also reads.
+    func setLocation(_ name: String) { setInfo(location: name) }
+
+    /// Transcription Info (#18): title, singer and location as one undoable edit. nil leaves
+    /// a field as it is.
+    func setInfo(title: String? = nil, singer newSinger: String? = nil, location newLocation: String? = nil) {
+        let clean = { (s: String?) in s?.trimmingCharacters(in: .whitespaces) }
+        let t = clean(title).flatMap { $0.isEmpty || $0 == displayTitle ? nil : $0 }
+        let s = clean(newSinger).flatMap { $0 == singer ? nil : $0 }
+        let l = clean(newLocation).flatMap { $0 == location ? nil : $0 }
+        guard t != nil || s != nil || l != nil else { return }
+        let label = [t.map { _ in "Title" }, s.map { _ in "Singer" }, l.map { _ in "Location" }].compactMap { $0 }
+        applyEdit(label.count == 1 ? label[0] : "Transcription info") { m in
+            if let t { m.title = t }
+            if let s { m.soloist = s.isEmpty ? nil : s }
+            if let l { m.location = l }
+        }
+        // "Santa Cruz" typed on purpose reads as the web's default in the file; this Mac's label
+        // for the recording keeps it from falling back to an older one.
+        if let l, l == LocalLibrary.webDefaultLocation, let rec = voiceRecording {
+            LocalLibrary.setLocation(l, ofRecording: rec)
+            recordingLocation = l
+        }
+        if s != nil || l != nil { reloadVoice() }
     }
 
-    /// Label where the recording was made (kept with the recording at once; not an edit).
-    func setLocation(_ name: String) {
-        guard let rec = voiceRecording else { return }
-        let clean = name.trimmingCharacters(in: .whitespaces)
-        guard clean != location else { return }
-        LocalLibrary.setLocation(clean, ofRecording: rec)
-        location = clean
-        reloadVoice()
+    /// The window's title: the transcription's own title, else the library's.
+    var displayTitle: String {
+        let t = piece?.model?.title.trimmingCharacters(in: .whitespaces) ?? ""
+        return t.isEmpty || t.lowercased() == "untitled" ? summary.title : t
+    }
+
+    /// Under the window title: raga · singer · location, and the owner when it isn't you.
+    func subtitle(currentUserID: String?) -> String {
+        var parts = [piece?.model?.raga.name ?? summary.ragaName ?? "", singer, location]
+        if let owner = summary.ownerName, let uid = summary.userID, uid != currentUserID { parts.append(owner) }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     #if os(macOS)
@@ -1566,6 +1929,7 @@ final class DocumentSession {
             guard let engine else { return }
             try await engine.loadRecording(url: copy)
             recordingFileName = copy.lastPathComponent
+            transcribableRecording = copy
             spectrogram = nil
             melograph = nil
             Task { await loadLocalMedia(for: copy) }
@@ -1587,6 +1951,15 @@ final class DocumentSession {
     var recordingDuration: Double? { engine?.recordingDuration }
     /// Engine musical time read directly (not the block-quantised `playheadTime`).
     var engineTime: Double { engine?.musicalTime ?? 0 }
+    /// The mixer's meters: each track's and the recording's peak since the last call (after
+    /// their faders, before the output), and the output's last block.
+    func takeMeterPeaks() -> (tracks: [Float], recording: Float, output: Float) {
+        guard let engine else { return ([], 0, 0) }
+        let n = (piece?.tracks.map(\.id).max() ?? -1) + 1
+        let p = engine.takePeaks(trackCount: n)
+        return (p.tracks, p.recording, engine.peakLevel)
+    }
+    var hasRecording: Bool { engine?.recordingDuration != nil }
     func attachRecording(url: URL) async throws {
         guard let engine else { throw AudioEngineError.notImplemented("engine not started") }
         try await engine.loadRecording(url: url)
@@ -1665,8 +2038,18 @@ final class DocumentSession {
     func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; pushTrackGains(track) }
     func setSecondStringGain(_ track: Int, _ g: Float) { secondStringGains[track] = g; pushTrackGains(track) }
     func setChikariGain(_ track: Int, _ g: Float) { chikariGains[track] = g; pushTrackGains(track) }
+    func setTrackPan(_ track: Int, _ p: Float) { trackPans[track] = p; engine?.setTrackPan(track: track, p) }
+    /// Whether any channel is soloed, and so whether an unsoloed one is silent.
+    var anySolo: Bool { !soloTracks.isEmpty || recordingSoloed }
+    func trackIsHeard(_ track: Int) -> Bool { !mutedTracks.contains(track) && (!anySolo || soloTracks.contains(track)) }
+    var recordingIsHeard: Bool { !recordingMuted && (!anySolo || recordingSoloed) }
+    /// Every channel's gain to the engine, after mute and solo.
+    private func pushMix() {
+        for t in trackGains.keys { pushTrackGains(t) }
+        engine?.setRecordingGain(recordingIsHeard ? recordingGain : 0)
+    }
     private func pushTrackGains(_ track: Int) {
-        let mute: Float = mutedTracks.contains(track) ? 0 : 1
+        let mute: Float = trackIsHeard(track) ? 1 : 0
         engine?.setTrackGain(track: track, string: 0, gain: (trackGains[track] ?? 1) * mute)
         engine?.setTrackGain(track: track, string: 1, gain: (secondStringGains[track] ?? 1) * mute)
         engine?.setChikariGain(track: track, gain: (chikariGains[track] ?? 1) * mute)
@@ -1764,6 +2147,40 @@ final class DocumentSession {
         let mid = (viewport.logFreqMin + viewport.logFreqMax) / 2
         viewport.logFreqMin = mid - clamped / 2
         viewport.logFreqMax = mid + clamped / 2
+    }
+
+    /// The editor bar's fit buttons (Logic's |↔| and ↕), one jump each. Time: the selection's
+    /// span with a little room either side, or the whole piece when nothing is selected.
+    func fitTime() {
+        guard let piece else { return }
+        let sel = piece.display.trajectories.filter { selection.contains($0.id) }
+        var lo = 0.0, hi = piece.duration
+        if let first = sel.compactMap({ $0.points.first?.t }).min(), let last = sel.compactMap({ $0.points.last?.t }).max() {
+            let pad = max((last - first) * 0.05, 0.25)
+            lo = first - pad; hi = last + pad
+        }
+        let span = min(max(hi - lo, timeSpanLimits.lowerBound), max(piece.duration, timeSpanLimits.lowerBound))
+        let start = min(max(0, (lo + hi) / 2 - span / 2), max(0, piece.duration - span))
+        viewport.timeStart = start
+        viewport.timeEnd = start + span
+    }
+
+    /// Pitch: the selected trajectories' range, or every sounding trajectory in view, with a
+    /// fifth of an octave of room above and below; within the pitch zoom limits.
+    func fitPitch() {
+        guard let piece else { return }
+        let trajs = piece.display.trajectories.filter { !$0.isSilent }
+        let chosen = selection.isEmpty
+            ? trajs.filter { t in t.points.contains { $0.t >= viewport.timeStart && $0.t <= viewport.timeEnd } }
+            : trajs.filter { selection.contains($0.id) }
+        let inView = selection.isEmpty, t0 = viewport.timeStart, t1 = viewport.timeEnd
+        let lfs = chosen.flatMap { t in t.points.filter { !inView || ($0.t >= t0 && $0.t <= t1) }.map(\.lf) }
+        guard let lo = lfs.min(), let hi = lfs.max() else { return }
+        let pad = 0.2
+        let span = min(max(hi - lo + 2 * pad, Self.pitchSpanLimits.lowerBound), Self.pitchSpanLimits.upperBound)
+        let mid = (lo + hi) / 2
+        viewport.logFreqMin = mid - span / 2
+        viewport.logFreqMax = mid + span / 2
     }
 
     /// Shift the view by `fraction` of its height (the side buttons use half a view).

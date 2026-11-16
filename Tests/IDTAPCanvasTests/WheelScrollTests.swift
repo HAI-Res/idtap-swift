@@ -4,7 +4,7 @@ import XCTest
 @testable import IDTAPCanvas
 
 /// Mouse wheel: one notch is one quarter-view step through time; Shift + wheel (a sideways
-/// delta) is a step in pitch. Trackpad deltas still accumulate to the threshold. Off means off.
+/// delta) is a step in pitch. Trackpad deltas still accumulate to a (small) threshold. Off means off.
 final class WheelScrollTests: XCTestCase {
 
     private func makeView() -> TimelineView {
@@ -46,8 +46,20 @@ final class WheelScrollTests: XCTestCase {
     func testTrackpadStillAccumulatesToTheThreshold() {
         let view = makeView()
         let before = view.viewport
-        view.scrollWheel(with: wheel(dy: -10, precise: true))     // well under the 50-point threshold
+        view.scrollWheel(with: wheel(dy: -3, precise: true))      // under the 5-point threshold
         XCTAssertEqual(view.viewport, before, "a small trackpad movement should not step")
+    }
+
+    /// Trackpad steps are small (issue #12): 10 pt of travel is two steps of 1/40 of the view,
+    /// set once, not a quarter-screen jump.
+    func testTrackpadStepsAreSmall() {
+        let view = makeView()
+        var reported: [Viewport] = []
+        view.onViewportChange = { reported.append($0) }
+        let before = view.viewport
+        view.scrollWheel(with: wheel(dy: -10, precise: true))
+        XCTAssertEqual(abs(view.viewport.logFreqMin - before.logFreqMin), 2.0 / 40 * 2, accuracy: 1e-9)
+        XCTAssertEqual(reported.count, 1, "one event, one viewport change")
     }
 
     func testWheelOffMeansOff() {

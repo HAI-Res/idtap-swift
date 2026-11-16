@@ -57,6 +57,18 @@ public struct TimelineConfiguration {
     /// Phrase and chikari modes: a dashed line follows the pointer to show where a click lands,
     /// and clicks on curves count as clicks on the background (see `TimelineView.placesTimes`).
     public var placesTimes: Bool = false
+    /// A plain drag on the background rubber-bands the selection (see `TimelineView.plainDragSelects`).
+    public var plainDragSelects: Bool = false
+    /// A drag draws a freehand stroke (see `TimelineView.freehandDraws`).
+    public var freehandDraws: Bool = false
+    public var onFreehandStroke: (([(time: Double, logFreq: Double)]) -> Void)? = nil
+    /// Draw: free trajectory ends a drag can pull the next trajectory from.
+    public var strokeAnchors: [SIMDPoint] = []
+    public var onAnchoredStroke: ((SIMDPoint, [(time: Double, logFreq: Double)]) -> Void)? = nil
+    /// A double-click on a trajectory's line: (trajectory, time, log2 frequency).
+    public var onTrajectoryDoubleClick: ((DisplayTrajectory, Double, Double) -> Void)? = nil
+    /// Highlight Trajs: ids of the trajectories being played, drawn in the playing colour.
+    public var playingTrajectories: Set<String> = []
     /// Where a click at a time would really place its thing (a division snaps to a trajectory
     /// boundary); the guide line is drawn there. Nil result hides the guide.
     public var timeGuideSnap: ((Double) -> Double?)? = nil
@@ -187,6 +199,7 @@ public struct TimelineRepresentable {
             view.melograph = c.melograph
         }
         if view.selection != c.selection { view.selection = c.selection }
+        view.playingTrajectories = c.playingTrajectories
         if view.dragHandles != c.dragHandles { view.dragHandles = c.dragHandles }
         if view.selectedHandleIndex != c.selectedHandleIndex { view.selectedHandleIndex = c.selectedHandleIndex }
         if !idtapRegionsEqual(view.region, c.region) { view.region = c.region }
@@ -197,6 +210,12 @@ public struct TimelineRepresentable {
         if view.wheelScrollingEnabled != c.wheelScrollingEnabled { view.wheelScrollingEnabled = c.wheelScrollingEnabled }
         if view.reverseWheelDirection != c.reverseWheelDirection { view.reverseWheelDirection = c.reverseWheelDirection }
         if view.placesTimes != c.placesTimes { view.placesTimes = c.placesTimes }
+        if view.plainDragSelects != c.plainDragSelects { view.plainDragSelects = c.plainDragSelects }
+        if view.freehandDraws != c.freehandDraws { view.freehandDraws = c.freehandDraws }
+        view.onFreehandStroke = c.onFreehandStroke
+        if view.strokeAnchors != c.strokeAnchors { view.strokeAnchors = c.strokeAnchors }
+        view.onAnchoredStroke = c.onAnchoredStroke
+        view.onTrajectoryDoubleClick = c.onTrajectoryDoubleClick
         view.timeGuideSnap = c.timeGuideSnap
         view.onHandleDragEnd = onHandleDragEnd
         view.onHandleDragMove = onHandleDragMove
@@ -284,6 +303,8 @@ public struct TimeAxisRepresentable {
     public var regionActive: Bool
     public var onContextMenu: ((Double, Double) -> [ContextMenuItem])?
     public var onPhraseRowClick: ((Double) -> Void)?
+    /// Meter mode's cycle and beat ticks (see `TimeAxisView.meterTicks`); nil shows seconds.
+    public var meterTicks: [MeterRulerTick]?
 
     public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(),
                 labels: [DisplayMarker] = [], timeOffset: Double = 0,
@@ -293,7 +314,9 @@ public struct TimeAxisRepresentable {
                 onScrub: ((Double) -> Void)? = nil,
                 onRegionChange: (((Double, Double)?) -> Void)? = nil,
                 onContextMenu: ((Double, Double) -> [ContextMenuItem])? = nil,
-                onPhraseRowClick: ((Double) -> Void)? = nil) {
+                onPhraseRowClick: ((Double) -> Void)? = nil,
+                meterTicks: [MeterRulerTick]? = nil) {
+        self.meterTicks = meterTicks
         self.onContextMenu = onContextMenu
         self.onPhraseRowClick = onPhraseRowClick
         self.macRuler = macRuler
@@ -319,6 +342,7 @@ public struct TimeAxisRepresentable {
         v.phrasesEnd = phrasesEnd
         if let c = phraseDivisionColor { v.phraseDivisionColor = c }
         v.timeOffset = timeOffset
+        v.meterTicks = meterTicks
         v.macRuler = macRuler
         v.rulerLight = rulerLight
         v.playheadTime = playheadTime
@@ -337,16 +361,20 @@ public struct PitchAxisRepresentable {
     public var viewport: Viewport
     public var style: CanvasStyle
     public var sargamLines: [SargamLine]
+    /// Twelve note names from C: draw the axis as a piano keyboard (Western names).
+    public var pianoKeyNames: [String]?
 
-    public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(), sargamLines: [SargamLine] = []) {
+    public init(viewport: Viewport, style: CanvasStyle = CanvasStyle(), sargamLines: [SargamLine] = [], pianoKeyNames: [String]? = nil) {
         self.viewport = viewport
         self.style = style
         self.sargamLines = sargamLines
+        self.pianoKeyNames = pianoKeyNames
     }
 
     fileprivate func configure(_ v: PitchAxisView) {
         v.style = style
         v.sargamLines = sargamLines
+        v.pianoKeyNames = pianoKeyNames
         v.viewport = viewport
     }
 }

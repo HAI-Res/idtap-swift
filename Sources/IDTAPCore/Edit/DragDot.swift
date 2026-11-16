@@ -392,6 +392,12 @@ public extension Piece {
         }
 
         let fixedLike = traj.id == 0 || traj.id == 13
+        // A moving shape left with one pitch (a fixed note re-typed before re-typing gave it
+        // one per dot): give it a pitch per dot, so the dot being dragged has one to move.
+        if (1...6).contains(traj.id), traj.pitches.count == 1 {
+            let need = (traj.id == 4 || traj.id == 5) ? 3 : 2
+            traj.pitches = Array(repeating: traj.pitches[0], count: need)
+        }
         if traj.logFreqs.indices.contains(idx) || (fixedLike && idx <= 1 && !traj.pitches.isEmpty) {
             // A fixed shape stores one pitch here (the web stores two copies); either dot sets it.
             let newPitch = raga.pitchFromLogFreq(logFreq)
