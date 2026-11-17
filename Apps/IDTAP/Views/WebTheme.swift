@@ -54,6 +54,8 @@ enum WebTheme {
     static let modeTileSize: CGFloat = 30
     static let playerHeight: CGFloat = 100
     static let controlsHeight: CGFloat = 200
+    /// The Mix panel is taller: its channel strips need room for a fader.
+    static let mixerHeight: CGFloat = 340
     static let axisThickness: CGFloat = 20
     static let scrollBar: CGFloat = 20
 

@@ -15,6 +15,7 @@ struct ControlBar: View {
     @Binding var controlsShown: Bool
     private let theme = BarTheme(.mac)
     @Environment(\.openWindow) private var openWindow
+    @State private var metronomeOpen = false
 
     /// (panel mode, SF Symbol, name): the bottom panels, as the player's icons were.
     static let panels: [(String, String, String)] = [
@@ -118,10 +119,25 @@ struct ControlBar: View {
 
     private var rightGroup: some View {
         HStack(spacing: 8) {
-            BarButton(theme: theme, on: document.metronomeEnabled, action: { document.metronomeEnabled.toggle() }) {
+            BarButton(theme: theme, on: document.metronomeEnabled, action: { metronomeOpen = true }) {
                 Image(systemName: "metronome").font(.system(size: 13))
             }
-            .tip(document.pieceInfo.meterCount == 0 ? "Metronome (clicks on the meter's pulses; this piece has no meter yet)" : "Metronome: click on the meter's pulses")
+            .popover(isPresented: $metronomeOpen, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("Metronome", isOn: $document.metronomeEnabled).toggleStyle(.switch).controlSize(.small)
+                        .font(.system(size: 12, weight: .semibold))
+                    DropSlider(title: "Volume", value: Binding(get: { Double(document.metronomeGain) }, set: { document.metronomeGain = Float($0) }),
+                               range: 0...1, readout: String(format: "%.0f%%", document.metronomeGain * 100), lockedWhilePlaying: false)
+                        .disabled(!document.metronomeEnabled)
+                    if document.pieceInfo.meterCount == 0 {
+                        Text("This piece has no meter yet, so there is nothing to click on.").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(12)
+                .frame(width: 230)
+            }
+            .tip("Metronome: clicks on the meter's pulses. Click for on/off and its volume")
             HStack(spacing: 4) {
                 Image(systemName: "speaker.fill").font(.system(size: 10)).foregroundStyle(theme.secondary)
                 Slider(value: Binding(get: { Double(document.masterGain) }, set: { document.masterGain = Float($0) }), in: 0...1)
@@ -154,6 +170,7 @@ struct LCDDisplay: View {
     @State private var editingTime = false
     @State private var timeText = ""
     @State private var editingSa = false
+    @State private var editingSpeed = false
 
     private static var lcd: Color { WebTheme.g(0.07, 0.97) }
     private static var digit: Color { WebTheme.g(0.93, 0.08) }
@@ -182,27 +199,26 @@ struct LCDDisplay: View {
                 .tip("The meter's tempo (beats per minute) at the playhead")
                 separator
                 field(width: 112, caption: saCaption) {
-                    Text(document.pieceInfo.ragaName ?? document.summary.ragaName ?? "–")
-                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                }
-                .onTapGesture { if document.barEditable { editingSa = true } }
-                .popover(isPresented: $editingSa, arrowEdge: .bottom) { saEditor }
-                .tip(document.barEditable ? "Raga and Sa. Click to change Sa" : "Raga and Sa")
-                separator
-                Menu {
-                    ForEach([0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5], id: \.self) { v in
-                        Button { document.speed = v } label: {
-                            if abs(document.speed - v) < 1e-6 { Label(String(format: "%.2f×", v), systemImage: "checkmark") }
-                            else { Text(String(format: "%.2f×", v)) }
+                    HStack(spacing: 4) {
+                        Text(document.pieceInfo.ragaName ?? document.summary.ragaName ?? "–")
+                            .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        if document.transpositionCents != 0 {
+                            Text(String(format: "%+.0f¢", document.transpositionCents))
+                                .font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(BarTheme.logicBlue)
                         }
                     }
-                } label: {
-                    field(width: 52, caption: "SPEED") {
-                        Text(String(format: "%.2f×", document.speed)).font(.system(size: 13, weight: .medium, design: .monospaced))
-                    }
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .tip("Playback speed (the pitch stays)")
+                .onTapGesture { editingSa = true }
+                .popover(isPresented: $editingSa, arrowEdge: .bottom) { pitchEditor }
+                .tip("Raga and Sa. Click to shift the pitch\(document.barEditable ? " or change Sa" : "")")
+                separator
+                field(width: 52, caption: "SPEED") {
+                    Text(String(format: "%.2f×", document.speed)).font(.system(size: 13, weight: .medium, design: .monospaced))
+                        .foregroundStyle(document.speed == 1 ? Self.digit : BarTheme.logicBlue)
+                }
+                .onTapGesture { editingSpeed = true }
+                .popover(isPresented: $editingSpeed, arrowEdge: .bottom) { speedEditor }
+                .tip("Playback speed (the pitch stays). Click to change it")
             }
             .frame(height: 40)
             progressLine
@@ -291,13 +307,65 @@ struct LCDDisplay: View {
         .padding(10)
     }
 
-    private var saEditor: some View {
-        HStack(spacing: 8) {
-            Text("Sa")
-            NumberField(value: document.pieceInfo.fundamental ?? 220, range: 60...1000, step: 1, format: "%.2f") { document.setSaFrequency($0) }
-                .frame(width: 80)
-            Text("Hz").foregroundStyle(.secondary)
+    /// Click Sa: a pitch-shift slider (the recording and the synthesis together) and, on an
+    /// editable piece, Sa's frequency.
+    private var pitchEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            DropSlider(title: "Pitch shift", value: $document.transpositionCents, range: -200...200,
+                       readout: String(format: "%+.0f¢", document.transpositionCents), reset: 0,
+                       isPlaying: document.isPlaying)
+            if document.barEditable {
+                Divider()
+                HStack(spacing: 8) {
+                    Text("Sa")
+                    NumberField(value: document.pieceInfo.fundamental ?? 220, range: 60...1000, step: 1, format: "%.2f") { document.setSaFrequency($0) }
+                        .frame(width: 80)
+                    Text("Hz").foregroundStyle(.secondary)
+                }
+            }
         }
-        .padding(10)
+        .padding(12)
+        .frame(width: 250)
+    }
+
+    /// Click the speed: half to double speed on a slider, the pitch kept.
+    private var speedEditor: some View {
+        DropSlider(title: "Speed", value: Binding(get: { log2(document.speed) }, set: { document.speed = pow(2, $0) }), range: -1...1,
+                   readout: String(format: "%.2f×", document.speed), reset: 0, isPlaying: document.isPlaying,
+                   ends: ("0.5×", "2×"))
+            .padding(12)
+            .frame(width: 250)
+    }
+}
+
+/// A drop-down slider (the LCD's pitch and speed, the metronome's volume): a title and readout,
+/// the slider, and a Reset button. Pitch and speed can't change while playing.
+struct DropSlider: View {
+    let title: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var readout: String
+    var reset: Double? = nil
+    var isPlaying = false
+    var lockedWhilePlaying = true
+    var ends: (String, String)? = nil
+
+    var body: some View {
+        let locked = isPlaying && lockedWhilePlaying
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Text(readout).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                if let reset {
+                    Button("Reset") { value = reset }.controlSize(.small).disabled(value == reset || locked)
+                }
+            }
+            Slider(value: $value, in: range).controlSize(.small).disabled(locked)
+            if let ends {
+                HStack { Text(ends.0); Spacer(); Text(ends.1) }.font(.system(size: 9.5)).foregroundStyle(.secondary)
+            }
+            if locked { Text("Stop playback to change it.").font(.system(size: 10.5)).foregroundStyle(.secondary) }
+        }
     }
 }

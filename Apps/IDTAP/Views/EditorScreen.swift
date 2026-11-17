@@ -45,7 +45,7 @@ struct EditorScreen: View {
                 .frame(maxHeight: .infinity)
             if controlsShown {
                 ControlsPanelView(document: document, mode: controlsMode, onClose: { controlsShown = false })
-                    .frame(height: WebTheme.controlsHeight)
+                    .frame(height: controlsMode == "Synthesis" ? WebTheme.mixerHeight : WebTheme.controlsHeight)
             }
             #if DEBUG
             Color.clear.frame(height: 0).onAppear {

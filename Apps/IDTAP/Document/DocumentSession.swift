@@ -78,7 +78,16 @@ final class DocumentSession {
     /// Tracks hidden from the timeline (the web's `track.displaying`).
     var hiddenTracks: Set<Int> = []
     /// Tracks muted in the mix (the web's `track.sounding`).
-    var mutedTracks: Set<Int> = [] { didSet { for t in trackGains.keys { pushTrackGains(t) } } }
+    var mutedTracks: Set<Int> = [] { didSet { pushMix() } }
+    /// Tracks soloed in the mixer: while any channel (a track or the recording) is soloed, only
+    /// the soloed ones are heard.
+    var soloTracks: Set<Int> = [] { didSet { pushMix() } }
+    /// The recording's own channel strip: mute, solo and pan.
+    var recordingMuted = false { didSet { pushMix() } }
+    var recordingSoloed = false { didSet { pushMix() } }
+    var recordingPan: Float = 0 { didSet { engine?.setRecordingPan(recordingPan) } }
+    /// Pan per track, -1 (left) … 1 (right).
+    var trackPans: [Int: Float] = [:]
 
     enum EditMode: String, CaseIterable { case select = "Select", draw = "Draw", phraseDivisions = "Phrase divisions", chikaris = "Chikaris", meter = "Meter" }
     /// Hover text for the canvas tooltip plate (fixed corner, never follows the pointer).
@@ -281,7 +290,7 @@ final class DocumentSession {
     var loopEnabled = false { didSet { pushLoop() } }
     var loopStart: Double = 0 { didSet { pushLoop() } }
     var loopEnd: Double = 0 { didSet { pushLoop() } }
-    var recordingGain: Float = 1 { didSet { engine?.setRecordingGain(recordingGain) } }
+    var recordingGain: Float = 1 { didSet { pushMix() } }
     var masterGain: Float = 0.8 { didSet { engine?.setMasterGain(masterGain) } }
     var metronomeEnabled = false { didSet { engine?.setMetronome(enabled: metronomeEnabled) } }
     var metronomeGain: Float = 0.6 { didSet { engine?.setMetronomeGain(metronomeGain) } }
@@ -1004,6 +1013,38 @@ final class DocumentSession {
         }
         let pts = fit.points, id = fit.id
         _ = insertDrawn(pts, id: id, label: "Draw curve")
+    }
+
+    /// Draw: the free ends on the editing track and string, those with nothing sounding right
+    /// after them (so a new trajectory fits there). A drag from one sketches the next.
+    var drawAnchors: [SIMDPoint] {
+        guard editMode == .draw, isEditable, pendingPoints.isEmpty, let d = piece?.display else { return [] }
+        let mine = d.trajectories.filter { $0.track == editingTrack && $0.string == editingString && !$0.isSilent }
+        let starts = mine.compactMap { $0.points.first?.t }.sorted()
+        let end = piece?.duration ?? .infinity
+        return mine.compactMap { tr in
+            guard let last = tr.points.last, last.t < end - 0.03 else { return nil }
+            // Something starting at this end (within a millisecond) leaves no room.
+            var lo = 0, hi = starts.count
+            while lo < hi { let m = (lo + hi) / 2; if starts[m] < last.t - 1e-3 { lo = m + 1 } else { hi = m } }
+            if lo < starts.count, starts[lo] <= last.t + 1e-3 { return nil }
+            return last
+        }
+    }
+
+    /// A drag from a free end: the next trajectory, starting exactly at that end and following
+    /// the stroke (fitted like a drawn curve, `StrokeFit`).
+    func commitStroke(from anchor: SIMDPoint, _ raw: [(time: Double, logFreq: Double)]) {
+        guard editMode == .draw, isEditable else { return }
+        var stroke = [TrajectoryPoint(time: anchor.t, logFreq: anchor.lf)]
+        stroke += raw.filter { $0.time > anchor.t + 1e-4 }.map { TrajectoryPoint(time: $0.time, logFreq: $0.logFreq) }
+        guard stroke.count >= 2, var fit = StrokeFit.fit(stroke), fit.points.last!.time - anchor.t >= 0.03 else {
+            lastEditMessage = "Drag further to the right to draw the next trajectory"; return
+        }
+        // It starts on the end it was pulled from, exactly, so the two join.
+        fit.points[0] = TrajectoryPoint(time: anchor.t, logFreq: anchor.lf)
+        if fit.id == 0 { fit.points = fit.points.map { TrajectoryPoint(time: $0.time, logFreq: anchor.lf) } }
+        _ = insertDrawn(fit.points, id: fit.id, label: "Draw from an end")
     }
 
     /// One drawn trajectory on the editing track, as one undo step; it becomes the selection.
@@ -1908,6 +1949,15 @@ final class DocumentSession {
     var recordingDuration: Double? { engine?.recordingDuration }
     /// Engine musical time read directly (not the block-quantised `playheadTime`).
     var engineTime: Double { engine?.musicalTime ?? 0 }
+    /// The mixer's meters: each track's and the recording's peak since the last call (after
+    /// their faders, before the output), and the output's last block.
+    func takeMeterPeaks() -> (tracks: [Float], recording: Float, output: Float) {
+        guard let engine else { return ([], 0, 0) }
+        let n = (piece?.tracks.map(\.id).max() ?? -1) + 1
+        let p = engine.takePeaks(trackCount: n)
+        return (p.tracks, p.recording, engine.peakLevel)
+    }
+    var hasRecording: Bool { engine?.recordingDuration != nil }
     func attachRecording(url: URL) async throws {
         guard let engine else { throw AudioEngineError.notImplemented("engine not started") }
         try await engine.loadRecording(url: url)
@@ -1986,8 +2036,18 @@ final class DocumentSession {
     func setTrackGain(_ track: Int, _ g: Float) { trackGains[track] = g; pushTrackGains(track) }
     func setSecondStringGain(_ track: Int, _ g: Float) { secondStringGains[track] = g; pushTrackGains(track) }
     func setChikariGain(_ track: Int, _ g: Float) { chikariGains[track] = g; pushTrackGains(track) }
+    func setTrackPan(_ track: Int, _ p: Float) { trackPans[track] = p; engine?.setTrackPan(track: track, p) }
+    /// Whether any channel is soloed, and so whether an unsoloed one is silent.
+    var anySolo: Bool { !soloTracks.isEmpty || recordingSoloed }
+    func trackIsHeard(_ track: Int) -> Bool { !mutedTracks.contains(track) && (!anySolo || soloTracks.contains(track)) }
+    var recordingIsHeard: Bool { !recordingMuted && (!anySolo || recordingSoloed) }
+    /// Every channel's gain to the engine, after mute and solo.
+    private func pushMix() {
+        for t in trackGains.keys { pushTrackGains(t) }
+        engine?.setRecordingGain(recordingIsHeard ? recordingGain : 0)
+    }
     private func pushTrackGains(_ track: Int) {
-        let mute: Float = mutedTracks.contains(track) ? 0 : 1
+        let mute: Float = trackIsHeard(track) ? 1 : 0
         engine?.setTrackGain(track: track, string: 0, gain: (trackGains[track] ?? 1) * mute)
         engine?.setTrackGain(track: track, string: 1, gain: (secondStringGains[track] ?? 1) * mute)
         engine?.setChikariGain(track: track, gain: (chikariGains[track] ?? 1) * mute)

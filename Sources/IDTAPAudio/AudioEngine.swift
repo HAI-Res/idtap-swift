@@ -102,6 +102,17 @@ public final class AudioEngine {
         idtap_engine_set_voice(handle, Int32(track), Float(v.openPhase), Float(v.tiltDb), Float(v.tractScale), Float(v.bandwidthScale))
     }
     public func setRecordingGain(_ gain: Float) { idtap_engine_set_recording_gain(handle, gain) }
+    /// Pan, -1 (left) … 1 (right).
+    public func setTrackPan(track: Int, _ pan: Float) { idtap_engine_set_track_pan(handle, Int32(track), pan) }
+    public func setRecordingPan(_ pan: Float) { idtap_engine_set_recording_pan(handle, pan) }
+    /// The channel meters: each track's and the recording's highest peak (linear, before the
+    /// master gain) since the last call.
+    public func takePeaks(trackCount: Int) -> (tracks: [Float], recording: Float) {
+        var tracks = [Float](repeating: 0, count: max(trackCount, 0))
+        var rec: Float = 0
+        tracks.withUnsafeMutableBufferPointer { idtap_engine_take_peaks(handle, $0.baseAddress, Int32($0.count), &rec) }
+        return (tracks, rec)
+    }
     public func setMetronome(enabled: Bool) { idtap_engine_set_metronome_enabled(handle, enabled ? 1 : 0) }
     public func setMetronomeGain(_ gain: Float) { idtap_engine_set_metronome_gain(handle, gain) }
     public func setTuningGain(degree: Int, gain: Float) { idtap_engine_set_tuning_gain(handle, Int32(degree), gain) }

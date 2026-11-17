@@ -129,6 +129,24 @@ public final class TimelineView: TimelinePlatformView {
     public var freehandTolerance: CGFloat = 3
     public var onFreehandStroke: (([(time: Double, logFreq: Double)]) -> Void)?
     private var freehandPoints: [CGPoint] = []
+    /// Draw: the free ends of trajectories (nothing sounding right after them). A drag from one
+    /// sketches the next trajectory from there; it is reported with the end it started from.
+    public var strokeAnchors: [SIMDPoint] = [] { didSet { if strokeAnchors != oldValue { redrawContentsPublic() } } }
+    public var onAnchoredStroke: ((SIMDPoint, [(time: Double, logFreq: Double)]) -> Void)?
+    public var strokeAnchorRadius: CGFloat = 8
+    private var freehandAnchor: SIMDPoint?
+
+    /// The nearest free end within `strokeAnchorRadius` of a view point.
+    public func strokeAnchor(at point: CGPoint) -> SIMDPoint? {
+        guard onAnchoredStroke != nil else { return nil }
+        var best: (SIMDPoint, CGFloat)?
+        for a in strokeAnchors {
+            let q = CGPoint(x: viewport.x(forTime: a.t, in: bounds), y: viewport.y(forLogFreq: a.lf, in: bounds))
+            let d = hypot(q.x - point.x, q.y - point.y)
+            if d <= strokeAnchorRadius, best == nil || d < best!.1 { best = (a, d) }
+        }
+        return best?.0
+    }
     private let freehandLayer = CAShapeLayer()
     /// The loop / speed region, in musical time. Set by the app, or by a drag when
     /// `regionMode` is on (or a drag on the TimeAxisView, which reports through its own
@@ -641,6 +659,17 @@ public final class TimelineView: TimelinePlatformView {
         if !flipped {
             ctx.translateBy(x: 0, y: bounds.maxY + bounds.minY)
             ctx.scaleBy(x: 1, y: -1)
+        }
+        if onAnchoredStroke != nil {
+            ctx.setLineWidth(1.5)
+            for a in strokeAnchors where viewport.containsTime(a.t) {
+                let q = CGPoint(x: viewport.x(forTime: a.t, in: bounds), y: viewport.y(forLogFreq: a.lf, in: bounds))
+                let dot = CGRect(x: q.x - 4, y: q.y - 4, width: 8, height: 8)
+                ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+                ctx.fillEllipse(in: dot)
+                ctx.setStrokeColor(style.previewColor)
+                ctx.strokeEllipse(in: dot)
+            }
         }
         if let shown = shownRegion, onRegionChange != nil {
             r.drawRegionGrips(in: ctx, rect: bounds, viewport: viewport,
@@ -1228,6 +1257,11 @@ public final class TimelineView: TimelinePlatformView {
 
     public override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if let a = strokeAnchor(at: p) {
+            freehandAnchor = a
+            freehandPoints = [CGPoint(x: viewport.x(forTime: a.t, in: bounds), y: viewport.y(forLogFreq: a.lf, in: bounds))]
+            return
+        }
         if let h = handle(at: p) {
             draggingHandle = h
             dragStart = p
@@ -1314,7 +1348,12 @@ public final class TimelineView: TimelinePlatformView {
             freehandPoints = []
             updateFreehandLayer()
             let far = stroke.contains { abs($0.x - first.x) >= 3 || abs($0.y - first.y) >= 3 }
-            if far { onFreehandStroke?(freehandKeyPoints(stroke)) } else { handleClick(at: first) }
+            let anchor = freehandAnchor
+            freehandAnchor = nil
+            if let anchor {
+                // A press that never moves is still an ordinary click there (a dot, a pick).
+                if far { onAnchoredStroke?(anchor, freehandKeyPoints(stroke)) } else { handleClick(at: first) }
+            } else if far { onFreehandStroke?(freehandKeyPoints(stroke)) } else { handleClick(at: first) }
             return
         }
         if draggingRegionEdge != nil {

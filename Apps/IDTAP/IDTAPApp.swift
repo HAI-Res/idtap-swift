@@ -1132,6 +1132,34 @@ struct RootView: View {
 
     // IDTAP_DRAW_TEST=1 (issue #12): see the comment at its call. Its own function so the
     // launch closure stays within the type checker's budget.
+    /// DRAW test: pull the next trajectory from a free end dot.
+    @MainActor static func drawFromEndStep(doc: DocumentSession, mouse: (NSEvent.EventType, CGPoint) -> Void, pt: (Double, Double) -> CGPoint,
+                                           sounding: () -> Int, check: (Bool, String) -> Void, n0: Int, t0: Double, t1: Double, lf: Double) async {
+        let tm = (t0 + t1) / 2, top = lf + 0.2
+        mouse(.leftMouseDown, pt(t0, lf)); mouse(.leftMouseUp, pt(t0, lf))
+        mouse(.leftMouseDown, pt(tm, top)); mouse(.leftMouseUp, pt(tm, top))
+        try? await Task.sleep(for: .milliseconds(300))
+        let anchor = doc.drawAnchors.min { abs($0.t - tm) < abs($1.t - tm) }
+        check(sounding() == n0 + 1 && anchor.map { abs($0.t - tm) < 0.01 } == true, "a drawn trajectory's end is a free end dot (\(doc.drawAnchors.count))")
+        guard let a = anchor else { return }
+        mouse(.leftMouseDown, pt(a.t, a.lf))
+        for i in 1...12 {
+            let u = Double(i) / 12
+            mouse(.leftMouseDragged, pt(a.t + (t1 - a.t) * u, a.lf - 0.25 * u + 0.02 * sin(u * 9)))
+        }
+        mouse(.leftMouseUp, pt(t1, a.lf - 0.25))
+        try? await Task.sleep(for: .milliseconds(300))
+        let next = doc.selectedTrajectory
+        let loc = next.flatMap { n in doc.piece?.model?.location(ofTrajectory: n.uniqueId) }
+        let start = loc.flatMap { doc.piece?.model?.absoluteStart(of: $0) }
+        check(sounding() == n0 + 2 && start.map { abs($0 - a.t) < 1e-6 } == true
+              && next.map { abs($0.logFreqs[0] - a.lf) < 0.01 } == true,
+              "dragging from it draws the next trajectory, starting on that dot (\(next.map { Trajectory.names[$0.id] } ?? "-"))")
+        check(doc.undoTitle == "Undo Draw from an end", "one undo step (\(doc.undoTitle))")
+        doc.undo(); doc.undo(); try? await Task.sleep(for: .milliseconds(200))
+        check(sounding() == n0, "⌘Z twice takes both back")
+    }
+
     @MainActor static func drawTest(doc: DocumentSession) async {
         func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
         // The draw style is shared with the installed app: put it back however this ends.
@@ -1207,6 +1235,7 @@ struct RootView: View {
                 check(doc.selectedTrajectory?.id == 1 || doc.piece?.model?.phraseGrid[0].flatMap(\.trajectories).contains { $0.uniqueId == made?.uniqueId && $0.id == 1 } == true, "⌘Z undoes the retype")
                 doc.undo(); try? await Task.sleep(for: .milliseconds(200))
                 check(sounding() == n0, "one ⌘Z takes the trajectory back")
+                await drawFromEndStep(doc: doc, mouse: { mouse($0, $1) }, pt: pt, sounding: sounding, check: check, n0: n0, t0: t0, t1: t1, lf: lf)
                 // Curve.
                 doc.drawStyle = .curve
                 doc.selection = []

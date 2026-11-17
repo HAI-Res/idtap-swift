@@ -146,16 +146,27 @@ public struct PitchNotation: Equatable, Hashable, Sendable {
         return base + (lang == .latin ? "\(v)" : ["", "₁", "₂", "₃"][v])
     }
 
+    /// The twelve Western note names from C in `lang`.
+    static func westernNames(_ lang: Language) -> [String] {
+        switch lang {
+        case .german: return ["C", "Cis", "D", "Dis", "E", "F", "Fis", "G", "Gis", "A", "B", "H"]
+        case .romance: return ["Do", "Do♯", "Ré", "Ré♯", "Mi", "Fa", "Fa♯", "Sol", "Sol♯", "La", "La♯", "Si"]
+        case .japanese: return ["ハ", "嬰ハ", "ニ", "嬰ニ", "ホ", "ヘ", "嬰ヘ", "ト", "嬰ト", "イ", "嬰イ", "ロ"]
+        default: return ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+        }
+    }
+
+    /// For Western names, the twelve note names from C (the pitch axis becomes a piano
+    /// keyboard); nil for the other systems.
+    public func pianoKeyNames(preferredLanguages: [String] = Locale.preferredLanguages) -> [String]? {
+        guard system == .western else { return nil }
+        return Self.westernNames(resolvedLanguage(preferredLanguages: preferredLanguages) ?? .english)
+    }
+
     private func western(_ p: Pitch, _ lang: Language, octave: Bool) -> String {
         let midi = Int((69 + 12 * log2(p.nonOffsetFrequency / 440)).rounded())
         let pc = ((midi % 12) + 12) % 12
-        let names: [String]
-        switch lang {
-        case .german: names = ["C", "Cis", "D", "Dis", "E", "F", "Fis", "G", "Gis", "A", "B", "H"]
-        case .romance: names = ["Do", "Do♯", "Ré", "Ré♯", "Mi", "Fa", "Fa♯", "Sol", "Sol♯", "La", "La♯", "Si"]
-        case .japanese: names = ["ハ", "嬰ハ", "ニ", "嬰ニ", "ホ", "ヘ", "嬰ヘ", "ト", "嬰ト", "イ", "嬰イ", "ロ"]
-        default: names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
-        }
+        let names = Self.westernNames(lang)
         let oct = Int((Double(midi) / 12).rounded(.down)) - 1
         return names[pc] + (octave ? "\(oct)" : "")
     }
