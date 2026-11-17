@@ -465,6 +465,17 @@ struct RootView: View {
                 let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
                 g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
             }
+            // Open popovers are windows of their own; paint them in where they sit.
+            let content = nsw.contentRect(forFrameRect: nsw.frame)
+            for w in NSApplication.shared.windows where w !== nsw && w.isVisible && String(describing: type(of: w)).contains("Popover") {
+                guard let pv = w.contentView?.superview ?? w.contentView,
+                      let prep = pv.bitmapImageRepForCachingDisplay(in: pv.bounds) else { continue }
+                pv.cacheDisplay(in: pv.bounds, to: prep)
+                guard let img = prep.cgImage else { continue }
+                let f = w.frame
+                g.cgContext.draw(img, in: CGRect(x: f.minX - content.minX, y: f.minY - content.minY,
+                                                 width: f.width, height: f.height))
+            }
             g.flushGraphics()
         }
         guard let data = rep.representation(using: .png, properties: [:]) else { log("snapshot: no png"); return false }
@@ -2657,6 +2668,8 @@ struct RootView: View {
                 // put back afterwards (the setting is shared with the installed app).
                 let savedNames = Self.snapshotPitchNames(doc, env["IDTAP_PITCH_NAMES"])
                 Self.snapshotHighlight(doc, env["IDTAP_HIGHLIGHT_AT"])
+                // IDTAP_EDITING_TRACK=n (1-based): edit that track (the others are drawn faded).
+                if let n = env["IDTAP_EDITING_TRACK"].flatMap(Int.init) { doc.editingTrack = n - 1 }
                 Self.snapshotSelect(doc, env["IDTAP_SELECT_AT"])
                 // IDTAP_EDIT_MODE=Meter (any EditMode name): that mode first.
                 if let mode = env["IDTAP_EDIT_MODE"].flatMap(DocumentSession.EditMode.init(rawValue:)) { doc.editMode = mode }

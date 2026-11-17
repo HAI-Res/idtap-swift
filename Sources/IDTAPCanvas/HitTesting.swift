@@ -22,6 +22,8 @@ public struct TimelineHitTester {
     public var markerRadius: CGFloat
     /// Tracks hidden on screen cannot be hit.
     public var hiddenTracks: Set<Int>
+    /// When set, only this track can be hit (the others are drawn faded).
+    public var activeTrack: Int? = nil
 
     public init(hitWidth: CGFloat = 10, markerRadius: CGFloat = 8, hiddenTracks: Set<Int> = []) {
         self.hitWidth = hitWidth
@@ -38,6 +40,7 @@ public struct TimelineHitTester {
         for i in indices.reversed() {
             let entry = cache.entries[i]
             if hiddenTracks.contains(entry.trajectory.track) { continue }
+            if let activeTrack, entry.trajectory.track != activeTrack { continue }
             let screenBounds = entry.bounds.applying(transform).insetBy(dx: -hitWidth, dy: -hitWidth)
             guard screenBounds.contains(point) else { continue }
             guard let screenPath = entry.path.copy(using: &transform) else { continue }
@@ -56,6 +59,8 @@ public struct TimelineHitTester {
         var best: (DisplayMarker, CGFloat)?
         for i in indices {
             let m = cache.markers[i]
+            if m.belongsToTrack, hiddenTracks.contains(m.layer) { continue }
+            if let activeTrack, m.belongsToTrack, m.layer != activeTrack { continue }
             let x = viewport.x(forTime: m.time, in: rect)
             let y = m.logFreq.map { viewport.y(forLogFreq: $0, in: rect) } ?? point.y
             let d = hypot(x - point.x, y - point.y)

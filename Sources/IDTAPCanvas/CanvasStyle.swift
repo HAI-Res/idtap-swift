@@ -51,6 +51,8 @@ public struct CanvasStyle: Equatable, @unchecked Sendable {
     /// The invisible 10 px "trajShadow" the web app hit-tests against.
     public var hitWidth: CGFloat = 10
     public var silentTrajectoryAlpha: CGFloat = 0.35
+    /// The opacity of the tracks you're not editing, when `TimelineOptions.activeTrack` is set.
+    public var inactiveTrackAlpha: CGFloat = 0.3
     public var melographColor: CGColor
     public var melographWidth: CGFloat = 1.5
     public var phraseDivisionColor: CGColor
@@ -190,7 +192,22 @@ public struct DisplayOptions: Equatable, Sendable {
     public var glyphMarkers = true
     /// Tracks that are hidden entirely (the web app's `track.displaying`).
     public var hiddenTracks: Set<Int> = []
+    /// The track being edited. The other tracks are drawn faded and can't be clicked or
+    /// dragged. Nil draws every track at full strength (a one-track piece, the overview strip).
+    public var activeTrack: Int? = nil
     public init() {}
+
+    /// A track that's drawn faded because another one is being edited.
+    public func isFaded(track: Int) -> Bool {
+        guard let activeTrack else { return false }
+        return track != activeTrack
+    }
+}
+
+public extension DisplayMarker {
+    /// Markers whose `layer` is a track index (everything except meter pulses, where it is the
+    /// meter layer).
+    var belongsToTrack: Bool { kind != .meterPulse }
 }
 
 public extension DisplayMarker {

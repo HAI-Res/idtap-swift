@@ -773,7 +773,7 @@ public final class TimelineView: TimelinePlatformView {
         let lfTop = viewport.logFreq(forY: rect.minY, in: bounds), lfBottom = viewport.logFreq(forY: rect.maxY, in: bounds)
         let lfLo = min(lfTop, lfBottom), lfHi = max(lfTop, lfBottom)
         return piece.trajectories.filter { traj in
-            !traj.isSilent && !options.hiddenTracks.contains(traj.track) &&
+            !traj.isSilent && !options.hiddenTracks.contains(traj.track) && !options.isFaded(track: traj.track) &&
             traj.points.contains { $0.t >= t0 && $0.t <= t1 && $0.lf >= lfLo && $0.lf <= lfHi }
         }.map(\.id)
     }
@@ -972,6 +972,7 @@ public final class TimelineView: TimelinePlatformView {
         guard let cache else { return nil }
         var tester = TimelineHitTester(hitWidth: effectiveTrajectoryHitWidth)
         tester.hiddenTracks = options.hiddenTracks
+        tester.activeTrack = options.activeTrack
         return tester.trajectory(at: point, in: bounds, viewport: viewport, cache: cache)
     }
 
@@ -980,6 +981,7 @@ public final class TimelineView: TimelinePlatformView {
         var tester = TimelineHitTester(hitWidth: effectiveTrajectoryHitWidth,
                                        markerRadius: usesTouchTargets ? touchHandleRadius : 8)
         tester.hiddenTracks = options.hiddenTracks
+        tester.activeTrack = options.activeTrack
         return tester.marker(at: point, in: bounds, viewport: viewport, cache: cache)
     }
 

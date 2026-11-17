@@ -50,6 +50,7 @@ struct TimelineHost: View {
         o.phonemes = document.showPhonemes
         o.meter = document.showMeter
         o.hiddenTracks = document.hiddenTracks
+        o.activeTrack = document.activeTrackForCanvas
         return o
     }
 

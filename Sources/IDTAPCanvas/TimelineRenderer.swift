@@ -142,14 +142,15 @@ public struct TimelineRenderer {
         // once per trajectory — but each trajectory is still stroked on its own. CoreGraphics
         // stroking is superlinear in path size: merging 500 curves into one path costs 5 s where
         // 500 separate strokes cost 11 ms (measured, see HANDOFF.md).
-        struct StrokeKey: Hashable { let track: Int; let string: Int; let selected: Bool; let silent: Bool; var playing = false }
+        struct StrokeKey: Hashable { let track: Int; let string: Int; let selected: Bool; let silent: Bool; var playing = false; var faded = false }
         var groups: [StrokeKey: [Int]] = [:]
         for i in indices {
             let traj = cache.entries[i].trajectory
             if options.hiddenTracks.contains(traj.track) { continue }
             let key = StrokeKey(track: traj.track, string: traj.string,
                                 selected: selection.contains(traj.id), silent: traj.isSilent,
-                                playing: !traj.isSilent && playing.contains(traj.id))
+                                playing: !traj.isSilent && playing.contains(traj.id),
+                                faded: options.isFaded(track: traj.track))
             groups[key, default: []].append(i)
         }
         var buffer: [CGPoint] = []
@@ -157,10 +158,12 @@ public struct TimelineRenderer {
         // The trajectories being played (Highlight Trajs) are stroked last, on top, wider and in
         // the playing colour.
         // Selected ones go on top of the rest (and under the playing ones), a little wider.
-        func layer(_ k: StrokeKey) -> Int { k.playing ? 2 : k.selected ? 1 : 0 }
+        // The tracks you're not editing go underneath everything, faded.
+        func layer(_ k: StrokeKey) -> Int { k.playing ? 2 : k.selected ? 1 : k.faded ? -1 : 0 }
         for (key, idxs) in groups.sorted(by: { (layer($0.key), $0.key.track, $0.key.string) < (layer($1.key), $1.key.track, $1.key.string) }) {
             var color = key.playing ? style.playingTrajectoryColor : style.color(track: key.track, string: key.string, selected: key.selected)
             if key.silent { color = color.idtapWithAlpha(style.silentTrajectoryAlpha) }
+            if key.faded && !key.playing { color = color.idtapWithAlpha(color.alpha * style.inactiveTrackAlpha) }
             ctx.setStrokeColor(color)
             ctx.setLineWidth(style.width(string: key.string) + (key.playing ? 1.5 : key.selected ? style.selectedTrajectoryExtraWidth : 0))
             // A selected line gets a border: first a wider stroke in the track's own (darker)
@@ -250,8 +253,12 @@ public struct TimelineRenderer {
             sargam: options.sargamLabels, phonemes: options.phonemes,
             sargamSize: style.sargamLabelFontSize, phonemeSize: style.phonemeFontSize)
         let offsets = cache.labelOffsets(for: layoutKey) { text, size in textWidth(text, size: size) }
+        defer { ctx.setAlpha(1) }
         for i in indices {
             let m = cache.markers[i]
+            if m.belongsToTrack, options.hiddenTracks.contains(m.layer) { continue }
+            // A faded track's glyphs, labels and divisions fade with it.
+            ctx.setAlpha(m.belongsToTrack && options.isFaded(track: m.layer) ? style.inactiveTrackAlpha : 1)
             switch m.kind {
             case .phraseDivision, .sectionStart:
                 // renderPhraseDiv: a solid full-height line in the track's colour, 2 px, or 4 px

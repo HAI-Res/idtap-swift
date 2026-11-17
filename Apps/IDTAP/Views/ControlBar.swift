@@ -16,6 +16,18 @@ struct ControlBar: View {
     private let theme = BarTheme(.mac)
     @State private var metronomeOpen = false
 
+    /// IDTAP_OPEN_POPOVER=sa|speed|metronome (Debug snapshots): open that drop-down shortly
+    /// after the window appears, so a snapshot can show it.
+    static func snapshotOpens(_ name: String) async -> Bool {
+        #if DEBUG
+        guard ProcessInfo.processInfo.environment["IDTAP_OPEN_POPOVER"] == name else { return false }
+        try? await Task.sleep(for: .seconds(1.5))
+        return true
+        #else
+        return false
+        #endif
+    }
+
     /// (panel mode, SF Symbol, name): the bottom panels, as the player's icons were.
     static let panels: [(String, String, String)] = [
         ("Synthesis", "slider.vertical.3", "Mix"),
@@ -114,6 +126,7 @@ struct ControlBar: View {
             BarButton(theme: theme, on: document.metronomeEnabled, action: { metronomeOpen = true }) {
                 Image(systemName: "metronome").font(.system(size: 13))
             }
+            .task { if await Self.snapshotOpens("metronome") { metronomeOpen = true } }
             .popover(isPresented: $metronomeOpen, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle("Metronome", isOn: $document.metronomeEnabled).toggleStyle(.switch).controlSize(.small)
@@ -122,7 +135,7 @@ struct ControlBar: View {
                                range: 0...1, readout: String(format: "%.0f%%", document.metronomeGain * 100), lockedWhilePlaying: false)
                         .disabled(!document.metronomeEnabled)
                     if document.pieceInfo.meterCount == 0 {
-                        Text("This piece has no meter yet, so there is nothing to click on.").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        Text("This piece has no meter yet, so the metronome has no beats to play.").font(.system(size: 10.5)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -202,6 +215,7 @@ struct LCDDisplay: View {
                 }
                 .onTapGesture { editingSa = true }
                 .popover(isPresented: $editingSa, arrowEdge: .bottom) { pitchEditor }
+                .task { if await ControlBar.snapshotOpens("sa") { editingSa = true } }
                 .tip("Raga and Sa. Click to shift the pitch\(document.barEditable ? " or change Sa" : "")")
                 separator
                 field(width: 52, caption: "SPEED") {
@@ -210,6 +224,7 @@ struct LCDDisplay: View {
                 }
                 .onTapGesture { editingSpeed = true }
                 .popover(isPresented: $editingSpeed, arrowEdge: .bottom) { speedEditor }
+                .task { if await ControlBar.snapshotOpens("speed") { editingSpeed = true } }
                 .tip("Playback speed (the pitch stays). Click to change it")
             }
             .frame(height: 40)
