@@ -18,6 +18,10 @@ public final class AudioEngine {
     private var streamer: RecordingStreamer?
     private var avEngine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
+    private var outputFormat: AVAudioFormat?
+    private var configurationObserver: NSObjectProtocol?
+    /// Bumped by each device change, so an older retry gives way to a newer one.
+    private var restartGeneration = 0
     /// Duration of the loaded recording in seconds, nil when none is loaded.
     public private(set) var recordingDuration: Double?
 
@@ -170,10 +174,42 @@ public final class AudioEngine {
         try engine.start()
         avEngine = engine
         sourceNode = node
+        outputFormat = format
+        // When the output device changes (headphones in or out, a different interface chosen, the
+        // device's sample rate changed), AVAudioEngine stops itself and posts this. Without an
+        // answer the transport runs on with nothing pulling audio.
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in self?.restartOutputAfterDeviceChange() }
+    }
+
+    /// Reconnect to the (new) output device and start again. The C engine's transport is untouched,
+    /// so playback continues from where it was. The new device may not be ready at once, so a
+    /// failed start is tried again a few times.
+    private func restartOutputAfterDeviceChange(attempt: Int = 0, generation: Int? = nil) {
+        if generation == nil { restartGeneration += 1 }
+        let generation = generation ?? restartGeneration
+        guard generation == restartGeneration, let engine = avEngine, let node = sourceNode, let format = outputFormat else { return }
+        if engine.isRunning { return }
+        // the mixer's output follows the new device's format; our side stays at the engine's rate
+        engine.disconnectNodeOutput(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            guard attempt < 8 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25 * Double(attempt + 1)) { [weak self] in
+                self?.restartOutputAfterDeviceChange(attempt: attempt + 1, generation: generation)
+            }
+        }
     }
 
     public func stopOutput() {
         guard let engine = avEngine else { return }
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        configurationObserver = nil
+        restartGeneration += 1
         engine.stop()
         if let node = sourceNode { engine.detach(node) }
         avEngine = nil
