@@ -58,6 +58,23 @@ struct TranscriptionSettings: Equatable, Sendable {
     }
 }
 
+/// Which model transcribes: the trajectory model (rg_world_tx; Hindustani, writes vowels) or the student
+/// (HAI-Res/autotranscribe-synth-loss; any tradition, trajectories and syllable starts without text).
+enum TranscriptionModel: String, CaseIterable, Identifiable, Sendable {
+    case rgWorldTx = "rg_world_tx"
+    case student
+    var id: String { rawValue }
+    var label: String { self == .rgWorldTx ? "Trajectory model (Hindustani)" : "Student (any tradition)" }
+}
+
+/// Where a run happens: on this Mac (the pinned helper), or on the lab's worker over ssh, which can
+/// also separate the voice from an accompanied recording first (Tools/model/idtap_submit.py).
+enum TranscriptionPlace: String, CaseIterable, Identifiable, Sendable {
+    case thisMac, labServer
+    var id: String { rawValue }
+    var label: String { self == .thisMac ? "On this Mac" : "On the lab server" }
+}
+
 /// Where the model lives on this Mac and what is missing: `~/idtap-model` (or
 /// `IDTAP_MODEL_HOME`) holds the venv, the pinned code and the weights; the helper scripts
 /// ship inside the app (Resources/model, from Tools/model).
@@ -70,6 +87,19 @@ enum ModelSetup {
     static var helper: URL? {
         if let h = ProcessInfo.processInfo.environment["IDTAP_MODEL_HELPER"] { return URL(fileURLWithPath: h) }
         return Bundle.main.url(forResource: "idtap_transcribe", withExtension: "py", subdirectory: "model")
+    }
+    /// The helper for a run on the lab's worker. It needs only the system Python and ssh access to the worker.
+    static var submitHelper: URL? {
+        if let h = ProcessInfo.processInfo.environment["IDTAP_SUBMIT_HELPER"] { return URL(fileURLWithPath: h) }
+        return Bundle.main.url(forResource: "idtap_submit", withExtension: "py", subdirectory: "model")
+    }
+    static let systemPython = URL(fileURLWithPath: "/usr/bin/python3")
+    /// Why a run on the lab server cannot start here, or nil.
+    static func remoteProblem() -> String? {
+        let fm = FileManager.default
+        guard submitHelper.map({ fm.fileExists(atPath: $0.path) }) == true else { return "This copy of IDTAP has no lab-server helper (Resources/model)." }
+        guard fm.isExecutableFile(atPath: systemPython.path) else { return "The lab server needs /usr/bin/python3 (install the Xcode command line tools)." }
+        return nil
     }
     /// The one-time setup command, with the setup script that ships in the app.
     static var setupCommand: String {
@@ -143,10 +173,16 @@ final class ModelTranscriber {
     var isRunning: Bool { state == .running }
 
     /// Start transcribing `audio`. `tonic` nil asks the helper to estimate Sa.
+    /// On the lab server, `accompanied` asks the worker to separate the voice first.
     func start(audio: URL, title: String, raga: String, female: Bool, tonic: Double?,
-               settings: TranscriptionSettings = .pinned) {
+               settings: TranscriptionSettings = .pinned, model: TranscriptionModel = .rgWorldTx,
+               place: TranscriptionPlace = .thisMac, accompanied: Bool = false) {
         guard !isRunning else { return }
-        if let problem = ModelSetup.problem() { state = .failed(problem); return }
+        if place == .thisMac, model == .student {
+            state = .failed("The student model runs on the lab server for now."); return
+        }
+        if model == .student, tonic == nil { state = .failed("The student model needs Sa in Hz."); return }
+        if let problem = place == .thisMac ? ModelSetup.problem() : ModelSetup.remoteProblem() { state = .failed(problem); return }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("idtap-transcribe-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let stem = title.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
@@ -156,10 +192,19 @@ final class ModelTranscriber {
                     "--title", title, "--raga", raga, "--home", ModelSetup.home.path,
                     "--decoded-out", dir.appendingPathComponent("decoded.json").path] + settings.arguments
         if let tonic { args += ["--tonic", String(tonic)] }
+        var executable = ModelSetup.python
+        if place == .labServer {
+            executable = ModelSetup.systemPython
+            args = [ModelSetup.submitHelper!.path, audio.path, "--out", out.path, "--model", model.rawValue,
+                    "--voice", female ? "F" : "M", "--title", title]
+            if !raga.isEmpty { args += ["--raga", raga] }
+            if let tonic { args += ["--tonic", String(tonic)] }
+            if !accompanied { args.append("--no-separate") }
+        }
         audioURL = audio
 
         let p = Process()
-        p.executableURL = ModelSetup.python
+        p.executableURL = executable
         p.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"
@@ -188,7 +233,7 @@ final class ModelTranscriber {
                 self?.finish(status: status, signalled: reason == .uncaughtSignal, out: out)
             }
         }
-        phase = "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]; phraseDivisions = []; humHz = []
+        phase = place == .labServer ? "Sending the recording to the lab server…" : "Starting the model…"; done = 0; total = 0; tonicHz = nil; provenance = [:]; phraseDivisions = []; humHz = []
         stdoutBuffer = Data(); stderrTail = Data(); errorMessage = nil; sawDone = false; cancelRequested = false
         do {
             try p.run()
@@ -196,7 +241,7 @@ final class ModelTranscriber {
             process = p
             state = .running
         } catch {
-            state = .failed("Could not start Python (\(ModelSetup.python.path)): \(error.localizedDescription)")
+            state = .failed("Could not start Python (\(executable.path)): \(error.localizedDescription)")
         }
     }
 
@@ -226,6 +271,8 @@ final class ModelTranscriber {
         switch e["event"] as? String {
         case "phase":
             switch e["phase"] as? String {
+            case "denoise": phase = "Cleaning the recording…"
+            case "separate": phase = "Separating the voice…"
             case "load": phase = "Reading the recording…"
             case "hum": phase = "Checking for hum…"
             case "tonic": phase = "Finding Sa…"
@@ -376,7 +423,9 @@ final class VoicePresetMaker {
             switch e["event"] as? String {
             case "phase":
                 switch e["phase"] as? String {
-                case "load": phase = "Reading the recording…"
+                case "denoise": phase = "Cleaning the recording…"
+            case "separate": phase = "Separating the voice…"
+            case "load": phase = "Reading the recording…"
                 case "hum": phase = "Checking for hum…"
                 case "preset": phase = "Listening to the voice…"
                 default: break

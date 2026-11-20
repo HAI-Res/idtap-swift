@@ -15,6 +15,22 @@ or left to **Estimate from the recording**.
 with the recording attached, and it opens like any other. The run works offline, and nothing is
 uploaded.
 
+## Model and place (2026-11-20)
+
+With the box ticked, the sheet has two more choices:
+
+- **Model**: the trajectory model (`rg_world_tx`; Hindustani, writes vowels), or the student
+  (HAI-Res/autotranscribe-synth-loss; any tradition, trajectories and syllable starts without text; needs Sa given).
+- **Run**: **On this Mac** (the pinned helper below; trajectory model only for now), or **On the lab server**.
+  - The lab server is the worker of HAI-Res/idtap-transcribe on `mobile01`. `Tools/model/idtap_submit.py`
+    (standard library only, run by `/usr/bin/python3`) copies the recording to the worker's job folder over ssh,
+    passes on its events (the same JSON lines, plus the phases `denoise` and `separate`) and fetches the piece.
+    It needs `ssh mobile01` to work without a prompt. No retries: an ssh failure ends the run.
+  - **The recording has accompaniment** asks the worker to separate the voice first (a denoise pass, then
+    BS-Roformer ep 317). The recording is deleted on the worker when the run ends.
+  - A lab-server run has no `decoded.json` and no phrase divisions from the student (one phrase).
+- Not yet: the student on this Mac, and runs through swara.studio's job queue (idtap-platform #71).
+
 ## How it runs
 
 ```

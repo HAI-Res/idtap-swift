@@ -34,6 +34,10 @@ struct NewTranscriptionSheet: View {
     #if os(macOS)
     @State private var transcribe = false
     @State private var estimateSa = true
+    @State private var trModel = TranscriptionModel.rgWorldTx
+    @State private var place = TranscriptionPlace.thisMac
+    /// On the lab server: the recording has accompaniment, so the voice is separated first.
+    @State private var accompanied = false
     @State private var transcriber = ModelTranscriber()
     /// After the model is done: dividing, keeping its output and copying the recording, off the
     /// main thread (a long recording is a few hundred MB). The step under way, or nil.
@@ -43,8 +47,13 @@ struct NewTranscriptionSheet: View {
     private var isVocal: Bool { instrument == .vocalM || instrument == .vocalF }
     #if os(macOS)
     private var hasRecording: Bool { recording != nil || serverRecording != nil }
-    /// The model writes Hindi vowels, so it starts only Hindustani transcriptions.
-    private var willTranscribe: Bool { transcribe && hasRecording && isVocal && tradition == .hindustani }
+    /// The trajectory model writes Hindi vowels, so it starts only Hindustani transcriptions; the student
+    /// writes no vowels and takes any tradition.
+    private var modelFitsTradition: Bool { tradition == .hindustani || trModel == .student }
+    private var willTranscribe: Bool { transcribe && hasRecording && isVocal && modelFitsTradition }
+    /// Sa can be estimated only by the trajectory model; the student needs it given.
+    private var canEstimateSa: Bool { willTranscribe && trModel == .rgWorldTx }
+    private var tonicForModel: Double? { canEstimateSa && estimateSa ? nil : sa }
     #else
     private var willTranscribe: Bool { false }
     #endif
@@ -78,10 +87,10 @@ struct NewTranscriptionSheet: View {
                 #if os(macOS)
                 LabeledContent("Sa (Hz)") {
                     HStack {
-                        if willTranscribe {
+                        if canEstimateSa {
                             Toggle("Estimate from the recording", isOn: $estimateSa).fixedSize()
                         }
-                        if !(willTranscribe && estimateSa) { number(sa, 50...1000, 1, "%.1f") { sa = $0 } }
+                        if !(canEstimateSa && estimateSa) { number(sa, 50...1000, 1, "%.1f") { sa = $0 } }
                     }
                 }
                 #endif
@@ -112,12 +121,31 @@ struct NewTranscriptionSheet: View {
                 #if os(macOS)
                 Toggle(isOn: $transcribe) {
                     Text("Transcribe the recording with the model")
-                    Text(tradition == .hindustani ? transcribeHint : "Hindustani only for now: the model writes Hindi vowels.")
+                    Text(modelFitsTradition ? transcribeHint : "The trajectory model is Hindustani only (it writes Hindi vowels). The student takes any tradition.")
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityIdentifier("transcribe-with-model")
-                .disabled(transcriber.isRunning || tradition != .hindustani)
-                .help("Runs the trajectory model (rg_world_tx, greedy decoding) on this Mac and starts the transcription from its result.")
+                .disabled(transcriber.isRunning)
+                .help("Runs a transcription model on the recording and starts the transcription from its result.")
+                if transcribe {
+                    Picker("Model", selection: $trModel) {
+                        ForEach(TranscriptionModel.allCases) { Text($0.label).tag($0) }
+                    }
+                    .accessibilityIdentifier("transcribe-model")
+                    Picker("Run", selection: $place) {
+                        ForEach(TranscriptionPlace.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(trModel == .student)
+                    .accessibilityIdentifier("transcribe-place")
+                    if place == .labServer {
+                        Toggle(isOn: $accompanied) {
+                            Text("The recording has accompaniment")
+                            Text("The voice is separated first. The recording is copied to the lab's worker over ssh and deleted there when the run ends.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 #endif
             }
             .formStyle(.grouped)
@@ -195,6 +223,7 @@ struct NewTranscriptionSheet: View {
         .sheet(isPresented: $showServerPicker) { ServerRecordingPicker { chooseServer($0) } }
         .onChange(of: instrument) { _, _ in if !isVocal { transcribe = false } }
         .onChange(of: transcriber.state) { _, state in transcriberChanged(state) }
+        .onChange(of: trModel) { _, m in if m == .student { place = .labServer } }
         .onDisappear { transcriber.cancel() }
         #endif
     }
@@ -228,6 +257,7 @@ struct NewTranscriptionSheet: View {
     private var transcribeHint: String {
         if !hasRecording { return "Turn it on to choose a vocal recording." }
         if !isVocal { return "For Vocal (M) or Vocal (F) recordings." }
+        if place == .labServer { return accompanied ? "On the lab server, after separating the voice." : "On the lab server. Solo voice, or tick accompaniment below." }
         if let s = recordingSeconds { return "About \(max(1, Int((s * 0.6 / 60).rounded(.up)))) min on this Mac. Solo voice works best." }
         return "About half a minute per minute of singing. Solo voice works best."
     }
@@ -358,7 +388,7 @@ struct NewTranscriptionSheet: View {
                     downloading = false
                     transcriber.start(audio: url, title: title.trimmingCharacters(in: .whitespaces),
                                       raga: raga.trimmingCharacters(in: .whitespaces), female: instrument == .vocalF,
-                                      tonic: estimateSa ? nil : sa)
+                                      tonic: tonicForModel, model: trModel, place: place, accompanied: accompanied)
                 } catch {
                     downloading = false
                     self.error = "Could not download the recording: \(error.localizedDescription)"
@@ -369,7 +399,7 @@ struct NewTranscriptionSheet: View {
         if willTranscribe, let recording {
             transcriber.start(audio: recording, title: title.trimmingCharacters(in: .whitespaces),
                               raga: raga.trimmingCharacters(in: .whitespaces), female: instrument == .vocalF,
-                              tonic: estimateSa ? nil : sa)
+                              tonic: tonicForModel, model: trModel, place: place, accompanied: accompanied)
             return
         }
         #endif
