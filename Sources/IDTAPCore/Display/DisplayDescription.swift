@@ -48,7 +48,7 @@ public struct DisplayDescription: Equatable, Sendable {
     public struct Marker: Equatable, Sendable {
         public enum Kind: Sendable, Equatable {
             case pluck, dampen, hammerOn, hammerOff, slide, krintin, chikari, phraseDivision,
-                 sectionStart, meterPulse, sargamLabel, vowel, consonant, bol
+                 sectionStart, meterPulse, sargamLabel, vowel, consonant, bol, syllable
         }
         public var kind: Kind
         public var time: Double
@@ -230,6 +230,7 @@ public struct DisplayDescription: Equatable, Sendable {
                     for i in vs.indices { vs[i].phraseIdx = p }
                     markers.append(contentsOf: vs)
                 }
+                markers.append(contentsOf: syllableMarkers(phrase, phraseIdx: p, track: t))
             }
         }
         return (polylines, markers)
@@ -348,6 +349,31 @@ public struct DisplayDescription: Equatable, Sendable {
             out.append(Marker(kind: .consonant, time: start + traj.durTot,
                               logFreq: traj.compute(1, logScale: true),
                               text: b.engTrans ?? b.stroke, layer: track, trajectoryID: traj.uniqueId))
+        }
+        return out
+    }
+
+    /// One marker per syllable of the phrase's tier (PROP-8), at the start of its anchor trajectory
+    /// and at that trajectory's first pitch. The text is the syllable's orthography, else its
+    /// romanization; a syllable without text (a model's, which knows where but not what) has none
+    /// and is drawn as a tick alone. A syllable whose anchor is not a sounding trajectory of the
+    /// main string is skipped.
+    static func syllableMarkers(_ phrase: Phrase, phraseIdx: Int, track t: Int) -> [Marker] {
+        guard let syllables = phrase.syllables, !syllables.isEmpty, let main = phrase.trajectoryGrid.first else { return [] }
+        let phraseStart = phrase.startTime ?? 0
+        var at: [String: (time: Double, logFreq: Double)] = [:]
+        var cursor = 0.0
+        for traj in main {
+            if traj.id != 12, let lf = traj.logFreqs.first { at[traj.uniqueId] = (phraseStart + cursor, lf) }
+            cursor += traj.durTot
+        }
+        var out: [Marker] = []
+        for syl in syllables {
+            guard let a = at[syl.anchorTraj] else { continue }
+            let written = [syl.orthography, syl.romanization].compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty && $0 != "·" }
+            out.append(Marker(kind: .syllable, time: a.time, logFreq: a.logFreq, text: written, layer: t,
+                              trajectoryID: syl.anchorTraj, phraseIdx: phraseIdx))
         }
         return out
     }

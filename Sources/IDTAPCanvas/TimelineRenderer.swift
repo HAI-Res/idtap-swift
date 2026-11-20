@@ -317,6 +317,30 @@ public struct TimelineRenderer {
                 drawText(text, in: ctx, at: CGPoint(x: p.x + o.x, y: p.y + o.y),
                          size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
                          strokeColor: stroke, strokeWidth: strokeWidth)
+            case .syllable:
+                // A syllable start: a short bar across the curve, light with a dark edge so it reads on
+                // the curve, the spectrogram and a plain background alike, and the syllable's text
+                // under it when it has any.
+                guard options.syllables, let lf = m.logFreq else { continue }
+                let p = viewport.point(time: m.time, logFreq: lf, in: rect)
+                let isSelected = m.isSelected(in: selection)
+                ctx.saveGState()
+                ctx.setLineCap(.round)
+                let half: CGFloat = isSelected ? 12 : 10
+                for (color, width) in [(CGColor(gray: 0, alpha: 0.85), CGFloat(isSelected ? 5.5 : 4.5)),
+                                       (CGColor(gray: 1, alpha: 1), CGFloat(isSelected ? 2.5 : 2))] {
+                    ctx.setStrokeColor(color)
+                    ctx.setLineWidth(width)
+                    ctx.move(to: CGPoint(x: p.x, y: p.y - half))
+                    ctx.addLine(to: CGPoint(x: p.x, y: p.y + half))
+                    ctx.strokePath()
+                }
+                ctx.restoreGState()
+                if let text = m.text, !text.isEmpty {
+                    drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y + 26),
+                             size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
+                             strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
+                }
             default:
                 guard options.glyphMarkers else { continue }
                 drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m,

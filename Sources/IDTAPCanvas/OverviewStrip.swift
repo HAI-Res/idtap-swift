@@ -323,6 +323,7 @@ public final class OverviewStripView: TimelinePlatformView {
             renderer.options.sargamLines = false
             renderer.options.sargamLabels = false
             renderer.options.phonemes = false
+            renderer.options.syllables = false
             renderer.options.meter = false
             renderer.options.glyphMarkers = false      // a whole piece of plucks is noise
             renderer.options.phraseDivisions = true

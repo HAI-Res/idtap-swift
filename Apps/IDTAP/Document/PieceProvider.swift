@@ -152,6 +152,7 @@ enum DisplayAdapter {
         case .vowel: return .vowel
         case .consonant: return .consonant
         case .bol: return .bol
+        case .syllable: return .syllable
         }
     }
 }

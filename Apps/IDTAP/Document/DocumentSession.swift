@@ -70,6 +70,8 @@ final class DocumentSession {
     var showSargamLines = true { didSet { savePrefs() } }
     var showLabels = true { didSet { savePrefs() } }
     var showPhonemes = true { didSet { savePrefs() } }
+    /// Syllable starts of the syllable tier (a bar across the curve, with the syllable's text when it has any).
+    var showSyllables = true { didSet { savePrefs() } }
     var showMeter = true { didSet { savePrefs() } }
     var followPlayhead = true { didSet { savePrefs() } }
     /// Time axis labels in recording time (excerpt start added) rather than excerpt time.
@@ -371,6 +373,7 @@ final class DocumentSession {
     private struct DisplayPrefs: Codable {
         var playhead: String, colormap: String, intensity: Double
         var spectrogram: Bool, melograph: Bool, sargamLines: Bool, labels: Bool, phonemes: Bool, meter: Bool, follow: Bool
+        var syllables: Bool?            // absent in prefs saved before 2026-11-20: shown
     }
     @ObservationIgnored private var prefsLoaded = false
     private static let prefsKey = "studio.swara.idtap.displayPrefs"
@@ -383,6 +386,7 @@ final class DocumentSession {
         colormap = p.colormap; intensity = p.intensity
         showMelograph = p.melograph; showSargamLines = p.sargamLines   // (the spectrogram is on at every open)
         showLabels = p.labels; showPhonemes = p.phonemes; showMeter = p.meter; followPlayhead = p.follow
+        showSyllables = p.syllables ?? true
     }
 
     private func savePrefs() {
@@ -391,7 +395,8 @@ final class DocumentSession {
         switch playheadStyle { case .block: style = "block"; case .dotted: style = "dotted"; case .none: style = "none" }
         let p = DisplayPrefs(playhead: style, colormap: colormap, intensity: intensity,
                              spectrogram: showSpectrogram, melograph: showMelograph, sargamLines: showSargamLines,
-                             labels: showLabels, phonemes: showPhonemes, meter: showMeter, follow: followPlayhead)
+                             labels: showLabels, phonemes: showPhonemes, meter: showMeter, follow: followPlayhead,
+                             syllables: showSyllables)
         if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: Self.prefsKey) }
     }
 

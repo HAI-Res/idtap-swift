@@ -199,6 +199,7 @@ struct EditorBar: View, Equatable {
             Toggle("Sargam Lines", isOn: $document.showSargamLines)
             Toggle("Sargam Labels", isOn: $document.showLabels)
             Toggle("Vowels and Consonants", isOn: $document.showPhonemes)
+            Toggle("Syllables", isOn: $document.showSyllables)
             Toggle("Meter", isOn: $document.showMeter)
             Divider()
             Toggle("Follow Playhead", isOn: $document.followPlayhead)

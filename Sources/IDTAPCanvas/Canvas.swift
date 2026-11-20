@@ -52,7 +52,7 @@ public struct SargamLine: Hashable, Sendable {
 }
 
 public struct DisplayMarker: Hashable, Sendable {
-    public enum Kind: Sendable { case pluck, dampen, hammerOn, hammerOff, slide, krintin, chikari, phraseDivision, sectionStart, meterPulse, sargamLabel, vowel, consonant, bol }
+    public enum Kind: Sendable { case pluck, dampen, hammerOn, hammerOff, slide, krintin, chikari, phraseDivision, sectionStart, meterPulse, sargamLabel, vowel, consonant, bol, syllable }
     public var kind: Kind
     public var time: Double
     public var logFreq: Double?      // nil = spans full height (phrase divisions, meter)

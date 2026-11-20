@@ -114,6 +114,7 @@ struct DisplayPanel: View {
             PanelSwitch(label: "Sargam lines", isOn: $document.showSargamLines, help: "A line at each note of the raga")
             PanelSwitch(label: "Pitch labels", isOn: $document.showLabels, help: "The name of each pitch on the trajectories")
             PanelSwitch(label: "Phonemes and bols", isOn: $document.showPhonemes)
+            PanelSwitch(label: "Syllables", isOn: $document.showSyllables, help: "A bar where each syllable starts")
             PanelSwitch(label: "Meter", isOn: $document.showMeter)
         }
     }
