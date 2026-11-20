@@ -153,12 +153,12 @@ struct NewTranscriptionSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("transcribe-place")
-                    if place == .labServer {
-                        Toggle(isOn: $accompanied) {
-                            Text("The recording has accompaniment")
-                            Text("The voice is separated first. The recording is copied to the lab's worker over ssh and deleted there when the run ends.")
-                                .foregroundStyle(.secondary)
-                        }
+                    Toggle(isOn: $accompanied) {
+                        Text("The recording has accompaniment")
+                        Text(place == .labServer
+                             ? "The voice is separated first. The recording is copied to the lab's worker over ssh and deleted there when the run ends."
+                             : "The voice is separated first, on this Mac: about a minute per minute of recording.")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 #endif

@@ -34,7 +34,13 @@ With the box ticked, the sheet has two more choices:
   - **The recording has accompaniment** asks the worker to separate the voice first (a denoise pass, then
     BS-Roformer ep 317). The recording is deleted on the worker when the run ends.
   - A lab-server run has no `decoded.json` and no phrase divisions from the student (one phrase).
-- Not yet: separation on this Mac, a Sa estimate for the student, and runs through swara.studio's job queue (idtap-platform #71).
+- **The recording has accompaniment**, on this Mac: `Tools/model/idtap_chain.py` (system Python) runs
+  `idtap_separate.py` in `<model home>/separate` (audio-separator on MPS, the same two models as the worker,
+  about 1.5 GB), then the chosen model's helper on the stem, and deletes the stem afterwards. Set it up once with
+  `python3 Tools/model/separate_pin.py setup` (needs `uv`, `ffmpeg` and ssh access to the cluster).
+  Measured on an M5 Max, 60 s of recording: 52 s to separate, then 5 s (student) or 24 s (trajectory model).
+  The progress bar counts the separator's steps during the two passes.
+- Not yet: a Sa estimate for the student, and runs through swara.studio's job queue (idtap-platform #71).
 
 ## How it runs
 

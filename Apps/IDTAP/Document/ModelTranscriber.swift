@@ -94,6 +94,23 @@ enum ModelSetup {
         return Bundle.main.url(forResource: "idtap_submit", withExtension: "py", subdirectory: "model")
     }
     static let systemPython = URL(fileURLWithPath: "/usr/bin/python3")
+    /// Voice separation on this Mac (Tools/model/separate_pin.py): environment and checkpoints in <home>/separate.
+    static var chainHelper: URL? {
+        if let h = ProcessInfo.processInfo.environment["IDTAP_CHAIN_HELPER"] { return URL(fileURLWithPath: h) }
+        return Bundle.main.url(forResource: "idtap_chain", withExtension: "py", subdirectory: "model")
+    }
+    static func separateProblem() -> String? {
+        let fm = FileManager.default
+        guard let chain = chainHelper, fm.fileExists(atPath: chain.path), fm.isExecutableFile(atPath: systemPython.path) else {
+            return "This copy of IDTAP has no separation helper (Resources/model)."
+        }
+        guard fm.isExecutableFile(atPath: home.appendingPathComponent("separate/.venv/bin/python").path),
+              fm.fileExists(atPath: home.appendingPathComponent("separate/SEPARATE_PINNED.json").path) else {
+            let pin = chain.deletingLastPathComponent().appendingPathComponent("separate_pin.py").path
+            return "Voice separation isn't set up on this Mac (about 1.5 GB of models). Run this once in Terminal (it needs ssh access to the cluster), or run on the lab server:\npython3 '\(pin)' setup"
+        }
+        return nil
+    }
     /// The student on this Mac (Tools/model/student_pin.py): its own environment, code and checkpoint in <home>/student.
     static var studentPython: URL { home.appendingPathComponent("student/.venv/bin/python") }
     static var studentHelper: URL? {
@@ -185,18 +202,22 @@ final class ModelTranscriber {
     @ObservationIgnored private var errorMessage: String?
     @ObservationIgnored private var sawDone = false
     @ObservationIgnored private var cancelRequested = false
+    /// In a separation pass: its progress events count the separator's steps, not phrases.
+    @ObservationIgnored private var separating = false
 
     var isRunning: Bool { state == .running }
 
     /// Start transcribing `audio`. `tonic` nil asks the helper to estimate Sa.
-    /// On the lab server, `accompanied` asks the worker to separate the voice first.
+    /// `accompanied` separates the voice first: on the lab server's worker, or on this Mac
+    /// (Tools/model/idtap_chain.py runs idtap_separate.py, then the model helper on the stem).
     func start(audio: URL, title: String, raga: String, female: Bool, tonic: Double?,
                settings: TranscriptionSettings = .pinned, model: TranscriptionModel = .rgWorldTx,
                place: TranscriptionPlace = .thisMac, accompanied: Bool = false) {
         guard !isRunning else { return }
         if model == .student, tonic == nil { state = .failed("The student model needs Sa in Hz."); return }
-        let setupProblem = place == .labServer ? ModelSetup.remoteProblem()
+        var setupProblem = place == .labServer ? ModelSetup.remoteProblem()
             : model == .student ? ModelSetup.studentProblem() : ModelSetup.problem()
+        if setupProblem == nil, place == .thisMac, accompanied { setupProblem = ModelSetup.separateProblem() }
         if let setupProblem { state = .failed(setupProblem); return }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("idtap-transcribe-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -221,6 +242,13 @@ final class ModelTranscriber {
             if let tonic { args += ["--tonic", String(tonic)] }
             if !accompanied { args.append("--no-separate") }
         }
+        if place == .thisMac, accompanied, let chain = ModelSetup.chainHelper {
+            // the same command, with the stem in place of the recording, after the separation
+            let modelCommand = [executable.path] + args.map { $0 == audio.path ? "{STEM}" : $0 }
+            executable = ModelSetup.systemPython
+            args = [chain.path, "--audio", audio.path, "--home", ModelSetup.home.path, "--"] + modelCommand
+        }
+        separating = false
         audioURL = audio
 
         let p = Process()
@@ -291,13 +319,13 @@ final class ModelTranscriber {
         switch e["event"] as? String {
         case "phase":
             switch e["phase"] as? String {
-            case "denoise": phase = "Cleaning the recording…"
-            case "separate": phase = "Separating the voice…"
-            case "load": phase = "Reading the recording…"
+            case "denoise": phase = "Cleaning the recording…"; separating = true; done = 0; total = 0
+            case "separate": phase = "Separating the voice…"; separating = true; done = 0; total = 0
+            case "load": phase = "Reading the recording…"; separating = false; done = 0; total = 0
             case "hum": phase = "Checking for hum…"
             case "tonic": phase = "Finding Sa…"
             case "cut": phase = "Cutting phrases…"
-            case "decode": phase = total > 0 ? "Phrase 1 of \(total)…" : "Transcribing…"
+            case "decode": separating = false; phase = total > 0 ? "Phrase 1 of \(total)…" : "Transcribing…"
             default: break
             }
         case "tonic":
@@ -307,10 +335,12 @@ final class ModelTranscriber {
             humHz = (e["hz"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
         case "phrases":
             total = e["total"] as? Int ?? 0
+        case "separated":
+            separating = false; done = 0; total = 0
         case "progress":
             done = e["done"] as? Int ?? done
             total = e["total"] as? Int ?? total
-            phase = done < total ? "Phrase \(done + 1) of \(total)…" : "Writing the transcription…"
+            if !separating { phase = done < total ? "Phrase \(done + 1) of \(total)…" : "Writing the transcription…" }
         case "done":
             sawDone = true
             provenance = e["provenance"] as? [String: Any] ?? [:]
@@ -443,9 +473,7 @@ final class VoicePresetMaker {
             switch e["event"] as? String {
             case "phase":
                 switch e["phase"] as? String {
-                case "denoise": phase = "Cleaning the recording…"
-            case "separate": phase = "Separating the voice…"
-            case "load": phase = "Reading the recording…"
+                case "load": phase = "Reading the recording…"
                 case "hum": phase = "Checking for hum…"
                 case "preset": phase = "Listening to the voice…"
                 default: break
