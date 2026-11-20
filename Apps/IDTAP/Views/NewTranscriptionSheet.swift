@@ -94,23 +94,39 @@ struct NewTranscriptionSheet: View {
                     }
                 }
                 #endif
-                LabeledContent("Recording") {
-                    HStack {
+                // Three rows, so a long name and the buttons never share a line: the label, the recording
+                // (full width, wrapping to two lines) with its length, then the buttons.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Recording")
+                    HStack(alignment: .firstTextBaseline) {
                         if let recording {
-                            Text(recording.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                            Label(recording.lastPathComponent, systemImage: "waveform")
+                                .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                                .help(recording.path)
+                            Spacer(minLength: 8)
                             if let s = recordingSeconds { Text(clock(s)).foregroundStyle(.secondary).monospacedDigit() }
-                            Button("Remove") { self.recording = nil; recordingSeconds = nil }
                         } else if let r = serverRecording {
-                            Label(r.title, systemImage: "cloud").lineLimit(1).truncationMode(.middle)
+                            Label(r.title, systemImage: "cloud")
+                                .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
                                 .help("On swara.studio: \(r.title)" + (r.soloist.map { ", \($0)" } ?? ""))
+                            Spacer(minLength: 8)
                             if let s = r.duration { Text(clock(s)).foregroundStyle(.secondary).monospacedDigit() }
-                            Button("Remove") { serverRecording = nil; recordingSeconds = nil }
                         } else {
                             Text("None").foregroundStyle(.secondary)
+                            Spacer()
                         }
+                    }
+                    HStack {
                         Button(recording == nil ? "Choose Audio File…" : "Change…") { chooseRecording() }
+                            .fixedSize()
                         Button("From swara.studio…") { showServerPicker = true }
+                            .fixedSize()
                             .help("A recording already on swara.studio (sign in first)")
+                        Spacer()
+                        if hasRecording {
+                            Button("Remove") { recording = nil; serverRecording = nil; recordingSeconds = nil }
+                                .fixedSize()
+                        }
                     }
                 }
                 if !hasRecording {
