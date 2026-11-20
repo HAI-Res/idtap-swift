@@ -94,6 +94,22 @@ enum ModelSetup {
         return Bundle.main.url(forResource: "idtap_submit", withExtension: "py", subdirectory: "model")
     }
     static let systemPython = URL(fileURLWithPath: "/usr/bin/python3")
+    /// The student on this Mac (Tools/model/student_pin.py): its own environment, code and checkpoint in <home>/student.
+    static var studentPython: URL { home.appendingPathComponent("student/.venv/bin/python") }
+    static var studentHelper: URL? {
+        if let h = ProcessInfo.processInfo.environment["IDTAP_STUDENT_HELPER"] { return URL(fileURLWithPath: h) }
+        return Bundle.main.url(forResource: "idtap_student", withExtension: "py", subdirectory: "model")
+    }
+    static func studentProblem() -> String? {
+        let fm = FileManager.default
+        guard let helper = studentHelper, fm.fileExists(atPath: helper.path) else { return "This copy of IDTAP has no student helper (Resources/model)." }
+        guard fm.isExecutableFile(atPath: studentPython.path),
+              fm.fileExists(atPath: home.appendingPathComponent("student/STUDENT_PINNED.json").path) else {
+            let pin = helper.deletingLastPathComponent().appendingPathComponent("student_pin.py").path
+            return "The student model isn't set up on this Mac. Run this once in Terminal (it needs gh and ssh access to the cluster):\npython3 '\(pin)' setup"
+        }
+        return nil
+    }
     /// Why a run on the lab server cannot start here, or nil.
     static func remoteProblem() -> String? {
         let fm = FileManager.default
@@ -178,11 +194,10 @@ final class ModelTranscriber {
                settings: TranscriptionSettings = .pinned, model: TranscriptionModel = .rgWorldTx,
                place: TranscriptionPlace = .thisMac, accompanied: Bool = false) {
         guard !isRunning else { return }
-        if place == .thisMac, model == .student {
-            state = .failed("The student model runs on the lab server for now."); return
-        }
         if model == .student, tonic == nil { state = .failed("The student model needs Sa in Hz."); return }
-        if let problem = place == .thisMac ? ModelSetup.problem() : ModelSetup.remoteProblem() { state = .failed(problem); return }
+        let setupProblem = place == .labServer ? ModelSetup.remoteProblem()
+            : model == .student ? ModelSetup.studentProblem() : ModelSetup.problem()
+        if let setupProblem { state = .failed(setupProblem); return }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("idtap-transcribe-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let stem = title.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
@@ -193,6 +208,11 @@ final class ModelTranscriber {
                     "--decoded-out", dir.appendingPathComponent("decoded.json").path] + settings.arguments
         if let tonic { args += ["--tonic", String(tonic)] }
         var executable = ModelSetup.python
+        if place == .thisMac, model == .student, let tonic {
+            executable = ModelSetup.studentPython
+            args = [ModelSetup.studentHelper!.path, "--audio", audio.path, "--out", out.path, "--voice", female ? "F" : "M",
+                    "--title", title, "--tonic", String(tonic), "--home", ModelSetup.home.path]
+        }
         if place == .labServer {
             executable = ModelSetup.systemPython
             args = [ModelSetup.submitHelper!.path, audio.path, "--out", out.path, "--model", model.rawValue,

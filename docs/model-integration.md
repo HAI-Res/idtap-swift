@@ -21,7 +21,12 @@ With the box ticked, the sheet has two more choices:
 
 - **Model**: the trajectory model (`rg_world_tx`; Hindustani, writes vowels), or the student
   (HAI-Res/autotranscribe-synth-loss; any tradition, trajectories and syllable starts without text; needs Sa given).
-- **Run**: **On this Mac** (the pinned helper below; trajectory model only for now), or **On the lab server**.
+- **Run**: **On this Mac**, or **On the lab server**.
+  - On this Mac the trajectory model uses the pinned helper below. The student uses `Tools/model/idtap_student.py`
+    with its own home `<model home>/student` (environment, the atsl code at one commit of main, checkpoint and
+    thresholds, all checked by sha1). Set it up once with `python3 Tools/model/student_pin.py setup`
+    (needs `uv`, `gh` and ssh access to the cluster). It is for solo voice or a vocal stem: no separation on
+    the Mac. Measured on an M5 Max: 5 s for 60 s of singing.
   - The lab server is the worker of HAI-Res/idtap-transcribe on `mobile01`. `Tools/model/idtap_submit.py`
     (standard library only, run by `/usr/bin/python3`) copies the recording to the worker's job folder over ssh,
     passes on its events (the same JSON lines, plus the phases `denoise` and `separate`) and fetches the piece.
@@ -29,7 +34,7 @@ With the box ticked, the sheet has two more choices:
   - **The recording has accompaniment** asks the worker to separate the voice first (a denoise pass, then
     BS-Roformer ep 317). The recording is deleted on the worker when the run ends.
   - A lab-server run has no `decoded.json` and no phrase divisions from the student (one phrase).
-- Not yet: the student on this Mac, and runs through swara.studio's job queue (idtap-platform #71).
+- Not yet: separation on this Mac, a Sa estimate for the student, and runs through swara.studio's job queue (idtap-platform #71).
 
 ## How it runs
 

@@ -136,7 +136,6 @@ struct NewTranscriptionSheet: View {
                         ForEach(TranscriptionPlace.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    .disabled(trModel == .student)
                     .accessibilityIdentifier("transcribe-place")
                     if place == .labServer {
                         Toggle(isOn: $accompanied) {
@@ -223,7 +222,6 @@ struct NewTranscriptionSheet: View {
         .sheet(isPresented: $showServerPicker) { ServerRecordingPicker { chooseServer($0) } }
         .onChange(of: instrument) { _, _ in if !isVocal { transcribe = false } }
         .onChange(of: transcriber.state) { _, state in transcriberChanged(state) }
-        .onChange(of: trModel) { _, m in if m == .student { place = .labServer } }
         .onDisappear { transcriber.cancel() }
         #endif
     }
@@ -258,6 +256,7 @@ struct NewTranscriptionSheet: View {
         if !hasRecording { return "Turn it on to choose a vocal recording." }
         if !isVocal { return "For Vocal (M) or Vocal (F) recordings." }
         if place == .labServer { return accompanied ? "On the lab server, after separating the voice." : "On the lab server. Solo voice, or tick accompaniment below." }
+        if trModel == .student { return "A few seconds per minute of singing on this Mac. Solo voice or a vocal stem." }
         if let s = recordingSeconds { return "About \(max(1, Int((s * 0.6 / 60).rounded(.up)))) min on this Mac. Solo voice works best." }
         return "About half a minute per minute of singing. Solo voice works best."
     }
