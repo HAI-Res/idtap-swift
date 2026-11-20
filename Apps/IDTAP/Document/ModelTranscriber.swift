@@ -233,6 +233,7 @@ final class ModelTranscriber {
             executable = ModelSetup.studentPython
             args = [ModelSetup.studentHelper!.path, "--audio", audio.path, "--out", out.path, "--voice", female ? "F" : "M",
                     "--title", title, "--tonic", String(tonic), "--home", ModelSetup.home.path]
+            if !raga.isEmpty { args += ["--raga", raga] }
         }
         if place == .labServer {
             executable = ModelSetup.systemPython

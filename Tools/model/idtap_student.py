@@ -39,6 +39,8 @@ def main():
     ap.add_argument('--title', required=True)
     ap.add_argument('--tonic', type=float, required=True, help='Sa in Hz (the student cannot estimate it yet)')
     ap.add_argument('--lam', type=float, default=0.05, help='density: larger writes fewer dots')
+    ap.add_argument('--raga', help='raga name for the piece')
+    ap.add_argument('--language', help='recogniser language for syllable text, when the checkpoint has a text output')
     ap.add_argument('--home')
     ap.add_argument('--allow-stale-pin', action='store_true')
     a = ap.parse_args()
@@ -81,7 +83,8 @@ def main():
         emit('phase', phase='decode')
         piece, rep = student_engine.transcribe(wav, a.tonic, a.title, os.path.join(home, 'ckpt', 'amortized.pt'),
                                                thresholds=os.path.join(home, 'ckpt', 'thresholds.json'), lam=a.lam,
-                                               female=a.voice == 'F', duration=dur, progress=progress)
+                                               female=a.voice == 'F', duration=dur, progress=progress,
+                                               raga=a.raga, language=a.language)
     except SystemExit:
         raise
     except Exception as e:                                       # noqa: BLE001
