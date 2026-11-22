@@ -3,7 +3,7 @@ an IDTAP piece (dict) out. One forward pass per 8 s window, then the proposer's 
 blind-borders/student_piece.py; the atsl code is found on ATSL_SRC (a pinned copy of src/)."""
 from __future__ import annotations
 
-import json, os, sys
+import json, math, os, sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +12,85 @@ import soundfile as sf
 import torch
 
 WIN_S, MARGIN_S = 8.0, 1.0
+# Orientation dots (Jon, 2026-11-20: a long curve between two dots can look wrong, and get away with it). A
+# segment longer than LONG_S gets a dot wherever the student's own frame-level pitch leaves its cosine by more
+# than BEND_CENTS; one longer than HOLD_S gets a dot at its worst point whatever the misfit.
+LONG_S, HOLD_S, BEND_CENTS, MIN_PIECE_S = 1.0, 2.5, 20.0, 0.15
+
+
+def _syllable(traj_id, text, language):
+    """One PROP-8 syllable: where it starts, what was heard (orthography), and its phonemes in the pack's keys
+    when the text can be read in it (syllables.keys)."""
+    syl = {"anchor": {"traj": traj_id, "t": 0}, "orthography": text or "·", "romanization": "",
+           "lyric": {"vowel": None, "source": "model"}}
+    if text and language:
+        try:
+            from .syllables import keys
+        except ImportError:                           # run as a plain file (the app's student_engine.py copy)
+            from syllables import keys
+        k = keys(text, language)
+        syl.update(k)
+        if k.get("nucleus"):
+            syl["lyric"]["vowel"] = k["nucleus"]
+    return syl
+
+
+def group(kinds, border):
+    """Segments -> trajectories, as index ranges (first segment, one past the last). kinds: per segment "fixed",
+    "cosine", "sloped-start", "sloped-end" or "vibrato"; border[i]: a trajectory starts at segment i (the border
+    head). The shapes IDTAP has: a run of cosines (a bend, simple or multiple), one segment of any kind, a ladle
+    (sloped-start, cosine), a reverse ladle (cosine, sloped-end). Anything else is cut into those."""
+    out, cur = [], []                                      # cur: indices of the group being built
+
+    def close():
+        if cur:
+            out.append((cur[0], cur[-1] + 1)); cur.clear()
+    for i, k in enumerate(kinds):
+        if border[i]:
+            close()
+        if k in ("fixed", "vibrato"):
+            close(); out.append((i, i + 1))
+        elif k == "sloped-start":
+            close(); cur.append(i)
+        elif k == "sloped-end":
+            if cur and kinds[cur[-1]] == "cosine":
+                if len(cur) > 1:                           # the cosines before the last are their own bend
+                    last = cur.pop(); close(); cur.append(last)
+                cur.append(i); close()
+            else:
+                close(); out.append((i, i + 1))
+        else:                                              # cosine
+            if cur and kinds[cur[0]] == "sloped-start":
+                cur.append(i); close()                     # a ladle is exactly two segments
+            else:
+                cur.append(i)
+    close()
+    return out
+
+
+def orient(times, lf, types, slopes, rows, hv, curve):
+    """Insert dots into over-long cosine segments. curve(t0, t1) -> (frame times, log-freqs) of the student's
+    pitch track. Returns the six lists with the new dots in; vibrato and non-cosine segments are left alone."""
+    times, lf, types, slopes, rows, hv = list(times), list(lf), list(types), list(slopes), list(rows), list(hv)
+    i, added = 0, 0
+    while i < len(times) - 1:
+        t0, t1 = times[i], times[i + 1]
+        if t1 - t0 > LONG_S and int(types[i]) == 1 and not hv[i]:
+            ft, fl = curve(t0 + MIN_PIECE_S, t1 - MIN_PIECE_S)
+            if len(ft):
+                x = (ft - t0) / (t1 - t0)
+                cos = lf[i] + (lf[i + 1] - lf[i]) * (1 - np.cos(np.pi * x)) / 2
+                dev = np.abs(fl - cos) * 1200
+                k = int(np.argmax(dev))
+                if dev[k] > BEND_CENTS or t1 - t0 > HOLD_S:
+                    if dev[k] <= BEND_CENTS:                 # a true hold: the dot goes in the middle
+                        k = len(ft) // 2
+                    times.insert(i + 1, float(ft[k])); lf.insert(i + 1, float(fl[k]))
+                    types.insert(i + 1, 1); slopes.insert(i + 1, slopes[i]); rows.insert(i + 1, rows[i]); hv.insert(i + 1, False)
+                    added += 1
+                    continue                                 # look at the first half again
+        i += 1
+    return np.asarray(times, float), np.asarray(lf, float), types, slopes, rows, hv, added
 
 
 def transcribe(stem, tonic, title, ckpt, thresholds=None, lam=0.05, female=False, duration=None, progress=lambda *a, **k: None,
@@ -68,10 +147,22 @@ def transcribe(stem, tonic, title, ckpt, thresholds=None, lam=0.05, female=False
                 acc.setdefault(k, []).append(out[k][..., lo:hi])
     out = {k: torch.cat(v, dim=-1) for k, v in acc.items()}
     progress("decode")
+    if th.get("type_bias"):                # per-shape logit offsets fitted against the teacher's proportions
+        out["type_logits"] = out["type_logits"] + torch.tensor(th["type_bias"], dtype=out["type_logits"].dtype).view(1, -1, 1)
     seqs = decode(out, DecodeConfig(breakpoint_threshold=a.bp_thr, vibrato_threshold=a.vib_thr), a.tonic)
     pb = torch.sigmoid(out["border"][0]).numpy()                              # (2, T)
     gain = out["gain"][0].numpy() * 20.0                                      # dB re the loud level
     T = pb.shape[1]
+    from atsl.model.proposer import bin_to_cents
+    track = (math.log2(a.tonic) + bin_to_cents(out["pitch_logits"][0].argmax(0).float() + out["residual"][0].clamp(-1, 1)) / 1200).numpy()
+    voiced_p = torch.sigmoid(out["voicing"][0]).numpy()
+
+    def curve(t0, t1):
+        f0, f1 = int(np.ceil(t0 * 100)), min(int(np.floor(t1 * 100)), T - 1)
+        if f1 <= f0:
+            return np.zeros(0), np.zeros(0)
+        k = np.arange(f0, f1 + 1); k = k[voiced_p[k] > 0.5]
+        return k / 100.0, track[k]
     if with_text:
         pp = torch.softmax(out["phone"][0], dim=0)                            # (classes, T)
         ph_conf, ph_id = (x.numpy() for x in pp.max(dim=0))
@@ -94,26 +185,27 @@ def transcribe(stem, tonic, title, ckpt, thresholds=None, lam=0.05, female=False
     from idtap.classes.automation import Automation
     names = {0: "fixed", 1: "cosine", 2: "sloped-start", 3: "sloped-end"}
     chunks, segs, prev_end, n_dots, n_syl = [], [], 0.0, 0, 0
-    syl_times = []
+    syl_times, n_orient = [], 0
     for q in seqs:
         times, lf = np.asarray(q.times, float), np.asarray(q.log_freqs, float)
         if len(times) < 2:
             continue
         n_dots += len(times)
         rows, hv = q.vib_rows(), q.has_vibrato()
+        times, lf, types, slopes, rows, hv, added = orient(times, lf, q.type_ids, q.slopes, rows, hv, curve)
+        n_orient += added
         fr = np.clip(np.round(times * 100).astype(int), 0, T - 1)
         near = lambda c, f: float(pb[c, max(f - 2, 0):f + 3].max())            # noqa: E731
-        starts = [0] + [i for i in range(1, len(times) - 1)
-                        if near(0, fr[i]) >= a.border_thr or hv[i] or hv[i - 1] or q.type_ids[i] != 1 or q.type_ids[i - 1] != 1]
-        starts = sorted(set(starts))
+        kinds = ["vibrato" if hv[i] else names[int(types[i])] for i in range(len(times) - 1)]
+        groups = group(kinds, [i > 0 and near(0, fr[i]) >= a.border_thr for i in range(len(times) - 1)])
         if times[0] > prev_end + 1e-6:
             chunks.extend(sts(times=[prev_end, float(times[0])], log_freqs=[None, None], types=["silent"]))
-        for b0, b1 in zip(starts, starts[1:] + [len(times) - 1]):
-            ty = ["vibrato" if hv[i] else names[int(q.type_ids[i])] for i in range(b0, b1)]
+        for b0, b1 in groups:
+            ty = kinds[b0:b1]
             vib = [({"rate": float(rows[i][0]), "extent_start": float(rows[i][1]), "extent_end": float(rows[i][2]),
                      "phase": float(rows[i][3]), "vert_offset": 0.0} if hv[i] else None) for i in range(b0, b1)]
             chunks.extend(sts(times=[float(t) for t in times[b0:b1 + 1]], log_freqs=[float(v) for v in lf[b0:b1 + 1]],
-                              types=ty, slopes=[float(v) for v in q.slopes[b0:b1]], vibratos=vib, continuation=b1 - b0 > 1))
+                              types=ty, slopes=[float(v) for v in slopes[b0:b1]], vibratos=vib, continuation=b1 - b0 > 1))
             syl = b0 == 0 or near(1, fr[b0]) >= a.syll_thr
             n_syl += syl
             g = gain[fr[b0]:max(fr[b1], fr[b0] + 1) + 1]
@@ -145,12 +237,19 @@ def transcribe(stem, tonic, title, ckpt, thresholds=None, lam=0.05, female=False
         t += tj.dur_tot
     outj = piece.to_json()
     for ph in outj["phraseGrid"][0]:
-        ph["syllables"] = [{"anchor": {"traj": tr["uniqueId"], "t": 0}, "orthography": syl_at[tr["uniqueId"]] or "·",
-                            "romanization": "", "lyric": {"source": "model"}}
+        ph["syllables"] = [_syllable(tr["uniqueId"], syl_at[tr["uniqueId"]], language if with_text else None)
                            for tr in ph["trajectoryGrid"][0] if tr["uniqueId"] in syl_at]
+    if with_text:                                     # the piece names its phoneme pack: the tier is how it is sung
+        try:
+            from .syllables import PHONOLOGY
+        except ImportError:
+            from syllables import PHONOLOGY
+        if language in PHONOLOGY:
+            outj["system"] = {"phonology": PHONOLOGY[language]}
+    n_keyed = sum(1 for ph in outj["phraseGrid"][0] for sy in ph["syllables"] if "nucleus" in sy or "onset" in sy)
     sung = sum(float(q.times[-1] - q.times[0]) for q in seqs if len(q.times) > 1)
     rep = {"dots": n_dots, "trajectories": len(durs), "ids": ids, "median_ms": float(np.median(durs) * 1000) if durs else 0,
-           "syllables": len(syl_at), "syllables_with_text": sum(1 for v in syl_at.values() if v), "sung_s": sung, "lam": a.lam,
+           "syllables": len(syl_at), "syllables_with_text": sum(1 for v in syl_at.values() if v), "syllables_with_phonemes": n_keyed, "sung_s": sung, "lam": a.lam, "orientation_dots": n_orient,
            "language": language if with_text else None}
     return outj, rep
 
