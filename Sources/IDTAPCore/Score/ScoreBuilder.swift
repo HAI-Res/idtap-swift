@@ -24,10 +24,66 @@ public enum ScoreBuilder {
     /// (`idtap_vowel_index`, vowels.cpp). Core must not link IDTAPDSP, so the table lives twice;
     /// `VowelTableTests` in IDTAPAudioTests pins the two together.
     public static let vowelNames = ["a", "ā", "i", "ī", "u", "ū", "ē", "ai", "ō", "au", "_"]
+    /// The engine's IPA monophthongs, after the letters above: what a syllable of any pack is sung on
+    /// (`tierVowels`). Same order as vowels.cpp.
+    public static let ipaVowelNames = ["ipa:i", "ipa:ɪ", "ipa:e", "ipa:ɛ", "ipa:æ", "ipa:a", "ipa:ɐ", "ipa:ɑ", "ipa:ɔ", "ipa:o", "ipa:ʊ", "ipa:u", "ipa:y", "ipa:œ", "ipa:ɵ", "ipa:ə"]
+    /// Every vowel the engine knows, by index.
+    public static let engineVowelNames = vowelNames + ipaVowelNames
 
     public static func vowelIndex(_ vowel: String?) -> Int32? {
-        guard let vowel, let i = vowelNames.firstIndex(of: vowel) else { return nil }
+        guard let vowel, let i = engineVowelNames.firstIndex(of: vowel) else { return nil }
         return Int32(i)
+    }
+
+    // MARK: - Vowels from the syllable tier
+
+    /// The engine's IPA vowels (`ipa:<symbol>`), in the order they are tried against a syllable's IPA.
+    static let ipaVowels: [Character] = ["i", "ɪ", "e", "ɛ", "æ", "a", "ɐ", "ɑ", "ɔ", "o", "ʊ", "u", "y", "œ", "ɵ", "ə"]
+
+    /// The engine vowel for an IPA string: its first vowel symbol (length marks, glides and codas after it
+    /// are not sung yet). A syllabic nasal (Jyutping m, ng) hums on the neutral vowel.
+    public static func vowelIndex(ipa: String) -> Int32? {
+        for ch in ipa {
+            if ipaVowels.contains(ch) { return vowelIndex("ipa:\(ch)") }
+        }
+        return ipa.isEmpty ? nil : vowelIndex("ipa:ə")
+    }
+
+    /// The vowel a syllable is sung on, from its pack: the legacy pack's own vowel letters where the
+    /// engine has them, otherwise the IPA of the final (packs with `finals`: the nucleus quality depends
+    /// on the coda) or of the nucleus. A syllable that names no nucleus falls back to its lyric vowel.
+    public static func vowelIndex(of syl: Syllable, pack: PhonemePack) -> Int32? {
+        if syl.nucleus == nil, let finals = pack.finals, let c = syl.coda?.single,
+           finals[c]?["syllabic"]?.boolValue == true {
+            return vowelIndex("ipa:ə")                    // a syllabic nasal (Jyutping m, ng) hums
+        }
+        guard let key = syl.nucleus ?? syl.lyricVowel, !key.isEmpty else { return nil }
+        if pack.id == PhonemePack.legacyPackID, let i = vowelIndex(key) { return i }
+        if let finals = pack.finals, syl.nucleus != nil, let fk = PhonemePack.finalKey(syl),
+           let ipa = finals[fk]?["ipa"]?.stringValue, let i = vowelIndex(ipa: ipa) { return i }
+        if let ipa = pack.vowels[key]?["ipa"]?.stringValue { return vowelIndex(ipa: ipa) }
+        return nil
+    }
+
+    /// trajectory uniqueId -> engine vowel, for every sounding trajectory of the main string that a syllable
+    /// of the tier covers: a syllable holds from its anchor trajectory to the next syllable's anchor
+    /// (or the end of the phrase). Empty when the track has no syllable tier or its pack is unknown.
+    public static func tierVowels(_ piece: Piece, track t: Int) -> [String: Int32] {
+        guard piece.phraseGrid.indices.contains(t),
+              let pack = PhonemePack.named(TranscriptionSystem.phonology(piece.system)) else { return [:] }
+        var out: [String: Int32] = [:]
+        for phrase in piece.phraseGrid[t] {
+            guard let syllables = phrase.syllables, !syllables.isEmpty, let main = phrase.trajectoryGrid.first else { continue }
+            var at: [String: Int] = [:]
+            for (i, traj) in main.enumerated() { at[traj.uniqueId] = i }
+            let anchored = syllables.compactMap { s in at[s.anchorTraj].map { (idx: $0, syl: s) } }.sorted { $0.idx < $1.idx }
+            for (k, a) in anchored.enumerated() {
+                guard let v = vowelIndex(of: a.syl, pack: pack) else { continue }
+                let end = k + 1 < anchored.count ? anchored[k + 1].idx : main.count
+                for i in a.idx..<end where main[i].id != 12 { out[main[i].uniqueId] = v }
+            }
+        }
+        return out
     }
 
     /// The synthesised voice that stands in for an instrumentation. Only four are synthesised;
@@ -61,9 +117,11 @@ public enum ScoreBuilder {
         let instrument = piece.instrumentation[t]
         let voice = voice(for: instrument)
         let stringCount = instrument.isPolyphonic ? 2 : 1
+        // a vocal track sings the syllable tier's vowels where it has them (any pack), the legacy vowel otherwise
+        let tier = instrument.isVocal ? tierVowels(piece, track: t) : [:]
         let strings = (0..<stringCount).map { s in
             buildString(piece.allTrajectories(track: t, stringIdx: s),
-                        instrument: instrument, sampleInterval: sampleInterval)
+                        instrument: instrument, sampleInterval: sampleInterval, tierVowels: s == 0 ? tier : [:])
         }
         var chikari: ChikariPart? = nil
         if voice == .sitar {
@@ -80,7 +138,7 @@ public enum ScoreBuilder {
     /// where a trajectory starts even when a phrase's stored startTime has drifted.
     static func buildString(_ trajs: [Trajectory],
                             instrument: Instrument,
-                            sampleInterval: Double) -> ScoreString {
+                            sampleInterval: Double, tierVowels: [String: Int32] = [:]) -> ScoreString {
         var segments: [ScoreSegment] = []
         segments.reserveCapacity(trajs.count)
         var start = 0.0
@@ -118,7 +176,7 @@ public enum ScoreBuilder {
                 logFreq: logFreq,
                 gain: gain,
                 articulations: articulations(traj, start: start),
-                vowel: instrument.isVocal ? vowelIndex(traj.vowel) : nil,
+                vowel: instrument.isVocal ? (tierVowels[traj.uniqueId] ?? vowelIndex(traj.vowel)) : nil,
                 fromSilence: fromSilence,
                 toSilence: toSilence,
                 trajectoryID: Int32(traj.id)))

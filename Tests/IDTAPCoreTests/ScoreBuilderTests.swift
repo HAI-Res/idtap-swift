@@ -195,6 +195,53 @@ final class ScoreBuilderTests: XCTestCase {
         XCTAssertNil(ScoreBuilder.vowelIndex(nil))
     }
 
+    /// A vocal track sings its syllable tier: each syllable's vowel holds from its anchor trajectory to the
+    /// next syllable, through whatever pack the piece names.
+    private func tierPiece(phonology: String?, syllables: [[String: JSONValue]]) -> (Piece, [Trajectory]) {
+        let raga = Raga(fundamental: 200)
+        let sa = Pitch(swara: 0, fundamental: 200, ratios: raga.stratifiedRatios)
+        let trajs = (0..<5).map { i in
+            i == 3 ? Trajectory(id: 12, pitches: [], durTot: 0.5, fundID12: 200)
+                   : Trajectory(id: 0, pitches: [sa], durTot: 0.5, instrumentation: .vocalF)
+        }
+        var phrase = Phrase(trajectories: trajs, raga: raga, instrumentation: ["Vocal (F)"])
+        phrase.syllables = syllables.enumerated().map { k, o in
+            var o = o
+            o["anchor"] = .object(["traj": .string(trajs[[0, 2, 4][k]].uniqueId), "t": .number(0)])
+            return Syllable(json: o)
+        }
+        var piece = Piece(phrases: [phrase], raga: raga, instrumentation: [.vocalF])
+        if let phonology { piece.system = TranscriptionSystem(json: .object(["phonology": .string(phonology)])) }
+        return (piece, trajs)
+    }
+
+    func testVocalTrackSingsTheSyllableTierInAnyPack() {
+        let idx = { (name: String) in ScoreBuilder.vowelIndex(name) }
+        // Cantonese: han (ɐ), ming (i before ng is [e]), jyut (y)
+        var (piece, _) = tierPiece(phonology: "jyutping", syllables: [
+            ["onset": .string("h"), "nucleus": .string("a"), "coda": .string("n")],
+            ["onset": .string("m"), "nucleus": .string("i"), "coda": .string("ng")],
+            ["onset": .string("j"), "nucleus": .string("yu"), "coda": .string("t")]])
+        var v = ScoreBuilder.build(piece).tracks[0].strings[0].segments.map(\.vowel)
+        XCTAssertEqual(v, [idx("ipa:ɐ"), idx("ipa:ɐ"), idx("ipa:e"), nil, idx("ipa:y")], "a syllable holds to the next; silence has none")
+        // Kurmanji: wa (ɑ), yê (e), lê
+        (piece, _) = tierPiece(phonology: "kurmanji", syllables: [
+            ["onset": .string("w"), "nucleus": .string("a")], ["onset": .string("y"), "nucleus": .string("ê")],
+            ["onset": .string("l"), "nucleus": .string("ê")]])
+        v = ScoreBuilder.build(piece).tracks[0].strings[0].segments.map(\.vowel)
+        XCTAssertEqual(v, [idx("ipa:ɑ"), idx("ipa:ɑ"), idx("ipa:e"), nil, idx("ipa:e")])
+        // Hindustani (no system = hindi-urdu): the pack's own vowel letters are the engine's
+        (piece, _) = tierPiece(phonology: nil, syllables: [
+            ["nucleus": .string("ā")], ["nucleus": .string("ī")], ["lyric": .object(["vowel": .string("ō"), "source": .string("model")])]])
+        v = ScoreBuilder.build(piece).tracks[0].strings[0].segments.map(\.vowel)
+        XCTAssertEqual(v, [1, 1, 3, nil, 8])
+        // a syllable with no vowel leaves the trajectory's own (legacy) vowel
+        (piece, _) = tierPiece(phonology: "jyutping", syllables: [["orthography": .string("·")], [:], [:]])
+        XCTAssertEqual(ScoreBuilder.build(piece).tracks[0].strings[0].segments.map(\.vowel), [nil, nil, nil, nil, nil])
+        XCTAssertEqual(ScoreBuilder.vowelIndex(ipa: "ŋ̍"), idx("ipa:ə"), "a syllabic nasal hums on the neutral vowel")
+        XCTAssertEqual(ScoreBuilder.vowelIndex(ipa: "ɔːy̯"), idx("ipa:ɔ"), "the first vowel of a diphthong")
+    }
+
     func testVeryShortTrajectoriesStillGetTwoPoints() {
         let raga = Raga()
         let t = Trajectory(id: 0, pitches: [Pitch()], durTot: 0.001)

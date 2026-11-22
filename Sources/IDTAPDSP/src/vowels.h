@@ -12,8 +12,8 @@
 
 namespace idtap {
 
-constexpr int kVowelCount = 11;      // a ā i ī u ū ē ai ō au _
-constexpr int kVowelRows = 15;
+constexpr int kVowelCount = 27;      // a ā i ī u ū ē ai ō au _, then 16 IPA monophthongs ("ipa:i" …)
+constexpr int kVowelRows = 31;
 constexpr double kVowelOnglideSeconds = 0.3;
 
 /// vowelParams[row][0|1][f1,f2,f3,b1,b2,b3]
