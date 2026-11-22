@@ -114,10 +114,24 @@ extension LoadedPiece {
     }
 }
 
+/// How syllable text is shown: as written (Devanagari, Chinese characters, …) or in Latin letters.
+/// Shared by every window, like the pitch-name setting. Latin is a transliteration by the system
+/// (Devanagari म -> ma, बाबुल -> bābula); text already in Latin letters is unchanged.
+enum SyllableScript: String {
+    case written, latin
+    static let key = "studio.swara.idtap.syllableScript"
+    static var stored: SyllableScript {
+        get { SyllableScript(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .written }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+    static func latin(_ s: String) -> String { s.applyingTransform(.toLatin, reverse: false) ?? s }
+}
+
 enum DisplayAdapter {
     /// `notation` names the sargam labels and the pitch-axis lines (Display ▸ Pitch Names);
     /// Core writes the web's Latin sargam, which stays where a label has no pitch.
-    static func displayPiece(from d: DisplayDescription, notation: PitchNotation = .stored) -> DisplayPiece {
+    static func displayPiece(from d: DisplayDescription, notation: PitchNotation = .stored,
+                             syllables: SyllableScript = .stored) -> DisplayPiece {
         let latin = notation == PitchNotation(system: .sargam, language: .latin)
             || (notation.system == .sargam && notation.resolvedLanguage() == .latin)
         return DisplayPiece(
@@ -131,7 +145,8 @@ enum DisplayAdapter {
                 SargamLine(logFreq: l.logFreq, label: latin ? l.label : (l.pitch.map { notation.name($0, octave: true) } ?? l.label), rank: l.rank)
             },
             markers: d.markers.map { m in
-                let text = !latin && m.kind == .sargamLabel ? (m.pitch.map { notation.name($0) } ?? m.text) : m.text
+                var text = !latin && m.kind == .sargamLabel ? (m.pitch.map { notation.name($0) } ?? m.text) : m.text
+                if m.kind == .syllable, syllables == .latin { text = text.map(SyllableScript.latin) }
                 return DisplayMarker(kind: kind(m.kind), time: m.time, logFreq: m.logFreq, text: text, layer: m.layer, string: m.string, position: m.position, trajectoryID: m.trajectoryID, phraseIdx: m.phraseIdx)
             })
     }

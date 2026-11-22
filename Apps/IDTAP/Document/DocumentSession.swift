@@ -341,6 +341,14 @@ final class DocumentSession {
             relabelPitches()
         }
     }
+    /// View ▸ Syllables in Latin Letters: syllable text transliterated instead of as written (every window).
+    var syllablesInLatin: Bool = SyllableScript.stored == .latin {
+        didSet {
+            guard syllablesInLatin != oldValue else { return }
+            SyllableScript.stored = syllablesInLatin ? .latin : .written
+            relabelPitches()
+        }
+    }
     /// Renames the sargam labels and pitch-axis lines without rebuilding the drawing.
     private func relabelPitches() {
         guard var p = piece, let d = p.description else { return }

@@ -200,6 +200,8 @@ struct EditorBar: View, Equatable {
             Toggle("Sargam Labels", isOn: $document.showLabels)
             Toggle("Vowels and Consonants", isOn: $document.showPhonemes)
             Toggle("Syllables", isOn: $document.showSyllables)
+            Toggle("Syllables in Latin Letters", isOn: $document.syllablesInLatin)
+                .disabled(!document.showSyllables)
             Toggle("Meter", isOn: $document.showMeter)
             Divider()
             Toggle("Follow Playhead", isOn: $document.followPlayhead)
