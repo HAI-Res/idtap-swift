@@ -146,7 +146,8 @@ enum DisplayAdapter {
             },
             markers: d.markers.map { m in
                 var text = !latin && m.kind == .sargamLabel ? (m.pitch.map { notation.name($0) } ?? m.text) : m.text
-                if m.kind == .syllable, syllables == .latin { text = text.map(SyllableScript.latin) }
+                // the syllable's own romanization (jyutping for Cantonese) before the system's transliteration
+                if m.kind == .syllable, syllables == .latin { text = m.romanization ?? text.map(SyllableScript.latin) }
                 return DisplayMarker(kind: kind(m.kind), time: m.time, logFreq: m.logFreq, text: text, layer: m.layer, string: m.string, position: m.position, trajectoryID: m.trajectoryID, phraseIdx: m.phraseIdx)
             })
     }

@@ -55,6 +55,8 @@ public struct DisplayDescription: Equatable, Sendable {
         /// nil = spans the full height (phrase divisions, meter pulses).
         public var logFreq: Double?
         public var text: String?
+        /// A syllable's romanization, when it has one beside its orthography (shown by "Syllables in Latin Letters").
+        public var romanization: String?
         /// Meter layer for pulses; track index for everything else.
         public var layer: Int
         /// The string a glyph sits on (second-string glyphs are drawn darker, as the web does).
@@ -372,8 +374,10 @@ public struct DisplayDescription: Equatable, Sendable {
             guard let a = at[syl.anchorTraj] else { continue }
             let written = [syl.orthography, syl.romanization].compactMap { $0?.trimmingCharacters(in: .whitespaces) }
                 .first { !$0.isEmpty && $0 != "·" }
-            out.append(Marker(kind: .syllable, time: a.time, logFreq: a.logFreq, text: written, layer: t,
-                              trajectoryID: syl.anchorTraj, phraseIdx: phraseIdx))
+            var m = Marker(kind: .syllable, time: a.time, logFreq: a.logFreq, text: written, layer: t,
+                           trajectoryID: syl.anchorTraj, phraseIdx: phraseIdx)
+            if let r = syl.romanization?.trimmingCharacters(in: .whitespaces), !r.isEmpty { m.romanization = r }
+            out.append(m)
         }
         return out
     }
