@@ -70,6 +70,11 @@ final class DocumentSession {
     var showSargamLines = true { didSet { savePrefs() } }
     var showLabels = true { didSet { savePrefs() } }
     var showPhonemes = true { didSet { savePrefs() } }
+    /// Syllable starts of the syllable tier (a bar across the curve, with the syllable's text when it has any).
+    var showSyllables = true { didSet { savePrefs() } }
+    /// Where the syllables' text is written: on the curve, in the line along the bottom, or both.
+    var syllableTextOnCurve = true { didSet { savePrefs() } }
+    var syllableLane = true { didSet { savePrefs() } }
     var showMeter = true { didSet { savePrefs() } }
     var followPlayhead = true { didSet { savePrefs() } }
     /// Time axis labels in recording time (excerpt start added) rather than excerpt time.
@@ -339,6 +344,14 @@ final class DocumentSession {
             relabelPitches()
         }
     }
+    /// View ▸ Syllables in Latin Letters: syllable text transliterated instead of as written (every window).
+    var syllablesInLatin: Bool = SyllableScript.stored == .latin {
+        didSet {
+            guard syllablesInLatin != oldValue else { return }
+            SyllableScript.stored = syllablesInLatin ? .latin : .written
+            relabelPitches()
+        }
+    }
     /// Renames the sargam labels and pitch-axis lines without rebuilding the drawing.
     private func relabelPitches() {
         guard var p = piece, let d = p.description else { return }
@@ -371,6 +384,9 @@ final class DocumentSession {
     private struct DisplayPrefs: Codable {
         var playhead: String, colormap: String, intensity: Double
         var spectrogram: Bool, melograph: Bool, sargamLines: Bool, labels: Bool, phonemes: Bool, meter: Bool, follow: Bool
+        var syllables: Bool?            // absent in prefs saved before 2026-11-20: shown
+        var syllableOnCurve: Bool?      // absent before 2026-11-23: both on
+        var syllableLane: Bool?
     }
     @ObservationIgnored private var prefsLoaded = false
     private static let prefsKey = "studio.swara.idtap.displayPrefs"
@@ -383,6 +399,8 @@ final class DocumentSession {
         colormap = p.colormap; intensity = p.intensity
         showMelograph = p.melograph; showSargamLines = p.sargamLines   // (the spectrogram is on at every open)
         showLabels = p.labels; showPhonemes = p.phonemes; showMeter = p.meter; followPlayhead = p.follow
+        showSyllables = p.syllables ?? true
+        syllableTextOnCurve = p.syllableOnCurve ?? true; syllableLane = p.syllableLane ?? true
     }
 
     private func savePrefs() {
@@ -391,7 +409,8 @@ final class DocumentSession {
         switch playheadStyle { case .block: style = "block"; case .dotted: style = "dotted"; case .none: style = "none" }
         let p = DisplayPrefs(playhead: style, colormap: colormap, intensity: intensity,
                              spectrogram: showSpectrogram, melograph: showMelograph, sargamLines: showSargamLines,
-                             labels: showLabels, phonemes: showPhonemes, meter: showMeter, follow: followPlayhead)
+                             labels: showLabels, phonemes: showPhonemes, meter: showMeter, follow: followPlayhead,
+                             syllables: showSyllables, syllableOnCurve: syllableTextOnCurve, syllableLane: syllableLane)
         if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: Self.prefsKey) }
     }
 

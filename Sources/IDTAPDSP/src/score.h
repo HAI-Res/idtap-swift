@@ -32,8 +32,29 @@ struct Segment {
     bool fromSilence = false;
     bool toSilence = false;
     int32_t trajectoryID = 0;
+    std::vector<float> formants;  // 3 per point (F1,F2,F3), uniform across the segment; empty = vowel table
+    idtap_consonant onset{};
+    idtap_consonant coda{};
+    double syllableBefore = 0, syllableAfter = 0;
+    bool onsetAnticipated = false;
+    idtap_consonant nextOnset{};
 
     double end() const { return start + duration; }
+
+    /// F1..F3 at absolute time `t`, linear between the points. False when the segment has none.
+    bool formantsAt(double t, double out[3]) const {
+        const size_t n = formants.size() / 3;
+        if (n == 0) return false;
+        double x = (n == 1 || duration <= 0) ? 0.0 : (t - start) / duration * static_cast<double>(n - 1);
+        if (x < 0) x = 0;
+        if (x > static_cast<double>(n - 1)) x = static_cast<double>(n - 1);
+        const size_t i = static_cast<size_t>(x);
+        const size_t j = i + 1 < n ? i + 1 : i;
+        const double f = x - static_cast<double>(i);
+        for (int k = 0; k < 3; ++k)
+            out[k] = formants[i * 3 + k] * (1.0 - f) + formants[j * 3 + k] * f;
+        return true;
+    }
 
     /// Linear interpolation of the log2(Hz) control points at absolute time `t`, clamped to the
     /// segment. Mirrors ScoreSegment.logFreq(at:) in Score.swift.

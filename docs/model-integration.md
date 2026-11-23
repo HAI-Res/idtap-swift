@@ -15,6 +15,33 @@ or left to **Estimate from the recording**.
 with the recording attached, and it opens like any other. The run works offline, and nothing is
 uploaded.
 
+## Model and place (2026-11-20)
+
+With the box ticked, the sheet has two more choices:
+
+- **Model**: the trajectory model (`rg_world_tx`; Hindustani, writes vowels), or the student
+  (HAI-Res/autotranscribe-synth-loss; any tradition, trajectories and syllable starts without text; needs Sa given).
+- **Run**: **On this Mac**, or **On the lab server**.
+  - On this Mac the trajectory model uses the pinned helper below. The student uses `Tools/model/idtap_student.py`
+    with its own home `<model home>/student` (environment, the atsl code at one commit of main, checkpoint and
+    thresholds, all checked by sha1). Set it up once with `python3 Tools/model/student_pin.py setup`
+    (needs `uv`, `gh` and ssh access to the cluster). It is for solo voice or a vocal stem: no separation on
+    the Mac. Measured on an M5 Max: 5 s for 60 s of singing.
+  - The lab server is the worker of HAI-Res/idtap-transcribe on `mobile01`. `Tools/model/idtap_submit.py`
+    (standard library only, run by `/usr/bin/python3`) copies the recording to the worker's job folder over ssh,
+    passes on its events (the same JSON lines, plus the phases `denoise` and `separate`) and fetches the piece.
+    It needs `ssh mobile01` to work without a prompt. No retries: an ssh failure ends the run.
+  - **The recording has accompaniment** asks the worker to separate the voice first (a denoise pass, then
+    BS-Roformer ep 317). The recording is deleted on the worker when the run ends.
+  - A lab-server run has no `decoded.json` and no phrase divisions from the student (one phrase).
+- **The recording has accompaniment**, on this Mac: `Tools/model/idtap_chain.py` (system Python) runs
+  `idtap_separate.py` in `<model home>/separate` (audio-separator on MPS, the same two models as the worker,
+  about 1.5 GB), then the chosen model's helper on the stem, and deletes the stem afterwards. Set it up once with
+  `python3 Tools/model/separate_pin.py setup` (needs `uv`, `ffmpeg` and ssh access to the cluster).
+  Measured on an M5 Max, 60 s of recording: 52 s to separate, then 5 s (student) or 24 s (trajectory model).
+  The progress bar counts the separator's steps during the two passes.
+- Not yet: a Sa estimate for the student, and runs through swara.studio's job queue (idtap-platform #71).
+
 ## How it runs
 
 ```
@@ -302,3 +329,19 @@ Mix panel's Show/Sonify already handle it.
   exported yet.
 - Drawing the tracks you aren't editing faded, and only the edited one taking clicks and drags,
   is #17 step 5, on the UI/UX session's branch.
+
+## Lyrics and sung syllables (2026-11-23)
+
+- **Lyrics.** With a language (the sheet's tradition: `hin`, `yue-jyutping`, `kmr-script_latin`), a student run
+  ends with `Tools/model/lyrics.py` (a copy of HAI-Res/idtap-transcribe `idtap_transcribe/lyrics.py`): Whisper
+  large-v3 hears the words from the voice, MMS places each character (CTC forced alignment), and the syllable tier is
+  rebuilt from them, each syllable on the nearest trajectory start. Hindi and Cantonese; Kurmanji keeps the
+  student's own text. On this Mac the two models (about 7 GB) download on first use; the lab-server worker has
+  them. A failure keeps the student's tier and is reported in the `done` event (`lyrics`).
+- **Display.** Syllable starts are bars on the curve; text under the bar, in a line along the bottom, or both.
+  A phrase with a tier does not also draw the older per-trajectory vowel and consonant labels.
+- **Voice.** `SungSyllables.tier` (IDTAPCore) gives each trajectory its vowel, onset and coda consonants and,
+  where `Recipes/<pack>.recipes.json` exists (Cantonese), the final's measured formant track. The engine's
+  `KlattVoice` sings them (`idtap_consonant`, `idtap_segment.formants`); in legato an onset begins inside the
+  note before. `swift build -c release --product IDTAPRender` and `Tools/synth-compare` score a render against
+  the separated recording.

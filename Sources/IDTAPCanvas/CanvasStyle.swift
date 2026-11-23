@@ -182,6 +182,11 @@ public struct DisplayOptions: Equatable, Sendable {
     /// owns those labels, and drawing both gives every line two names.
     public var inlineSargamLineLabels = false
     public var phonemes = true
+    /// Syllable starts of the syllable tier: a tick under the curve, with the syllable's text when it has any.
+    public var syllables = true
+    /// Where a syllable's text is written: under its bar on the curve, in the line along the bottom, or both.
+    public var syllableTextOnCurve = true
+    public var syllableLane = true
     public var meter = true
     public var phraseDivisions = true
     public var markers = true

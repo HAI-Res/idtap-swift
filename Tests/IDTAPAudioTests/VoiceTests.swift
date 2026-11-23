@@ -124,7 +124,7 @@ import IDTAPDSP
 final class VowelTableAgreementTests: XCTestCase {
     /// Core keeps its own copy of the vowel order (it cannot link the DSP); the two must agree.
     func testCoreVowelOrderMatchesTheEngine() {
-        for (i, name) in ScoreBuilder.vowelNames.enumerated() {
+        for (i, name) in ScoreBuilder.engineVowelNames.enumerated() {
             XCTAssertEqual(name.withCString { idtap_vowel_index($0) }, Int32(i), "vowel \(name)")
         }
     }

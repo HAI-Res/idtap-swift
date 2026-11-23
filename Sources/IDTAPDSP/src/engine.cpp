@@ -596,7 +596,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                     sv.artCursor = 0;
                     if (tv.instrument == IDTAP_INSTRUMENT_VOCAL_MALE ||
                         tv.instrument == IDTAP_INSTRUMENT_VOCAL_FEMALE)
-                        sv.klatt.startNote(seg.vowel);
+                        sv.klatt.startNote(seg.vowel, &seg.onset, &seg.coda, seg.syllableBefore, &seg.nextOnset, seg.onsetAnticipated);
                 }
 
                 // Articulations landing in this sub-block, at their exact sample offsets.
@@ -689,6 +689,13 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                                           voiceTiltDb[ti].load(std::memory_order_relaxed),
                                           voiceTract[ti].load(std::memory_order_relaxed),
                                           voiceBandwidth[ti].load(std::memory_order_relaxed));
+                        if (sounding) {
+                            double track[3];
+                            const bool has = seg.formantsAt(tm, track);
+                            sv.klatt.setSyllable(t0 - seg.start + seg.syllableBefore, seg.end() - t0 + seg.syllableAfter,
+                                                 tm - seg.start + seg.syllableBefore, seg.end() - tm + seg.syllableAfter,
+                                                 sp / sampleRate, has ? track : nullptr);
+                        }
                         sv.klatt.beginSubBlock(f, gain, frames);
                         for (int32_t i = 0; i < frames; ++i) {
                             const float y = sv.klatt.process(noiseBase + i) * kVocalTrim * sGain;

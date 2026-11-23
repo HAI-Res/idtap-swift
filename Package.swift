@@ -32,7 +32,7 @@ let package = Package(
         // Packs/: the PROP-9 phoneme packs, copied verbatim from idtap-contract/packs (a test
         // asserts they are byte-identical to the contract's, so they cannot drift).
         .target(name: "IDTAPCore", dependencies: ["IDTAPScore"], exclude: ["HANDOFF.md"],
-                resources: [.copy("Packs")]),
+                resources: [.copy("Packs"), .copy("Recipes")]),
         .target(
             name: "IDTAPDSP",
             path: "Sources/IDTAPDSP",
@@ -47,6 +47,7 @@ let package = Package(
         // Manual smoke against the real swara.studio (needs a human at the browser).
         // Deliberately NOT a package product: nothing depends on it and nothing ships it.
         .executableTarget(name: "IDTAPAPISmoke", dependencies: ["IDTAPAPI"]),
+        .executableTarget(name: "IDTAPRender", dependencies: ["IDTAPCore", "IDTAPAudio", "IDTAPScore"]),
 
         .testTarget(name: "IDTAPCoreTests", dependencies: ["IDTAPCore"]),
         .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore", "IDTAPCore"]),

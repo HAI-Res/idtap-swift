@@ -48,13 +48,15 @@ public struct DisplayDescription: Equatable, Sendable {
     public struct Marker: Equatable, Sendable {
         public enum Kind: Sendable, Equatable {
             case pluck, dampen, hammerOn, hammerOff, slide, krintin, chikari, phraseDivision,
-                 sectionStart, meterPulse, sargamLabel, vowel, consonant, bol
+                 sectionStart, meterPulse, sargamLabel, vowel, consonant, bol, syllable
         }
         public var kind: Kind
         public var time: Double
         /// nil = spans the full height (phrase divisions, meter pulses).
         public var logFreq: Double?
         public var text: String?
+        /// A syllable's romanization, when it has one beside its orthography (shown by "Syllables in Latin Letters").
+        public var romanization: String?
         /// Meter layer for pulses; track index for everything else.
         public var layer: Int
         /// The string a glyph sits on (second-string glyphs are drawn darker, as the web does).
@@ -201,6 +203,10 @@ public struct DisplayDescription: Equatable, Sendable {
             if phrase.isSectionStart == true {
                 markers.append(Marker(kind: .sectionStart, time: phraseStart, layer: t, phraseIdx: p))
             }
+            // One text display: a phrase with a syllable tier shows its syllables, and the older
+            // per-trajectory vowel labels and consonant marks (which the tier projects into, so they
+            // repeated it) are left out. A phrase without a tier still shows the older ones.
+            let hasTier = !(phrase.syllables ?? []).isEmpty
             for s in 0..<Swift.min(stringCount, phrase.trajectoryGrid.count) {
                 var cursor = 0.0
                 for traj in phrase.trajectoryGrid[s] {
@@ -217,7 +223,7 @@ public struct DisplayDescription: Equatable, Sendable {
                     var glyphs: [Marker] = []
                     if instrument == .sitar {
                         glyphs = sitarGlyphs(traj, start: start, track: t)
-                    } else if instrument.isVocal {
+                    } else if instrument.isVocal, !hasTier {
                         glyphs = consonantSymbols(traj, start: start, track: t)
                     }
                     for i in glyphs.indices { glyphs[i].phraseIdx = p; glyphs[i].string = s }
@@ -225,11 +231,12 @@ public struct DisplayDescription: Equatable, Sendable {
                 }
             }
             if instrument.isVocal {
-                for s in 0..<Swift.min(stringCount, phrase.trajectoryGrid.count) {
+                for s in 0..<Swift.min(stringCount, phrase.trajectoryGrid.count) where !hasTier {
                     var vs = vowelLabels(phrase, phraseIdx: p, track: t, stringIdx: s)
                     for i in vs.indices { vs[i].phraseIdx = p }
                     markers.append(contentsOf: vs)
                 }
+                markers.append(contentsOf: syllableMarkers(phrase, phraseIdx: p, track: t))
             }
         }
         return (polylines, markers)
@@ -348,6 +355,33 @@ public struct DisplayDescription: Equatable, Sendable {
             out.append(Marker(kind: .consonant, time: start + traj.durTot,
                               logFreq: traj.compute(1, logScale: true),
                               text: b.engTrans ?? b.stroke, layer: track, trajectoryID: traj.uniqueId))
+        }
+        return out
+    }
+
+    /// One marker per syllable of the phrase's tier (PROP-8), at the start of its anchor trajectory
+    /// and at that trajectory's first pitch. The text is the syllable's orthography, else its
+    /// romanization; a syllable without text (a model's, which knows where but not what) has none
+    /// and is drawn as a tick alone. A syllable whose anchor is not a sounding trajectory of the
+    /// main string is skipped.
+    static func syllableMarkers(_ phrase: Phrase, phraseIdx: Int, track t: Int) -> [Marker] {
+        guard let syllables = phrase.syllables, !syllables.isEmpty, let main = phrase.trajectoryGrid.first else { return [] }
+        let phraseStart = phrase.startTime ?? 0
+        var at: [String: (time: Double, logFreq: Double)] = [:]
+        var cursor = 0.0
+        for traj in main {
+            if traj.id != 12, let lf = traj.logFreqs.first { at[traj.uniqueId] = (phraseStart + cursor, lf) }
+            cursor += traj.durTot
+        }
+        var out: [Marker] = []
+        for syl in syllables {
+            guard let a = at[syl.anchorTraj] else { continue }
+            let written = [syl.orthography, syl.romanization].compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+                .first { !$0.isEmpty && $0 != "·" }
+            var m = Marker(kind: .syllable, time: a.time, logFreq: a.logFreq, text: written, layer: t,
+                           trajectoryID: syl.anchorTraj, phraseIdx: phraseIdx)
+            if let r = syl.romanization?.trimmingCharacters(in: .whitespaces), !r.isEmpty { m.romanization = r }
+            out.append(m)
         }
         return out
     }
