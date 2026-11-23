@@ -24,11 +24,14 @@ import sys
 import tarfile
 
 REPO = 'HAI-Res/autotranscribe-synth-loss'
-COMMIT = '53b15497d59480a34e18e813e6439c1fee5bbd8f'       # on main since 2026-11-20 (PR #3)
-RUN = '/data/hai-res/idtap-synth/runs/amortized/v1'       # student v1: onset head v1 targets, 100k steps
-CKPT_SHA1 = '45dc6793ede25c5daaba0187a2b80080584712ac'
-THRESHOLDS_SHA1 = 'b5af6c6efccd26cef0ace658eba367966bf4dcce'
-PACKAGES = ['torch==2.13.0', 'numpy', 'scipy', 'librosa', 'numba', 'soundfile', 'idtap==0.1.60']
+COMMIT = '90f63c49db8cef065f7257aecc26cbc51a128ea5'       # feat/syllable-text (text output, shape rules, type weights)
+RUN = '/data/hai-res/idtap-synth/runs/amortized/v5_w3'    # student v5_w3: targets_v4, text, type-weighted loss
+CKPT_SHA1 = '970bce9a448f3a3aa047d39dda7d78323debbc27'
+THRESHOLDS_SHA1 = 'f549afad007a37cda219a42195269bc0f23ae641'
+MODEL = 'student-v5_w3'
+# transformers and pycantonese are for the lyrics step (lyrics.py: Whisper, then forced alignment)
+PACKAGES = ['torch==2.13.0', 'numpy', 'scipy', 'librosa', 'numba', 'soundfile', 'idtap==0.1.60',
+            'transformers', 'pycantonese']
 HOST = os.environ.get('IDTAP_SLURM_HOST', 'slurm-login.csail.mit.edu')
 
 
@@ -137,7 +140,7 @@ def setup(home, repo, ckpt_dir):
             print(f'copying {name} from the cluster ...')
             # one attempt; an ssh failure is reported, never retried
             subprocess.run(['scp', '-q', '-o', 'BatchMode=yes', f"{user + '@' if user else ''}{HOST}:{RUN}/{name}", dst], check=True)
-    pin = {'model': 'student-v1', 'repo': REPO, 'commit': COMMIT, 'run': RUN, 'files': tree_files(os.path.join(home, 'src')),
+    pin = {'model': MODEL, 'repo': REPO, 'commit': COMMIT, 'run': RUN, 'files': tree_files(os.path.join(home, 'src')),
            'checkpoint': {'sha1': CKPT_SHA1}, 'thresholds': {'sha1': THRESHOLDS_SHA1}, 'packages': PACKAGES}
     with open(os.path.join(home, 'STUDENT_PINNED.json.tmp'), 'w') as f:
         json.dump(pin, f, indent=1)
@@ -161,7 +164,7 @@ def main():
             print('  ' + p)
         sys.exit(1)
     pin = read_pin(home)
-    print(f"{home} matches its pin: student v1, code {pin['commit'][:12]}, {len(pin['files'])} files")
+    print(f"{home} matches its pin: {MODEL}, code {pin['commit'][:12]}, {len(pin['files'])} files")
 
 
 if __name__ == '__main__':

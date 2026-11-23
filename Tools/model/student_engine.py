@@ -35,11 +35,41 @@ def _syllable(traj_id, text, language):
     return syl
 
 
-def group(kinds, border):
+# Shapes that say something (Jon, 2026-11-21: "very long bend multiples that don't provide helpful analytical shape").
+# A cosine that barely moves is a held note; a run of cosines is cut into simple bends and out-and-back pairs.
+HOLD_CENTS, HOLD_S = 20.0, 0.25          # a cosine within HOLD_CENTS over at least HOLD_S is a hold (fixed)
+MAX_COSINES = 2                          # cosines in one trajectory; 0 = no limit (the old behaviour)
+
+
+def holds(times, lf, kinds, slopes, rows, hv, keep):
+    """Cosines that do not move become fixed, and neighbouring holds at one pitch become one. keep[i]: dot i is a
+    border or a syllable start and must stay. Returns the lists with merged dots removed."""
+    times, lf, kinds, slopes, rows, hv, keep = (list(x) for x in (times, lf, kinds, slopes, rows, hv, keep))
+    for i in range(len(kinds)):
+        if kinds[i] == "cosine" and abs(lf[i + 1] - lf[i]) * 1200 <= HOLD_CENTS and times[i + 1] - times[i] >= HOLD_S:
+            kinds[i] = "fixed"
+    i = 0
+    while i < len(kinds) - 1:
+        if (kinds[i] == "fixed" and kinds[i + 1] == "fixed" and not keep[i + 1]
+                and abs(lf[i + 1] - lf[i]) * 1200 <= HOLD_CENTS):
+            for arr in (times, lf, keep):
+                del arr[i + 1]
+            for arr in (kinds, slopes, rows, hv):
+                del arr[i + 1]
+        else:
+            i += 1
+    return np.asarray(times, float), np.asarray(lf, float), kinds, slopes, rows, hv, keep
+
+
+def group(kinds, border, lf=None, max_cosines=None):
     """Segments -> trajectories, as index ranges (first segment, one past the last). kinds: per segment "fixed",
     "cosine", "sloped-start", "sloped-end" or "vibrato"; border[i]: a trajectory starts at segment i (the border
     head). The shapes IDTAP has: a run of cosines (a bend, simple or multiple), one segment of any kind, a ladle
-    (sloped-start, cosine), a reverse ladle (cosine, sloped-end). Anything else is cut into those."""
+    (sloped-start, cosine), a reverse ladle (cosine, sloped-end). Anything else is cut into those.
+    With `lf` (the dots' pitches) a run of cosines holds at most `max_cosines`, and two cosines share a trajectory
+    only when the second turns back (out and back); a run that keeps going the same way is simple bends."""
+    max_cosines = MAX_COSINES if max_cosines is None else max_cosines
+    limit = lf is not None and max_cosines > 0
     out, cur = [], []                                      # cur: indices of the group being built
 
     def close():
@@ -62,6 +92,12 @@ def group(kinds, border):
         else:                                              # cosine
             if cur and kinds[cur[0]] == "sloped-start":
                 cur.append(i); close()                     # a ladle is exactly two segments
+            elif limit and cur:
+                j = cur[-1]
+                turns = (lf[j + 1] - lf[j]) * (lf[i + 1] - lf[i]) < 0
+                if len(cur) >= max_cosines or not turns:
+                    close()
+                cur.append(i)
             else:
                 cur.append(i)
     close()
@@ -94,7 +130,7 @@ def orient(times, lf, types, slopes, rows, hv, curve):
 
 
 def transcribe(stem, tonic, title, ckpt, thresholds=None, lam=0.05, female=False, duration=None, progress=lambda *a, **k: None,
-               raga=None, language=None):
+               raga=None, language=None, shapes=True, lyrics=False):
     """-> (piece json dict, report). thresholds: the checkpoint's thresholds.json (calibrate_amortized.py).
     `language` (a recogniser language code the checkpoint was taught, e.g. "kmr-script_latin", "hin") turns on the
     text output of a checkpoint that has one: each syllable gets the characters the student hears in it."""
@@ -185,7 +221,7 @@ def transcribe(stem, tonic, title, ckpt, thresholds=None, lam=0.05, female=False
     from idtap.classes.automation import Automation
     names = {0: "fixed", 1: "cosine", 2: "sloped-start", 3: "sloped-end"}
     chunks, segs, prev_end, n_dots, n_syl = [], [], 0.0, 0, 0
-    syl_times, n_orient = [], 0
+    syl_times, n_orient, n_units, last_syl = [], 0, 0, -1.0
     for q in seqs:
         times, lf = np.asarray(q.times, float), np.asarray(q.log_freqs, float)
         if len(times) < 2:
@@ -197,16 +233,24 @@ def transcribe(stem, tonic, title, ckpt, thresholds=None, lam=0.05, female=False
         fr = np.clip(np.round(times * 100).astype(int), 0, T - 1)
         near = lambda c, f: float(pb[c, max(f - 2, 0):f + 3].max())            # noqa: E731
         kinds = ["vibrato" if hv[i] else names[int(types[i])] for i in range(len(times) - 1)]
-        groups = group(kinds, [i > 0 and near(0, fr[i]) >= a.border_thr for i in range(len(times) - 1)])
+        if shapes:
+            keep = [near(0, fr[i]) >= a.border_thr or near(1, fr[i]) >= a.syll_thr for i in range(len(times))]
+            times, lf, kinds, slopes, rows, hv, _ = holds(times, lf, kinds, slopes, rows, hv, keep)
+            fr = np.clip(np.round(times * 100).astype(int), 0, T - 1)
+        groups = group(kinds, [i > 0 and near(0, fr[i]) >= a.border_thr for i in range(len(times) - 1)],
+                       lf if shapes else None)
         if times[0] > prev_end + 1e-6:
             chunks.extend(sts(times=[prev_end, float(times[0])], log_freqs=[None, None], types=["silent"]))
         for b0, b1 in groups:
             ty = kinds[b0:b1]
+            n_units += b0 == 0 or near(0, fr[b0]) >= a.border_thr
             vib = [({"rate": float(rows[i][0]), "extent_start": float(rows[i][1]), "extent_end": float(rows[i][2]),
                      "phase": float(rows[i][3]), "vert_offset": 0.0} if hv[i] else None) for i in range(b0, b1)]
             chunks.extend(sts(times=[float(t) for t in times[b0:b1 + 1]], log_freqs=[float(v) for v in lf[b0:b1 + 1]],
                               types=ty, slopes=[float(v) for v in slopes[b0:b1]], vibratos=vib, continuation=b1 - b0 > 1))
-            syl = b0 == 0 or near(1, fr[b0]) >= a.syll_thr
+            syl = b0 == 0 or (near(1, fr[b0]) >= a.syll_thr and float(times[b0]) - last_syl >= 0.06)   # one mark per onset
+            if syl:
+                last_syl = float(times[b0])
             n_syl += syl
             g = gain[fr[b0]:max(fr[b1], fr[b0] + 1) + 1]
             k = int(np.argmax(g))
@@ -249,7 +293,16 @@ def transcribe(stem, tonic, title, ckpt, thresholds=None, lam=0.05, female=False
     n_keyed = sum(1 for ph in outj["phraseGrid"][0] for sy in ph["syllables"] if "nucleus" in sy or "onset" in sy)
     sung = sum(float(q.times[-1] - q.times[0]) for q in seqs if len(q.times) > 1)
     rep = {"dots": n_dots, "trajectories": len(durs), "ids": ids, "median_ms": float(np.median(durs) * 1000) if durs else 0,
-           "syllables": len(syl_at), "syllables_with_text": sum(1 for v in syl_at.values() if v), "syllables_with_phonemes": n_keyed, "sung_s": sung, "lam": a.lam, "orientation_dots": n_orient,
+           "syllables": len(syl_at), "syllables_with_text": sum(1 for v in syl_at.values() if v), "syllables_with_phonemes": n_keyed, "sung_s": sung, "lam": a.lam, "orientation_dots": n_orient, "units": int(n_units),
            "language": language if with_text else None}
+    if lyrics and language:          # the words, from a recogniser that knows the language, replace the tier's text
+        try:
+            from .lyrics import add_lyrics
+        except ImportError:
+            from lyrics import add_lyrics
+        outj, lrep = add_lyrics(outj, str(stem), language, progress)
+        rep.update(lrep)
+        if lrep.get("lyrics") == "ok":
+            rep["syllables"] = lrep["lyric_marks"]; rep["syllables_with_text"] = lrep["lyric_marks"]
     return outj, rep
 

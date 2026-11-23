@@ -212,7 +212,7 @@ final class ModelTranscriber {
     /// (Tools/model/idtap_chain.py runs idtap_separate.py, then the model helper on the stem).
     func start(audio: URL, title: String, raga: String, female: Bool, tonic: Double?,
                settings: TranscriptionSettings = .pinned, model: TranscriptionModel = .rgWorldTx,
-               place: TranscriptionPlace = .thisMac, accompanied: Bool = false) {
+               place: TranscriptionPlace = .thisMac, accompanied: Bool = false, language: String? = nil) {
         guard !isRunning else { return }
         if model == .student, tonic == nil { state = .failed("The student model needs Sa in Hz."); return }
         var setupProblem = place == .labServer ? ModelSetup.remoteProblem()
@@ -234,6 +234,7 @@ final class ModelTranscriber {
             args = [ModelSetup.studentHelper!.path, "--audio", audio.path, "--out", out.path, "--voice", female ? "F" : "M",
                     "--title", title, "--tonic", String(tonic), "--home", ModelSetup.home.path]
             if !raga.isEmpty { args += ["--raga", raga] }
+            if let language { args += ["--language", language] }
         }
         if place == .labServer {
             executable = ModelSetup.systemPython
@@ -241,6 +242,7 @@ final class ModelTranscriber {
                     "--voice", female ? "F" : "M", "--title", title]
             if !raga.isEmpty { args += ["--raga", raga] }
             if let tonic { args += ["--tonic", String(tonic)] }
+            if model == .student, let language { args += ["--language", language] }
             if !accompanied { args.append("--no-separate") }
         }
         if place == .thisMac, accompanied, let chain = ModelSetup.chainHelper {
@@ -323,6 +325,7 @@ final class ModelTranscriber {
             case "denoise": phase = "Cleaning the recording…"; separating = true; done = 0; total = 0
             case "separate": phase = "Separating the voice…"; separating = true; done = 0; total = 0
             case "load": phase = "Reading the recording…"; separating = false; done = 0; total = 0
+            case "lyrics": phase = "Hearing the words…"; separating = true; done = 0; total = 0
             case "hum": phase = "Checking for hum…"
             case "tonic": phase = "Finding Sa…"
             case "cut": phase = "Cutting phrases…"

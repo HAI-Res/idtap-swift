@@ -40,7 +40,8 @@ def main():
     ap.add_argument('--tonic', type=float, required=True, help='Sa in Hz (the student cannot estimate it yet)')
     ap.add_argument('--lam', type=float, default=0.05, help='density: larger writes fewer dots')
     ap.add_argument('--raga', help='raga name for the piece')
-    ap.add_argument('--language', help='recogniser language for syllable text, when the checkpoint has a text output')
+    ap.add_argument('--language', help='hin, yue-jyutping or kmr-script_latin: the syllables are written in its phoneme pack, and for hin and yue the words come from a recogniser (lyrics.py)')
+    ap.add_argument('--no-lyrics', action='store_true', help="keep the student's own syllable text")
     ap.add_argument('--home')
     ap.add_argument('--allow-stale-pin', action='store_true')
     a = ap.parse_args()
@@ -78,13 +79,15 @@ def main():
         def progress(ph, done=None, total=None):
             if ph == 'windows' and done == 1:
                 emit('phrases', total=total)
+            if ph == 'lyrics' and done == 0:
+                emit('phase', phase='lyrics')
             if done is not None:
                 emit('progress', done=done, total=total)
         emit('phase', phase='decode')
         piece, rep = student_engine.transcribe(wav, a.tonic, a.title, os.path.join(home, 'ckpt', 'amortized.pt'),
                                                thresholds=os.path.join(home, 'ckpt', 'thresholds.json'), lam=a.lam,
                                                female=a.voice == 'F', duration=dur, progress=progress,
-                                               raga=a.raga, language=a.language)
+                                               raga=a.raga, language=a.language, lyrics=not a.no_lyrics)
     except SystemExit:
         raise
     except Exception as e:                                       # noqa: BLE001
@@ -101,7 +104,8 @@ def main():
         fail('environment', 3, f'Could not write {a.out}: {e}')
     emit('done', out=a.out, trajectories=rep['trajectories'], syllables=rep['syllables'], tonic_hz=a.tonic,
          seconds=round(time.time() - t0, 1), phrase_divisions=[],
-         provenance={'model': 'student-v1', 'commit': pin.get('commit'), 'checkpoint_sha1': student_pin.CKPT_SHA1, 'lam': a.lam})
+         lyrics=rep.get('lyrics'), syllables_with_text=rep.get('syllables_with_text', 0),
+         provenance={'model': student_pin.MODEL, 'commit': pin.get('commit'), 'checkpoint_sha1': student_pin.CKPT_SHA1, 'lam': a.lam})
 
 
 if __name__ == '__main__':

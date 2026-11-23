@@ -39,6 +39,14 @@ struct NewTranscriptionSheet: View {
     /// On the lab server: the recording has accompaniment, so the voice is separated first.
     @State private var accompanied = false
     @State private var transcriber = ModelTranscriber()
+    /// The language the student writes syllables in (and, for Hindustani and Cantonese, hears the words in).
+    private var recogniserLanguage: String {
+        switch tradition {
+        case .hindustani: return "hin"
+        case .cantonese: return "yue-jyutping"
+        case .kurmanji: return "kmr-script_latin"
+        }
+    }
     /// After the model is done: dividing, keeping its output and copying the recording, off the
     /// main thread (a long recording is a few hundred MB). The step under way, or nil.
     @State private var finishing: String?
@@ -403,7 +411,8 @@ struct NewTranscriptionSheet: View {
                     downloading = false
                     transcriber.start(audio: url, title: title.trimmingCharacters(in: .whitespaces),
                                       raga: raga.trimmingCharacters(in: .whitespaces), female: instrument == .vocalF,
-                                      tonic: tonicForModel, model: trModel, place: place, accompanied: accompanied)
+                                      tonic: tonicForModel, model: trModel, place: place, accompanied: accompanied,
+                                  language: recogniserLanguage)
                 } catch {
                     downloading = false
                     self.error = "Could not download the recording: \(error.localizedDescription)"
@@ -414,7 +423,8 @@ struct NewTranscriptionSheet: View {
         if willTranscribe, let recording {
             transcriber.start(audio: recording, title: title.trimmingCharacters(in: .whitespaces),
                               raga: raga.trimmingCharacters(in: .whitespaces), female: instrument == .vocalF,
-                              tonic: tonicForModel, model: trModel, place: place, accompanied: accompanied)
+                              tonic: tonicForModel, model: trModel, place: place, accompanied: accompanied,
+                                  language: recogniserLanguage)
             return
         }
         #endif

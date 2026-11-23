@@ -35,6 +35,7 @@ def main():
     ap.add_argument("--tonic", type=float)
     ap.add_argument("--raga")
     ap.add_argument("--lam", type=float)
+    ap.add_argument("--language", help="hin, yue-jyutping or kmr-script_latin: syllables in that phoneme pack; for hin and yue the words come from a recogniser")
     ap.add_argument("--no-separate", action="store_true", help="the recording is solo voice or already a vocal stem")
     ap.add_argument("--host", default="mobile01")
     ap.add_argument("--root", default="/scratch/jonmyers/idtap-worker/jobs")
@@ -43,7 +44,7 @@ def main():
     jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     job = {"audio": "audio" + a.audio.suffix, "model": a.model, "voice": a.voice, "title": a.title or a.audio.stem,
            "separate": not a.no_separate}
-    for k in ("tonic", "raga", "lam"):
+    for k in ("tonic", "raga", "lam", "language"):
         if getattr(a, k) is not None:
             job[k] = getattr(a, k)
     d = f"{a.root}/incoming/{jid}"
