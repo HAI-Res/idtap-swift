@@ -118,10 +118,10 @@ public enum ScoreBuilder {
         let voice = voice(for: instrument)
         let stringCount = instrument.isPolyphonic ? 2 : 1
         // a vocal track sings the syllable tier's vowels where it has them (any pack), the legacy vowel otherwise
-        let tier = instrument.isVocal ? tierVowels(piece, track: t) : [:]
+        let tier = instrument.isVocal ? SungSyllables.tier(piece, track: t) : [:]
         let strings = (0..<stringCount).map { s in
             buildString(piece.allTrajectories(track: t, stringIdx: s),
-                        instrument: instrument, sampleInterval: sampleInterval, tierVowels: s == 0 ? tier : [:])
+                        instrument: instrument, sampleInterval: sampleInterval, tier: s == 0 ? tier : [:])
         }
         var chikari: ChikariPart? = nil
         if voice == .sitar {
@@ -138,7 +138,7 @@ public enum ScoreBuilder {
     /// where a trajectory starts even when a phrase's stored startTime has drifted.
     static func buildString(_ trajs: [Trajectory],
                             instrument: Instrument,
-                            sampleInterval: Double, tierVowels: [String: Int32] = [:]) -> ScoreString {
+                            sampleInterval: Double, tier: [String: SungTrajectory] = [:]) -> ScoreString {
         var segments: [ScoreSegment] = []
         segments.reserveCapacity(trajs.count)
         var start = 0.0
@@ -169,17 +169,24 @@ public enum ScoreBuilder {
             }
             let fromSilence = i == 0 || trajs[i - 1].id == 12
             let toSilence = i == trajs.count - 1 || trajs[i + 1].id == 12
-            segments.append(ScoreSegment(
+            let sung = tier[traj.uniqueId]
+            var segment = ScoreSegment(
                 start: start,
                 duration: traj.durTot,
                 silent: false,
                 logFreq: logFreq,
                 gain: gain,
                 articulations: articulations(traj, start: start),
-                vowel: instrument.isVocal ? (tierVowels[traj.uniqueId] ?? vowelIndex(traj.vowel)) : nil,
+                vowel: instrument.isVocal ? (sung?.vowel ?? vowelIndex(traj.vowel)) : nil,
                 fromSilence: fromSilence,
                 toSilence: toSilence,
-                trajectoryID: Int32(traj.id)))
+                trajectoryID: Int32(traj.id))
+            if let sung {
+                segment.onset = sung.onset
+                segment.coda = sung.coda
+                segment.formants = SungSyllables.formantPoints(sung, duration: traj.durTot)
+            }
+            segments.append(segment)
         }
         return ScoreString(segments: segments)
     }

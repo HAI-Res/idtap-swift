@@ -50,6 +50,30 @@ typedef struct idtap_articulation {
     float amplitude;      // 0..1
 } idtap_articulation;
 
+// A consonant gesture on a sung syllable (vocal tracks). `kind` 0 = none. Times are seconds.
+typedef enum idtap_consonant_kind {
+    IDTAP_CONSONANT_NONE = 0,
+    IDTAP_CONSONANT_STOP = 1,          // closure, burst, then `vot` of aspiration
+    IDTAP_CONSONANT_NASAL = 2,         // voiced murmur
+    IDTAP_CONSONANT_FRICATIVE = 3,     // noise through the place filter for `hold`
+    IDTAP_CONSONANT_APPROXIMANT = 4,   // voiced, formants held at the locus
+    IDTAP_CONSONANT_AFFRICATE = 5,     // closure, then frication, then `vot`
+    IDTAP_CONSONANT_ASPIRATE = 6,      // h: aspiration through the vowel's own formants
+    IDTAP_CONSONANT_TAP = 7            // a short dip in voicing at the locus
+} idtap_consonant_kind;
+
+typedef struct idtap_consonant {
+    int32_t kind;
+    int32_t voiced;
+    float locus[3];       // F1..F3 the vowel's formants start from (onset) or end on (coda), Hz
+    float noise_hz;       // centre of the burst / frication noise
+    float noise_bw;
+    float noise_gain;     // 1 = a full sibilant
+    float hold;           // closure, murmur or frication length
+    float vot;            // aspiration after the release
+    float transition;     // locus -> vowel
+} idtap_consonant;
+
 typedef struct idtap_segment {
     double start;
     double duration;
@@ -64,6 +88,12 @@ typedef struct idtap_segment {
     int32_t from_silence;
     int32_t to_silence;
     int32_t trajectory_id;
+    // Vocal only. `formants`: F1,F2,F3 (Hz) at `formant_count` uniformly spaced points across the
+    // segment, replacing the vowel table's frequencies (its bandwidths stay); NULL = the table.
+    const float* formants;
+    int32_t formant_count;
+    idtap_consonant onset;      // sung at the start of the segment
+    idtap_consonant coda;       // sung into the end of the segment
 } idtap_segment;
 
 typedef struct idtap_string {
