@@ -49,6 +49,8 @@ struct TimelineHost: View {
         o.sargamLabels = document.showLabels
         o.phonemes = document.showPhonemes
         o.syllables = document.showSyllables
+        o.syllableTextOnCurve = document.syllableTextOnCurve
+        o.syllableLane = document.syllableLane
         o.meter = document.showMeter
         o.hiddenTracks = document.hiddenTracks
         return o

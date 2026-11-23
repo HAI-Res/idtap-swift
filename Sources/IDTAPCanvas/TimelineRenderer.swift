@@ -337,7 +337,12 @@ public struct TimelineRenderer {
                     ctx.strokePath()
                 }
                 ctx.restoreGState()
-                lane.append((p.x, m.text ?? "", isSelected))       // its text goes in the lane at the bottom
+                if options.syllableTextOnCurve, let text = m.text, !text.isEmpty {
+                    drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y + 26),
+                             size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
+                             strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
+                }
+                if options.syllableLane { lane.append((p.x, m.text ?? "", isSelected)) }
             default:
                 guard options.glyphMarkers else { continue }
                 drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m,

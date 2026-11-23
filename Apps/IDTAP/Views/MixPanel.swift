@@ -115,6 +115,9 @@ struct DisplayPanel: View {
             PanelSwitch(label: "Pitch labels", isOn: $document.showLabels, help: "The name of each pitch on the trajectories")
             PanelSwitch(label: "Phonemes and bols", isOn: $document.showPhonemes)
             PanelSwitch(label: "Syllables", isOn: $document.showSyllables, help: "A bar where each syllable starts")
+            PanelSwitch(label: "Text on the curve", isOn: $document.syllableTextOnCurve, help: "Each syllable's text under its bar")
+            PanelSwitch(label: "Text along the bottom", isOn: $document.syllableLane, help: "The syllables in one line under the plot")
+            PanelSwitch(label: "Latin letters", isOn: $document.syllablesInLatin, help: "Off: the syllables as written (Chinese characters, Devanagari)")
             PanelSwitch(label: "Meter", isOn: $document.showMeter)
         }
     }
