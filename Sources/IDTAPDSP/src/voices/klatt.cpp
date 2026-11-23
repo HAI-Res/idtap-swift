@@ -330,7 +330,7 @@ float KlattVoice::process(int64_t index) {
         dcState_ += (voice - dcState_) * dcCoef_;
         voice -= dcState_;
     }
-    if (artic_) {
+    if (syllabic_) {            // a note with no consonant is the open tract: the levels slide back to it
         const Art a = articulation(since_, toEnd_);
         since_ += dt_; toEnd_ -= dt_;
         avS_ += (a.av - avS_) * smooth_;

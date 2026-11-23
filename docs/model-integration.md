@@ -329,3 +329,19 @@ Mix panel's Show/Sonify already handle it.
   exported yet.
 - Drawing the tracks you aren't editing faded, and only the edited one taking clicks and drags,
   is #17 step 5, on the UI/UX session's branch.
+
+## Lyrics and sung syllables (2026-11-23)
+
+- **Lyrics.** With a language (the sheet's tradition: `hin`, `yue-jyutping`, `kmr-script_latin`), a student run
+  ends with `Tools/model/lyrics.py` (a copy of HAI-Res/idtap-transcribe `idtap_transcribe/lyrics.py`): Whisper
+  large-v3 hears the words from the voice, MMS places each character (CTC forced alignment), and the syllable tier is
+  rebuilt from them, each syllable on the nearest trajectory start. Hindi and Cantonese; Kurmanji keeps the
+  student's own text. On this Mac the two models (about 7 GB) download on first use; the lab-server worker has
+  them. A failure keeps the student's tier and is reported in the `done` event (`lyrics`).
+- **Display.** Syllable starts are bars on the curve; text under the bar, in a line along the bottom, or both.
+  A phrase with a tier does not also draw the older per-trajectory vowel and consonant labels.
+- **Voice.** `SungSyllables.tier` (IDTAPCore) gives each trajectory its vowel, onset and coda consonants and,
+  where `Recipes/<pack>.recipes.json` exists (Cantonese), the final's measured formant track. The engine's
+  `KlattVoice` sings them (`idtap_consonant`, `idtap_segment.formants`); in legato an onset begins inside the
+  note before. `swift build -c release --product IDTAPRender` and `Tools/synth-compare` score a render against
+  the separated recording.

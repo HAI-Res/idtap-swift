@@ -25,7 +25,7 @@ public enum ScoreBuilder {
     /// `VowelTableTests` in IDTAPAudioTests pins the two together.
     public static let vowelNames = ["a", "ā", "i", "ī", "u", "ū", "ē", "ai", "ō", "au", "_"]
     /// The engine's IPA monophthongs, after the letters above: what a syllable of any pack is sung on
-    /// (`tierVowels`). Same order as vowels.cpp.
+    /// (`SungSyllables.tier`). Same order as vowels.cpp.
     public static let ipaVowelNames = ["ipa:i", "ipa:ɪ", "ipa:e", "ipa:ɛ", "ipa:æ", "ipa:a", "ipa:ɐ", "ipa:ɑ", "ipa:ɔ", "ipa:o", "ipa:ʊ", "ipa:u", "ipa:y", "ipa:œ", "ipa:ɵ", "ipa:ə"]
     /// Every vowel the engine knows, by index.
     public static let engineVowelNames = vowelNames + ipaVowelNames
@@ -63,27 +63,6 @@ public enum ScoreBuilder {
            let ipa = finals[fk]?["ipa"]?.stringValue, let i = vowelIndex(ipa: ipa) { return i }
         if let ipa = pack.vowels[key]?["ipa"]?.stringValue { return vowelIndex(ipa: ipa) }
         return nil
-    }
-
-    /// trajectory uniqueId -> engine vowel, for every sounding trajectory of the main string that a syllable
-    /// of the tier covers: a syllable holds from its anchor trajectory to the next syllable's anchor
-    /// (or the end of the phrase). Empty when the track has no syllable tier or its pack is unknown.
-    public static func tierVowels(_ piece: Piece, track t: Int) -> [String: Int32] {
-        guard piece.phraseGrid.indices.contains(t),
-              let pack = PhonemePack.named(TranscriptionSystem.phonology(piece.system)) else { return [:] }
-        var out: [String: Int32] = [:]
-        for phrase in piece.phraseGrid[t] {
-            guard let syllables = phrase.syllables, !syllables.isEmpty, let main = phrase.trajectoryGrid.first else { continue }
-            var at: [String: Int] = [:]
-            for (i, traj) in main.enumerated() { at[traj.uniqueId] = i }
-            let anchored = syllables.compactMap { s in at[s.anchorTraj].map { (idx: $0, syl: s) } }.sorted { $0.idx < $1.idx }
-            for (k, a) in anchored.enumerated() {
-                guard let v = vowelIndex(of: a.syl, pack: pack) else { continue }
-                let end = k + 1 < anchored.count ? anchored[k + 1].idx : main.count
-                for i in a.idx..<end where main[i].id != 12 { out[main[i].uniqueId] = v }
-            }
-        }
-        return out
     }
 
     /// The synthesised voice that stands in for an instrumentation. Only four are synthesised;

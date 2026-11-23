@@ -31,7 +31,7 @@ THRESHOLDS_SHA1 = 'f549afad007a37cda219a42195269bc0f23ae641'
 MODEL = 'student-v5_w3'
 # transformers and pycantonese are for the lyrics step (lyrics.py: Whisper, then forced alignment)
 PACKAGES = ['torch==2.13.0', 'numpy', 'scipy', 'librosa', 'numba', 'soundfile', 'idtap==0.1.60',
-            'transformers', 'pycantonese']
+            'transformers==5.24.0', 'pycantonese==5.0.0']
 HOST = os.environ.get('IDTAP_SLURM_HOST', 'slurm-login.csail.mit.edu')
 
 
