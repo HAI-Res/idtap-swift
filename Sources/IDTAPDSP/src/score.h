@@ -35,6 +35,9 @@ struct Segment {
     std::vector<float> formants;  // 3 per point (F1,F2,F3), uniform across the segment; empty = vowel table
     idtap_consonant onset{};
     idtap_consonant coda{};
+    double syllableBefore = 0, syllableAfter = 0;
+    bool onsetAnticipated = false;
+    idtap_consonant nextOnset{};
 
     double end() const { return start + duration; }
 

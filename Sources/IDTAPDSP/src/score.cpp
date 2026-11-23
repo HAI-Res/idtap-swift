@@ -31,6 +31,10 @@ static void copySegment(const idtap_segment& s, Segment& out) {
         out.formants.assign(s.formants, s.formants + static_cast<size_t>(s.formant_count) * 3);
     out.onset = s.onset;
     out.coda = s.coda;
+    out.syllableBefore = s.syllable_before;
+    out.syllableAfter = s.syllable_after;
+    out.onsetAnticipated = s.onset_anticipated != 0;
+    out.nextOnset = s.next_onset;
 }
 
 void copyScore(const idtap_score* src, ScoreData& dst) {

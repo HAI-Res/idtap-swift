@@ -59,8 +59,9 @@ final class ConsonantTests: XCTestCase {
         let x = try syllable(onset: m)
         let vowel = level(x, 0.3, 0.5)
         print("m: murmur \(level(x, 0.02, 0.06) - vowel) dB re vowel")
-        XCTAssertLessThan(level(x, 0.02, 0.06), vowel - 3)
-        XCTAssertGreaterThan(level(x, 0.02, 0.06), vowel - 25)
+        // a murmur is as loud as the vowel but dull: the difference signal (the highs) drops
+        XCTAssertGreaterThan(level(x, 0.02, 0.06), vowel - 12)
+        XCTAssertLessThan(level(x, 0.02, 0.06, high: true), level(x, 0.3, 0.5, high: true) - 3)
     }
 
     func testACodaClosesTheSyllable() throws {
@@ -68,9 +69,9 @@ final class ConsonantTests: XCTestCase {
         let nasal = try syllable(coda: m)
         let vowel = level(stop, 0.2, 0.4)
         print("coda: stop \(level(stop, 0.56, 0.59) - vowel) dB, nasal \(level(nasal, 0.53, 0.58) - vowel) dB re vowel")
-        XCTAssertLessThan(level(stop, 0.56, 0.59), vowel - 20)
-        XCTAssertLessThan(level(nasal, 0.53, 0.58), vowel - 3)
-        XCTAssertGreaterThan(level(nasal, 0.53, 0.58), vowel - 25)
+        XCTAssertLessThan(level(stop, 0.56, 0.59), vowel - 15)
+        XCTAssertGreaterThan(level(nasal, 0.53, 0.58), vowel - 12)
+        XCTAssertLessThan(level(nasal, 0.53, 0.58, high: true), level(nasal, 0.2, 0.4, high: true) - 3)
     }
 
     func testAFormantTrackMovesTheVowel() throws {

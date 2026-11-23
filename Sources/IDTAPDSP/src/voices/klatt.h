@@ -51,7 +51,12 @@ public:
     /// Start of a note: latch the vowel and restart the 300 ms onglide.
     void startNote(int32_t vowelIndex);
     /// The same, with the syllable's consonants (either may be null or kind 0).
-    void startNote(int32_t vowelIndex, const idtap_consonant* onset, const idtap_consonant* coda);
+    /// `syllableBefore` > 0: this note continues a syllable that began that many seconds ago, so the
+    /// vowel's onglide carries on instead of restarting.
+    /// `next` is the following syllable's onset when it starts inside this note (legato), and
+    /// `anticipated` says this syllable's own onset began inside the note before.
+    void startNote(int32_t vowelIndex, const idtap_consonant* onset, const idtap_consonant* coda,
+                   double syllableBefore = 0, const idtap_consonant* next = nullptr, bool anticipated = false);
 
     /// Where this sub-block sits in its segment: `sinceStart`/`toEnd` at its first frame and
     /// `midSinceStart`/`midToEnd` at the middle of its musical cell (formants follow that one),
@@ -110,7 +115,10 @@ private:
     // Syllable articulation.
     struct Art { double av = 1, fric = 0, asp = 0, w = 0; int mode = 0; const idtap_consonant* c = nullptr; };
     Art articulation(double sinceStart, double toEnd) const;
-    idtap_consonant onset_{}, coda_{};
+    idtap_consonant onset_{}, coda_{}, next_{};
+    double onsetLead_ = 0;          // seconds of the onset already sung before the syllable began
+    static double lead(const idtap_consonant& c);
+    static Art onsetGesture(const idtap_consonant& c, double t, double* end);
     bool artic_ = false;            // the segment has a consonant
     bool hasTrack_ = false;
     double track_[3] = {0, 0, 0};
@@ -119,6 +127,14 @@ private:
     double smooth_ = 1, smoothFast_ = 1;
     double fricPrev_ = 0, fricHz_ = 0, fricBw_ = 0;
     Resonator fric_;
+    // Once a track sings syllables: formants slide to their targets (no steps at a vowel change or a
+    // closure) and the glottal pulse's DC is removed, so switching the voicing does not thump.
+    bool syllabic_ = false;
+    bool slewInit_ = false;
+    double fS_[3] = {0, 0, 0}, bwS_[3] = {0, 0, 0}, dampS_ = 1;
+    double slew_ = 1;
+    double dcState_ = 0, dcCoef_ = 0;
+    double gainS_ = 0, gainSmooth_ = 1;
 
     void updateFormants();
 };

@@ -128,7 +128,7 @@ enum SungSyllables {
         switch manner {
         case .stop:
             c = ScoreConsonant(kind: .stop, voiced: voiced, locus: locus, noiseHz: place.noiseHz, noiseBw: place.noiseBw,
-                               noiseGain: gain, hold: coda ? 0.05 : 0.055,
+                               noiseGain: gain, hold: coda ? 0.05 : (voiced ? 0.055 : 0.075),
                                vot: aspirated ? 0.06 : (breathy ? 0.05 : (voiced ? 0 : 0.012)), transition: 0.05)
         case .affricate:
             c = ScoreConsonant(kind: .affricate, voiced: voiced, locus: locus, noiseHz: place.noiseHz, noiseBw: place.noiseBw,
@@ -198,8 +198,7 @@ enum SungSyllables {
                 for i in a.idx..<end where main[i].id != 12 {
                     var s = SungTrajectory(vowel: vowel)
                     if i <= last {
-                        if i == a.idx { s.onset = onset }
-                        if i == last { s.coda = coda }
+                        s.onset = onset; s.coda = coda          // the engine times them on the syllable's clock
                         s.track = track; s.offset = offset; s.syllableDuration = duration
                         offset += main[i].durTot
                     } else if let track {

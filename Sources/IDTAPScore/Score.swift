@@ -131,6 +131,13 @@ public struct ScoreSegment: Sendable, Equatable {
     /// Vocal only: the consonant sung at the start of the segment, and the one sung into its end.
     public var onset: ScoreConsonant? = nil
     public var coda: ScoreConsonant? = nil
+    /// A syllable may run over several segments: seconds of it before this segment's start and after
+    /// its end. Every segment of the syllable carries the onset and the coda.
+    public var syllableBefore: Double = 0
+    public var syllableAfter: Double = 0
+    /// Legato: this syllable's onset began inside the note before, which carries it as `nextOnset`.
+    public var onsetAnticipated = false
+    public var nextOnset: ScoreConsonant? = nil
 
     public init(start: Double,
                 duration: Double,

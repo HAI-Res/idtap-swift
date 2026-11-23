@@ -51,7 +51,9 @@ enum ScoreMarshal {
                 from_silence: seg.fromSilence ? 1 : 0, to_silence: seg.toSilence ? 1 : 0,
                 trajectory_id: seg.trajectoryID,
                 formants: seg.formants.flatMap { arena.array($0) }, formant_count: Int32((seg.formants?.count ?? 0) / 3),
-                onset: marshal(seg.onset), coda: marshal(seg.coda))
+                onset: marshal(seg.onset), coda: marshal(seg.coda),
+                syllable_before: Float(seg.syllableBefore), syllable_after: Float(seg.syllableAfter),
+                onset_anticipated: seg.onsetAnticipated ? 1 : 0, next_onset: marshal(seg.nextOnset))
         }
 
         func marshal(_ ch: ChikariPart) -> idtap_chikari {

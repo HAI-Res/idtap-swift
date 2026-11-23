@@ -184,7 +184,17 @@ public enum ScoreBuilder {
             if let sung {
                 segment.onset = sung.onset
                 segment.coda = sung.coda
+                if sung.syllableDuration > 0 {
+                    segment.syllableBefore = sung.offset
+                    segment.syllableAfter = max(0, sung.syllableDuration - sung.offset - traj.durTot)
+                }
                 segment.formants = SungSyllables.formantPoints(sung, duration: traj.durTot)
+            }
+            // legato: the consonant starts inside the note before (a singer closes before the note)
+            if let onset = sung?.onset, (sung?.offset ?? 0) == 0, i > 0, trajs[i - 1].id != 12,
+               let last = segments.indices.last, !segments[last].silent, segments[last].coda == nil {
+                segments[last].nextOnset = onset
+                segment.onsetAnticipated = true
             }
             segments.append(segment)
         }

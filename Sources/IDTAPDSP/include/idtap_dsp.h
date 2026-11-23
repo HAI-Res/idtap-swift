@@ -92,8 +92,18 @@ typedef struct idtap_segment {
     // segment, replacing the vowel table's frequencies (its bandwidths stay); NULL = the table.
     const float* formants;
     int32_t formant_count;
-    idtap_consonant onset;      // sung at the start of the segment
-    idtap_consonant coda;       // sung into the end of the segment
+    idtap_consonant onset;      // sung at the start of the syllable
+    idtap_consonant coda;       // sung into the end of the syllable
+    // A syllable may run over several segments: how much of it lies before this segment's start
+    // and after its end (seconds). Every segment of the syllable carries its onset and coda.
+    float syllable_before;
+    float syllable_after;
+    // Singers close for a consonant before the syllable's note starts. When the note before is
+    // sung too (legato), the syllable's `onset` begins inside it: that earlier segment carries the
+    // consonant as `next_onset`, and this one says `onset_anticipated` so it picks the gesture up
+    // where the other left it.
+    int32_t onset_anticipated;
+    idtap_consonant next_onset;
 } idtap_segment;
 
 typedef struct idtap_string {

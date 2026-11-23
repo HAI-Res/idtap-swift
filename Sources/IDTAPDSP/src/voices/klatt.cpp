@@ -42,8 +42,10 @@ void KlattVoice::init(double sampleRate) {
     aspirationB_ = q - std::sqrt(q * q - 1.0);
     aspirationA_ = (1.0 - aspirationB_) * extraGain;
 
-    smooth_ = 1.0 - std::exp(-1.0 / (0.004 * sr_));
+    smooth_ = 1.0 - std::exp(-1.0 / (0.005 * sr_));
     smoothFast_ = 1.0 - std::exp(-1.0 / (0.0015 * sr_));
+    dcCoef_ = 1.0 - std::exp(-2.0 * M_PI * 40.0 / sr_);
+    gainSmooth_ = 1.0 - std::exp(-1.0 / (0.003 * sr_));
 
     // Output low-pass: Resonator.set(0, sr/2).
     outputLp_.set(0.0, sr_ * 0.5, sr_);
@@ -61,7 +63,10 @@ void KlattVoice::reset() {
     onglidePos_ = onglideLen_;
     onset_ = idtap_consonant{};
     coda_ = idtap_consonant{};
+    next_ = idtap_consonant{};
+    onsetLead_ = 0;
     artic_ = hasTrack_ = false;
+    syllabic_ = slewInit_ = false; dcState_ = 0; slew_ = 1; gainS_ = 0;
     avS_ = 1; fricS_ = aspS_ = 0; fricPrev_ = 0;
     fric_.resetState();
     since_ = midSince_ = 0; toEnd_ = midToEnd_ = 1e9; dt_ = 0;
@@ -70,13 +75,23 @@ void KlattVoice::reset() {
 
 void KlattVoice::startNote(int32_t vowelIndex) { startNote(vowelIndex, nullptr, nullptr); }
 
-void KlattVoice::startNote(int32_t vowelIndex, const idtap_consonant* onset, const idtap_consonant* coda) {
+void KlattVoice::startNote(int32_t vowelIndex, const idtap_consonant* onset, const idtap_consonant* coda,
+                           double syllableBefore, const idtap_consonant* next, bool anticipated) {
     vowelFormants(vowelIndex, startSet_, endSet_);
-    onglidePos_ = 0;
+    onglidePos_ = syllableBefore > 0
+        ? std::min(onglideLen_, static_cast<int32_t>(syllableBefore * sr_)) : 0;
     onset_ = onset ? *onset : idtap_consonant{};
     coda_ = coda ? *coda : idtap_consonant{};
-    artic_ = onset_.kind != IDTAP_CONSONANT_NONE || coda_.kind != IDTAP_CONSONANT_NONE;
-    since_ = midSince_ = 0; toEnd_ = midToEnd_ = 1e9;
+    next_ = next ? *next : idtap_consonant{};
+    onsetLead_ = anticipated ? lead(onset_) : 0.0;
+    artic_ = onset_.kind != IDTAP_CONSONANT_NONE || coda_.kind != IDTAP_CONSONANT_NONE || next_.kind != IDTAP_CONSONANT_NONE;
+    if (artic_) syllabic_ = true;
+    since_ = midSince_ = syllableBefore; toEnd_ = midToEnd_ = 1e9;
+    if (onset_.kind != IDTAP_CONSONANT_NONE && syllableBefore <= 0 && !anticipated) {
+        // a consonant out of silence starts closed: no slide down from an open voice
+        const Art a0 = articulation(0, 1e9);
+        avS_ = a0.av; fricS_ = 0; aspS_ = a0.asp;
+    }
     updateFormants();
 }
 
@@ -84,66 +99,85 @@ void KlattVoice::setSyllable(double sinceStart, double toEnd, double midSinceSta
                              const double* formants) {
     since_ = sinceStart; toEnd_ = toEnd; midSince_ = midSinceStart; midToEnd_ = midToEnd; dt_ = dt;
     hasTrack_ = formants != nullptr;
-    if (formants) for (int i = 0; i < 3; ++i) track_[i] = formants[i];
+    if (formants) { syllabic_ = true; for (int i = 0; i < 3; ++i) track_[i] = formants[i]; }
 }
 
-// The state of the vocal tract `sinceStart` seconds into the segment and `toEnd` seconds before
-// its end: voicing level, frication and aspiration levels, how far the formants are pulled to the
-// consonant's locus (w), and whether the tract is closed or nasal.
+// How much of an onset is sung before its syllable's note begins (legato): the closure, murmur or
+// hiss sits in the end of the note before, and the release lands just after the note starts. Measured
+// on a thumri (Babul Mora, 2026-11-23): the level dip of a stop is centred 20-40 ms before the mark.
+double KlattVoice::lead(const idtap_consonant& c) {
+    switch (c.kind) {
+        case IDTAP_CONSONANT_STOP: return c.voiced ? c.hold + 0.01 : std::max(0.0, static_cast<double>(c.hold) - 0.03);
+        case IDTAP_CONSONANT_AFFRICATE: return std::max(0.0, static_cast<double>(c.hold) + kAffricateFric - 0.02);
+        case IDTAP_CONSONANT_NONE: return 0;
+        default: return c.hold;
+    }
+}
+
+// An onset consonant `t` seconds into its gesture: voicing, frication and aspiration levels, how far
+// the formants are pulled to the locus (w), and whether the tract is closed or nasal. `end` receives
+// the time the gesture is over.
+KlattVoice::Art KlattVoice::onsetGesture(const idtap_consonant& c, double t, double* end) {
+    Art a;
+    const double H = c.hold, V = c.vot, T = c.transition > 0.005 ? c.transition : 0.005;
+    const double bar = c.voiced ? 0.85 : 0.0;       // a voiced closure keeps singing, about 8 dB down with F1 closed
+    double release = H, onsetEnd = H;
+    switch (c.kind) {
+        case IDTAP_CONSONANT_STOP: {
+            onsetEnd = H + kBurst + V;
+            if (t < H) { a.av = bar; a.mode = kClosure; a.w = 1; a.c = &c; *end = onsetEnd + T; return a; }
+            if (t < H + kBurst) { a.av = c.voiced ? 0.85 : 0.0; a.fric = c.voiced ? 0.6 : 3; }
+            else if (t < onsetEnd) { a.av = c.voiced ? 0.7 : 0.0; a.asp = c.voiced ? 0.6 : 1.0; }
+            break;
+        }
+        case IDTAP_CONSONANT_AFFRICATE: {
+            release = H + kAffricateFric;
+            onsetEnd = release + V;
+            if (t < H) { a.av = bar; a.mode = kClosure; a.w = 1; a.c = &c; *end = onsetEnd + T; return a; }
+            if (t < release) { a.av = c.voiced ? 0.7 : 0.0; a.fric = c.voiced ? 0.6 : 1; a.w = 1; a.c = &c; *end = onsetEnd + T; return a; }
+            if (t < onsetEnd) { a.av = c.voiced ? 0.7 : 0.0; a.asp = c.voiced ? 0.6 : 1.0; }
+            break;
+        }
+        case IDTAP_CONSONANT_FRICATIVE:
+            if (t < H) { a.av = c.voiced ? 0.7 : 0.0; a.fric = 1; a.w = 1; a.c = &c; *end = H + T; return a; }
+            break;
+        case IDTAP_CONSONANT_NASAL:
+            if (t < H) { a.av = 1.0; a.mode = kNasal; a.w = 1; a.c = &c; *end = H + T; return a; }
+            break;
+        case IDTAP_CONSONANT_APPROXIMANT:
+            if (t < H) { a.av = 1.0; a.w = 1; a.c = &c; *end = H + T; return a; }
+            break;
+        case IDTAP_CONSONANT_TAP:
+            if (t < H) { a.av = 0.6; a.w = 1; a.c = &c; *end = H + T; return a; }
+            break;
+        case IDTAP_CONSONANT_ASPIRATE:
+            *end = H;
+            if (t < H) { a.av = c.voiced ? 0.5 : 0.0; a.asp = 1.2; }       // no place: the vowel's formants
+            return a;
+        default: *end = 0; return a;
+    }
+    if (t >= release && t < release + T) {
+        const double x = 1.0 - (t - release) / T;
+        a.w = x * x * (3.0 - 2.0 * x);
+        a.c = &c;
+    }
+    *end = std::max(onsetEnd, release + T);
+    return a;
+}
+
+// The state of the vocal tract `t` seconds into the syllable and `u` seconds before its end.
 KlattVoice::Art KlattVoice::articulation(double t, double u) const {
+    // the next syllable's consonant, begun before this one ends
+    if (next_.kind != IDTAP_CONSONANT_NONE) {
+        const double L = lead(next_);
+        if (u < L) { double e; return onsetGesture(next_, L - u, &e); }
+    }
     Art a;
     double onsetEnd = 0;
     if (onset_.kind != IDTAP_CONSONANT_NONE) {
-        const idtap_consonant& c = onset_;
-        const double H = c.hold, V = c.vot, T = c.transition > 0.005 ? c.transition : 0.005;
-        const double voicedLevel = c.voiced ? 0.25 : 0.0;
-        double release = H;                 // when the formants start to move
-        switch (c.kind) {
-            case IDTAP_CONSONANT_STOP: {
-                onsetEnd = H + kBurst + V;
-                if (t < H) { a.av = voicedLevel; a.mode = kClosure; a.w = 1; a.c = &c; return a; }
-                if (t < H + kBurst) { a.av = voicedLevel; a.fric = 3; }
-                else if (t < onsetEnd) { a.av = c.voiced ? 0.6 : 0.0; a.asp = c.voiced ? 0.6 : 1.0; }
-                break;
-            }
-            case IDTAP_CONSONANT_AFFRICATE: {
-                release = H + kAffricateFric;
-                onsetEnd = release + V;
-                if (t < H) { a.av = voicedLevel; a.mode = kClosure; a.w = 1; a.c = &c; return a; }
-                if (t < release) { a.av = c.voiced ? 0.4 : 0.0; a.fric = 1; a.w = 1; a.c = &c; return a; }
-                if (t < onsetEnd) { a.av = 0; a.asp = 1; }
-                break;
-            }
-            case IDTAP_CONSONANT_FRICATIVE: {
-                onsetEnd = H;
-                if (t < H) { a.av = c.voiced ? 0.5 : 0.0; a.fric = 1; a.w = 1; a.c = &c; return a; }
-                break;
-            }
-            case IDTAP_CONSONANT_NASAL: {
-                onsetEnd = H;
-                if (t < H) { a.av = 0.7; a.mode = kNasal; a.w = 1; a.c = &c; return a; }
-                break;
-            }
-            case IDTAP_CONSONANT_APPROXIMANT:
-            case IDTAP_CONSONANT_TAP: {
-                onsetEnd = H;
-                if (t < H) { a.av = c.kind == IDTAP_CONSONANT_TAP ? 0.4 : 0.8; a.w = 1; a.c = &c; return a; }
-                break;
-            }
-            case IDTAP_CONSONANT_ASPIRATE: {
-                onsetEnd = H;
-                release = 1e9;              // h has no place: the vowel's formants throughout
-                if (t < H) { a.av = 0; a.asp = 1.2; return a; }
-                break;
-            }
-            default: break;
-        }
-        if (t >= release && t < release + T) {
-            const double x = 1.0 - (t - release) / T;
-            a.w = x * x * (3.0 - 2.0 * x);
-            a.c = &c;
-        }
-        if (onsetEnd < release + T && release < 1e8) onsetEnd = release + T;
+        a = onsetGesture(onset_, t + onsetLead_, &onsetEnd);
+        onsetEnd -= onsetLead_;
+        if (t < onsetEnd && (a.mode != kOpen || a.fric > 0 || a.asp > 0)) return a;
     }
     if (coda_.kind != IDTAP_CONSONANT_NONE && t > onsetEnd) {
         const idtap_consonant& c = coda_;
@@ -152,12 +186,12 @@ KlattVoice::Art KlattVoice::articulation(double t, double u) const {
             a.c = &c; a.w = 1; a.fric = 0; a.asp = 0;
             switch (c.kind) {
                 case IDTAP_CONSONANT_STOP:
-                case IDTAP_CONSONANT_AFFRICATE: a.av = c.voiced ? 0.2 : 0.0; a.mode = kClosure; break;
-                case IDTAP_CONSONANT_NASAL: a.av = 0.7; a.mode = kNasal; break;
-                case IDTAP_CONSONANT_FRICATIVE: a.av = c.voiced ? 0.5 : 0.0; a.fric = 1; break;
+                case IDTAP_CONSONANT_AFFRICATE: a.av = c.voiced ? 0.5 : 0.0; a.mode = kClosure; break;
+                case IDTAP_CONSONANT_NASAL: a.av = 1.0; a.mode = kNasal; break;
+                case IDTAP_CONSONANT_FRICATIVE: a.av = c.voiced ? 0.7 : 0.0; a.fric = 1; break;
                 case IDTAP_CONSONANT_ASPIRATE: a.av = 0; a.asp = 1; a.w = 0; a.c = nullptr; break;
-                case IDTAP_CONSONANT_TAP: a.av = 0.4; break;
-                default: a.av = 0.8; break;
+                case IDTAP_CONSONANT_TAP: a.av = 0.6; break;
+                default: a.av = 1.0; break;
             }
         } else if (u < H + T && c.kind != IDTAP_CONSONANT_ASPIRATE) {
             const double x = 1.0 - (u - H) / T;
@@ -172,7 +206,7 @@ void KlattVoice::updateFormants() {
     double x = onglideLen_ > 0 ? static_cast<double>(onglidePos_) / static_cast<double>(onglideLen_) : 1.0;
     if (x > 1.0) x = 1.0;
     const double fMax = 0.45 * sr_;
-    if (!artic_ && !hasTrack_) {
+    if (!syllabic_) {
         for (int i = 0; i < 3; ++i) {
             const double f = (startSet_[i] + (endSet_[i] - startSet_[i]) * x) * tractScale_;
             const double bw = (startSet_[i + 3] + (endSet_[i + 3] - startSet_[i + 3]) * x) * bandwidthScale_;
@@ -194,12 +228,21 @@ void KlattVoice::updateFormants() {
     double upperDamp = 1.0;
     if (a.mode == kClosure) { f[0] = 180; bw[0] = 60; bw[1] *= 3; bw[2] *= 3; upperDamp = 3; }
     else if (a.mode == kNasal) { f[0] = 270; bw[0] = 70; bw[1] *= 2.5; bw[2] *= 2.5; upperDamp = 2.5; }
+    // Slide to the targets (6 ms): a vowel change, a closure or a murmur is a movement, not a step.
+    if (!slewInit_) {
+        for (int i = 0; i < 3; ++i) { fS_[i] = f[i]; bwS_[i] = bw[i]; }
+        dampS_ = upperDamp; slewInit_ = true;
+    } else {
+        for (int i = 0; i < 3; ++i) { fS_[i] += (f[i] - fS_[i]) * slew_; bwS_[i] += (bw[i] - bwS_[i]) * slew_; }
+        dampS_ += (upperDamp - dampS_) * slew_;
+    }
     for (int i = 0; i < 3; ++i)
-        formant_[i].set(std::min(f[i] * tractScale_, fMax), bw[i] * bandwidthScale_, sr_);
+        formant_[i].set(std::min(fS_[i] * tractScale_, fMax), bwS_[i] * bandwidthScale_, sr_);
     for (int i = 0; i < 3; ++i)
-        formant_[i + 3].set(std::min(kUpperF[i] * tractScale_, fMax), kUpperB[i] * upperDamp, sr_);
+        formant_[i + 3].set(std::min(kUpperF[i] * tractScale_, fMax), kUpperB[i] * dampS_, sr_);
     // The place filter for the burst and frication.
-    const idtap_consonant* n = a.c ? a.c : (onset_.kind != IDTAP_CONSONANT_NONE && midSince_ < 0.3 ? &onset_ : nullptr);
+    const idtap_consonant* n = a.c ? a.c : (a.fric > 0 || midSince_ < 0.3 ? &onset_ : nullptr);
+    if (n && n->kind == IDTAP_CONSONANT_NONE) n = nullptr;
     if (n && n->noise_hz > 0 && (n->noise_hz != fricHz_ || n->noise_bw != fricBw_)) {
         fricHz_ = n->noise_hz; fricBw_ = n->noise_bw;
         fric_.set(std::min(fricHz_, fMax), std::max(100.0, fricBw_), sr_);
@@ -238,11 +281,12 @@ void KlattVoice::setVoice(double openPhase, double tiltDb, double tractScale, do
 void KlattVoice::beginSubBlock(double f0Hz, float gain, int32_t advanceFrames) {
     f0_ = f0Hz > 0 ? f0Hz : 0.0;
     gain_ = gain;
+    slew_ = 1.0 - std::exp(-static_cast<double>(advanceFrames) / (0.006 * sr_));
     if (onglidePos_ < onglideLen_) {
         onglidePos_ += advanceFrames;
         if (onglidePos_ > onglideLen_) onglidePos_ = onglideLen_;
         updateFormants();
-    } else if (artic_ || hasTrack_) {
+    } else if (syllabic_) {
         updateFormants();
     }
 }
@@ -252,8 +296,9 @@ float KlattVoice::process(int64_t index) {
         // Still run the cascade so its state decays instead of freezing mid-ring.
         double y = 0;
         for (int i = 0; i < 6; ++i) y = formant_[i].process(y);
-        outputLp_.process(y);
-        return 0.0f;
+        y = outputLp_.process(y);
+        gainS_ += (0.0 - gainS_) * gainSmooth_;       // let the last few ms ring out instead of cutting them
+        return static_cast<float>(y * kTrim * gainS_);
     }
 
     // Flutter: f0 *= 1 + fm * level / 50.
@@ -281,6 +326,10 @@ float KlattVoice::process(int64_t index) {
 
     // The syllable's consonants: voicing, frication and aspiration levels at this sample.
     double fricOut = 0, aspExtra = 0, breath = 1;
+    if (syllabic_) {            // the pulse without its DC: gating the voicing then moves no offset
+        dcState_ += (voice - dcState_) * dcCoef_;
+        voice -= dcState_;
+    }
     if (artic_) {
         const Art a = articulation(since_, toEnd_);
         since_ += dt_; toEnd_ -= dt_;
@@ -314,7 +363,10 @@ float KlattVoice::process(int64_t index) {
     for (int i = 0; i < 6; ++i) y = formant_[i].process(y);
     y += fricOut;
     y = outputLp_.process(y);
-    return static_cast<float>(y * kTrim) * gain_;
+    // The level slides (3 ms) between the values the score gives per cell and across a jump from
+    // one trajectory's loudness to the next; stepping it clicked.
+    gainS_ += (static_cast<double>(gain_) - gainS_) * gainSmooth_;
+    return static_cast<float>(y * kTrim * gainS_);
 }
 
 } // namespace idtap

@@ -47,6 +47,7 @@ let package = Package(
         // Manual smoke against the real swara.studio (needs a human at the browser).
         // Deliberately NOT a package product: nothing depends on it and nothing ships it.
         .executableTarget(name: "IDTAPAPISmoke", dependencies: ["IDTAPAPI"]),
+        .executableTarget(name: "IDTAPRender", dependencies: ["IDTAPCore", "IDTAPAudio", "IDTAPScore"]),
 
         .testTarget(name: "IDTAPCoreTests", dependencies: ["IDTAPCore"]),
         .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore", "IDTAPCore"]),
