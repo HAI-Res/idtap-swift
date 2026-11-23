@@ -203,6 +203,10 @@ public struct DisplayDescription: Equatable, Sendable {
             if phrase.isSectionStart == true {
                 markers.append(Marker(kind: .sectionStart, time: phraseStart, layer: t, phraseIdx: p))
             }
+            // One text display: a phrase with a syllable tier shows its syllables, and the older
+            // per-trajectory vowel labels and consonant marks (which the tier projects into, so they
+            // repeated it) are left out. A phrase without a tier still shows the older ones.
+            let hasTier = !(phrase.syllables ?? []).isEmpty
             for s in 0..<Swift.min(stringCount, phrase.trajectoryGrid.count) {
                 var cursor = 0.0
                 for traj in phrase.trajectoryGrid[s] {
@@ -219,7 +223,7 @@ public struct DisplayDescription: Equatable, Sendable {
                     var glyphs: [Marker] = []
                     if instrument == .sitar {
                         glyphs = sitarGlyphs(traj, start: start, track: t)
-                    } else if instrument.isVocal {
+                    } else if instrument.isVocal, !hasTier {
                         glyphs = consonantSymbols(traj, start: start, track: t)
                     }
                     for i in glyphs.indices { glyphs[i].phraseIdx = p; glyphs[i].string = s }
@@ -227,7 +231,7 @@ public struct DisplayDescription: Equatable, Sendable {
                 }
             }
             if instrument.isVocal {
-                for s in 0..<Swift.min(stringCount, phrase.trajectoryGrid.count) {
+                for s in 0..<Swift.min(stringCount, phrase.trajectoryGrid.count) where !hasTier {
                     var vs = vowelLabels(phrase, phraseIdx: p, track: t, stringIdx: s)
                     for i in vs.indices { vs[i].phraseIdx = p }
                     markers.append(contentsOf: vs)
