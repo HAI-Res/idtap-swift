@@ -250,6 +250,7 @@ public struct TimelineRenderer {
             sargam: options.sargamLabels, phonemes: options.phonemes,
             sargamSize: style.sargamLabelFontSize, phonemeSize: style.phonemeFontSize)
         let offsets = cache.labelOffsets(for: layoutKey) { text, size in textWidth(text, size: size) }
+        var lane: [(x: CGFloat, text: String, selected: Bool)] = []
         for i in indices {
             let m = cache.markers[i]
             switch m.kind {
@@ -336,17 +337,47 @@ public struct TimelineRenderer {
                     ctx.strokePath()
                 }
                 ctx.restoreGState()
-                if let text = m.text, !text.isEmpty {
-                    drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y + 26),
-                             size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
-                             strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
-                }
+                lane.append((p.x, m.text ?? "", isSelected))       // its text goes in the lane at the bottom
             default:
                 guard options.glyphMarkers else { continue }
                 drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m,
                                 selected: m.isSelected(in: selection))
             }
         }
+        drawSyllableLane(lane, in: ctx, rect: rect)
+    }
+
+    /// The syllables' text in one line along the bottom: a box per syllable from its start to the next
+    /// syllable's start, so the words read left to right without sitting on the curve or on each other.
+    /// The bars on the curve mark where each one starts.
+    private func drawSyllableLane(_ items: [(x: CGFloat, text: String, selected: Bool)], in ctx: CGContext, rect: CGRect) {
+        guard !items.isEmpty else { return }
+        let items = items.sorted { $0.x < $1.x }
+        let height: CGFloat = style.phonemeFontSize + 12
+        let band = CGRect(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height)
+        ctx.saveGState()
+        ctx.setFillColor(CGColor(gray: 0.08, alpha: 0.78))
+        ctx.fill(band)
+        for (k, item) in items.enumerated() {
+            let next = k + 1 < items.count ? items[k + 1].x : item.x + 400
+            let box = CGRect(x: item.x, y: band.minY, width: max(2, min(next, item.x + 400) - item.x), height: height)
+            if item.selected {
+                ctx.setFillColor(CGColor(gray: 1, alpha: 0.22))
+                ctx.fill(box)
+            }
+            ctx.setFillColor(CGColor(gray: 1, alpha: 0.7))
+            ctx.fill(CGRect(x: item.x - 0.5, y: band.minY, width: 1, height: height))
+            guard !item.text.isEmpty, box.width > 8 else { continue }
+            // as large as fits the box, down to 9 pt; past that the text is cut at the box's edge
+            var size = style.phonemeFontSize
+            while size > 9, textWidth(item.text, size: size) > box.width - 7 { size -= 1 }
+            ctx.saveGState()
+            ctx.clip(to: box.insetBy(dx: 1, dy: 0))
+            drawText(item.text, in: ctx, at: CGPoint(x: item.x + 4, y: band.midY), size: size,
+                     color: CGColor(gray: 1, alpha: 1), anchor: .leftMiddle)
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
     }
 
     /// Pluck / dampen / hammer / krintin / chikari, drawn at the trajectory's pitch, following
