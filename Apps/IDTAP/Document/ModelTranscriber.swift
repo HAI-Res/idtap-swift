@@ -141,14 +141,8 @@ enum ModelSetup {
     static func remoteProblem() -> String? {
         let fm = FileManager.default
         guard submitHelper.map({ fm.fileExists(atPath: $0.path) }) == true else { return "This copy of IDTAP has no lab-server helper (Resources/model)." }
-        guard fm.isExecutableFile(atPath: systemPython.path) else { return "The lab server needs /usr/bin/python3 (install the Xcode command line tools)." }
+        guard fm.isExecutableFile(atPath: systemPython.path) else { return "The lab server needs a Python on this Mac: install any model in File > Set Up Models…, or the Xcode command line tools." }
         return nil
-    }
-    /// The one-time setup command, with the setup script that ships in the app.
-    static var setupCommand: String {
-        let script = Bundle.main.url(forResource: "setup", withExtension: "sh", subdirectory: "model")?.path
-            ?? "~/idtap-swift/Tools/model/setup.sh"
-        return "bash '\(script)'"
     }
     /// Why transcription cannot run here yet, or nil when everything it needs is in place.
     static func problem() -> String? {

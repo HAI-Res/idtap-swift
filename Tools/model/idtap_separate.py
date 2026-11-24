@@ -34,8 +34,7 @@ def main():
     home = separate_pin.home_dir(a.home)
     problems = separate_pin.verify(home)
     if problems:
-        emit('error', code='environment', message="Voice separation isn't set up on this Mac. Run: python3 '"
-             + os.path.join(HERE, 'separate_pin.py') + "' setup")
+        emit('error', code='environment', message="Voice separation isn't set up on this Mac. Choose File > Set Up Models… in IDTAP to install it.")
         sys.exit(3)
     if not os.path.exists(a.audio):
         emit('error', code='audio', message=f'No recording at {a.audio}')

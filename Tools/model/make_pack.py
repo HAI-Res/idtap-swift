@@ -63,12 +63,17 @@ def main():
     for name, problems in checks.items():
         if problems:
             sys.exit(f'{name}: {home} does not match its pin, not packing it:\n  ' + '\n  '.join(map(str, problems[:6])))
+    import model_install
+    for name, pin in (('trajectory', model_pin.read_pin(home)), ('student', student_pin.read_pin(student_home)), ('voice', atsl_pin.read_pin(home))):
+        why = model_install.pin_mismatch(name, pin)
+        if why:
+            sys.exit(f'{name}: {home} is not the model this checkout pins ({why}); not packing it')
     spin = student_pin.read_pin(student_home)
     tpin = model_pin.read_pin(home)
     apin = atsl_pin.read_pin(home)
     components = {
         'trajectory': {'title': 'Trajectory model', 'paths': ['tree', 'weights', 'PINNED.json'], 'python': '3.13',
-                       'environment': '.venv', 'packages': reqs, 'pin': {'model': tpin.get('model'), 'tree_sha1': tpin.get('tree_sha1')}},
+                       'environment': '.venv', 'packages': reqs, 'pin': {'model': tpin.get('model'), 'tree_sha1': tpin.get('tree_sha1'), 'weights': tpin.get('weights')}},
         'student': {'title': 'Student model', 'paths': ['student/src', 'student/ckpt', 'student/STUDENT_PINNED.json'], 'python': '3.12',
                     'environment': 'student/.venv', 'packages': student_pin.PACKAGES,
                     'pin': {'model': spin.get('model'), 'commit': spin.get('commit')}},

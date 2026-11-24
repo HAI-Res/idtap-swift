@@ -6,6 +6,7 @@ import AppKit
 struct ModelSetupView: View {
     let app: AppModel
     @State private var installer = ModelInstaller.shared
+    @State private var folderProblem: String?
 
     private var missing: [ModelInstaller.Component] { ModelInstaller.Component.allCases.filter { !installer.isInstalled($0) } }
 
@@ -28,6 +29,7 @@ struct ModelSetupView: View {
             }
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+            if let folderProblem { Text(folderProblem).font(.caption).foregroundStyle(.red) }
             HStack {
                 Button("Install from Folder…") { installFromFolder() }
                     .disabled(installer.isBusy)
@@ -91,9 +93,10 @@ struct ModelSetupView: View {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
         panel.message = "Choose the model pack folder (it holds manifest.json)."
+        folderProblem = nil
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard FileManager.default.fileExists(atPath: url.appendingPathComponent("manifest.json").path) else {
-            app.lastError = "That folder has no manifest.json, so it is not a model pack."
+            folderProblem = "\(url.lastPathComponent) has no manifest.json, so it is not a model pack."
             return
         }
         let wanted = ModelInstaller.Component.allCases.filter { $0.fromPack && !installer.isInstalled($0) }

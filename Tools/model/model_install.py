@@ -47,24 +47,63 @@ def sha256(path):
     return h.hexdigest()
 
 
-def unpack(archive, home, paths):
-    """Regular files and folders only, inside `home`, and only under the component's own paths."""
-    root = os.path.realpath(home)
+# What each pack component owns in the model home. Fixed here, not read from the manifest: a manifest only names
+# the archive and its hash, so a bad one cannot point the installer at other folders.
+PACK = {
+    'trajectory': dict(paths=['tree', 'weights'], pin='PINNED.json', environment='.venv', python='3.13'),
+    'student': dict(paths=['student/src', 'student/ckpt'], pin='student/STUDENT_PINNED.json', environment='student/.venv', python='3.12'),
+    'voice': dict(paths=['atsl/code', 'atsl/ckpt'], pin='atsl/ATSL_PINNED.json', environment='atsl/.venv', python=None),
+}
+
+
+def same_commit(x, y):
+    return bool(x) and bool(y) and (str(x).startswith(str(y)) or str(y).startswith(str(x)))
+
+
+def pin_mismatch(component, pin):
+    """Why `pin` (the manifest's summary, or an installed pin file) is not the model this app was built for, or None."""
+    if not isinstance(pin, dict):
+        return 'it does not say which model it holds'
+    if component == 'student':
+        import student_pin
+        if pin.get('commit') != student_pin.COMMIT:
+            return f"it holds the student at {str(pin.get('commit'))[:12]}, this app expects {student_pin.COMMIT[:12]}"
+    elif component == 'trajectory':
+        import model_pin
+        built = json.load(open(model_pin.REPO_PIN))
+        if pin.get('tree_sha1') != built.get('tree_sha1') or ('weights' in pin and pin['weights'] != built.get('weights')):
+            return f"it holds model {str(pin.get('tree_sha1'))[:12]}, this app expects {built.get('tree_sha1', '')[:12]}"
+    else:
+        import atsl_pin
+        if not same_commit(pin.get('commit'), atsl_pin.COMMIT):
+            return f"it holds the voice model at {str(pin.get('commit'))[:12]}, this app expects {atsl_pin.COMMIT}"
+    return None
+
+
+def stage_archive(archive, home, spec):
+    """Unpack into <home>/.staging-pack: regular files and folders only, and only what the component owns."""
     stage = os.path.join(home, '.staging-pack')
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
     sroot = os.path.realpath(stage)
+    owned_paths = spec['paths'] + [spec['pin']]
     with tarfile.open(archive) as t:
         keep = []
         for m in t.getmembers():
             target = os.path.realpath(os.path.join(stage, m.name))
             inside = target == sroot or target.startswith(sroot + os.sep)
-            owned = any(m.name == p or m.name.startswith(p + '/') for p in paths)
+            owned = any(m.name == p or m.name.startswith(p + '/') for p in owned_paths)
             if (m.isfile() or m.isdir()) and inside and owned:
                 keep.append(m)
         t.extractall(stage, members=keep, filter='data')
-    for p in paths:                                   # swap each path in whole, keeping any environment beside it
-        src, dst = os.path.join(stage, p), os.path.join(root, p)
+    return stage
+
+
+def swap_in(stage, home, spec):
+    """Replace the component's folders with the staged ones. The pin file stays in staging until the environment
+    is built and the copy verified: the app reads the pin file as "installed"."""
+    for p in spec['paths']:
+        src, dst = os.path.join(stage, p), os.path.join(home, p)
         if not os.path.exists(src):
             continue
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -73,7 +112,6 @@ def unpack(archive, home, paths):
         elif os.path.exists(dst):
             os.remove(dst)
         os.rename(src, dst)
-    shutil.rmtree(stage, ignore_errors=True)
 
 
 def run(cmd, what, **kw):
@@ -147,26 +185,42 @@ def main():
         return install_separate(home, a.uv) if a.component == 'separate' else install_lyrics(home)
     if not a.pack:
         fail('pack', 5, f'{a.component} needs --pack.')
+    spec = PACK[a.component]
     try:
         manifest = json.load(open(os.path.join(a.pack, 'manifest.json')))
         c = manifest['components'][a.component]
         entry = next(f for f in manifest['files'] if f['name'] == c['file'])
-    except (OSError, KeyError, StopIteration, ValueError) as e:
+        name = entry['name']
+        if os.path.basename(name) != name:
+            raise ValueError('bad file name')
+    except (OSError, KeyError, StopIteration, ValueError, TypeError) as e:
         fail('pack', 5, f'No usable manifest for {a.component} in {a.pack}: {e}')
-    archive = os.path.join(a.pack, c['file'])
+    archive = os.path.join(a.pack, name)
     emit('phase', phase='check')
     if not os.path.exists(archive) or sha256(archive) != entry['sha256']:
-        fail('pack', 5, f"{c['file']} is missing or damaged; download it again.")
+        fail('pack', 5, f'{name} is missing or damaged; download it again.')
+    why = pin_mismatch(a.component, c.get('pin'))      # before anything on disk is touched
+    if why:
+        fail('pin', 6, f'This pack is not for this copy of IDTAP: {why}. Nothing was changed.')
     if not (shutil.which(a.uv) or os.path.exists(a.uv)):
         fail('environment', 3, 'uv was not found.')
     emit('phase', phase='unpack')
+    pin_dst = os.path.join(home, spec['pin'])
     try:
         os.makedirs(home, exist_ok=True)
-        unpack(archive, home, c['paths'])
-    except (OSError, tarfile.TarError) as e:
+        stage = stage_archive(archive, home, spec)
+        staged_pin = os.path.join(stage, spec['pin'])
+        why = pin_mismatch(a.component, json.load(open(staged_pin)))
+        if why:
+            shutil.rmtree(stage, ignore_errors=True)
+            fail('pin', 6, f'This pack is not for this copy of IDTAP: {why}. Nothing was changed.')
+        if os.path.exists(pin_dst):                   # not installed again until this run has verified it
+            os.remove(pin_dst)
+        swap_in(stage, home, spec)
+    except (OSError, ValueError, tarfile.TarError) as e:
         fail('environment', 3, f'Could not unpack into {home}: {e}')
     emit('phase', phase='environment')
-    env_dir = os.path.join(home, c['environment'])
+    env_dir = os.path.join(home, spec['environment'])
     py = os.path.join(env_dir, 'bin', 'python')
     try:
         if a.component == 'voice':                    # the predictor's own locked environment
@@ -175,15 +229,20 @@ def main():
                            env=env, check=True, stdout=sys.stderr)
         else:
             if not os.path.exists(py):
-                subprocess.run([a.uv, 'venv', '-q', '--python', c['python'], env_dir], check=True, stdout=sys.stderr)
+                subprocess.run([a.uv, 'venv', '-q', '--python', spec['python'], env_dir], check=True, stdout=sys.stderr)
             if a.component == 'trajectory':           # exactly the locked, hash-checked packages (as setup.sh)
                 subprocess.run([a.uv, 'pip', 'sync', '-q', '--python', py, os.path.join(HERE, 'requirements.txt')],
                                check=True, stdout=sys.stderr)
             else:
-                subprocess.run([a.uv, 'pip', 'install', '-q', '--python', py] + list(c['packages']), check=True, stdout=sys.stderr)
-    except subprocess.CalledProcessError as e:
-        fail('environment', 3, f'Building the Python environment failed (uv exit {e.returncode}). Check the network and try again.')
+                import student_pin
+                subprocess.run([a.uv, 'pip', 'install', '-q', '--python', py] + list(student_pin.PACKAGES),
+                               check=True, stdout=sys.stderr)
+    except (subprocess.CalledProcessError, OSError) as e:
+        fail('environment', 3, f'Building the Python environment failed ({e}). Check the network and try again.')
     emit('phase', phase='verify')
+    os.makedirs(os.path.dirname(pin_dst), exist_ok=True)
+    os.rename(staged_pin, pin_dst)
+    shutil.rmtree(stage, ignore_errors=True)
     if a.component == 'trajectory':
         import model_pin
         problems = model_pin.verify(home)
@@ -194,9 +253,12 @@ def main():
         import atsl_pin
         problems = atsl_pin.verify(home)
     if problems:
+        os.remove(pin_dst)
         fail('pin', 6, 'The installed copy does not match its pin: ' + '; '.join(map(str, problems[:3])))
     emit('done', component=a.component, home=home)
 
 
 if __name__ == '__main__':
+    import helper_guard
+    helper_guard.install()                            # Stop, or the app going away, ends uv and the downloads too
     main()

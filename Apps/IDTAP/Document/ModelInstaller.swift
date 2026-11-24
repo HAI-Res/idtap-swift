@@ -92,16 +92,21 @@ final class ModelInstaller {
         cancelled = false
         for c in order { status[c] = .working("Waiting…") }
         task = Task {
-            for (i, c) in order.enumerated() {
+            var failed: Set<Component> = []
+            for c in order {
                 if cancelled { status[c] = .idle; continue }
+                if c == .lyrics, failed.contains(.student) {      // the only dependency: lyrics runs in the student's environment
+                    status[c] = .failed("Not installed: the student model has to go in first.")
+                    continue
+                }
                 let problem = await installOne(c, transport: transport, pack: pack)
                 fraction[c] = nil
                 if let problem {
                     status[c] = cancelled ? .idle : .failed(problem)
-                    for rest in order[(i + 1)...] { status[rest] = .idle }   // later ones may depend on this one
-                    break
+                    failed.insert(c)
+                } else {
+                    status[c] = .idle
                 }
-                status[c] = .idle
                 revision += 1
             }
         }
@@ -110,7 +115,7 @@ final class ModelInstaller {
     func cancel() {
         cancelled = true
         task?.cancel()
-        if let process, process.isRunning { process.terminate() }
+        if let process { HelperProcesses.stop(process) }
     }
 
     private func installOne(_ c: Component, transport: Transport?, pack: URL?) async -> String? {
@@ -179,7 +184,7 @@ final class ModelInstaller {
             case "verify": "Verifying…"
             default: nil
             }
-            if let text { self?.status[c] = .working(text) }
+            if let text, let self, self.process != nil, case .working = self.status[c] ?? .idle { self.status[c] = .working(text) }
         }
         if code == 0 {
             if let downloaded { try? FileManager.default.removeItem(at: downloaded) }
@@ -214,11 +219,12 @@ final class ModelInstaller {
                 _ = box.feed(out.fileHandleForReading.readDataToEndOfFile())
                 let message = box.error ?? (proc.terminationStatus == 0 ? nil : box.tail)
                 Task { @MainActor in
+                    HelperProcesses.ended(proc)
                     self.process = nil
                     cont.resume(returning: (proc.terminationStatus, message))
                 }
             }
-            do { try p.run(); process = p }
+            do { try p.run(); HelperProcesses.started(p); process = p }
             catch { cont.resume(returning: (-1, "Could not start uv (\(executable.path)): \(error.localizedDescription)")) }
         }
     }

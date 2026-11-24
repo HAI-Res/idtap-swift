@@ -180,9 +180,9 @@ pauses and no stray notes.
 
 | Case | What the app says |
 |---|---|
-| no `<home>/.venv/bin/python` | "The transcription model isn't set up on this Mac. In Terminal: `bash ~/idtap-swift/Tools/model/setup.sh`" |
-| tree or weights missing (code 3) | the helper's message, plus the setup command |
-| stale pin (code 4) | which files differ from the pin, or that the Mac has a different model snapshot from the app's; "run the setup again" |
+| no `<home>/.venv/bin/python` | "The transcription model isn't set up on this Mac. Choose File > Set Up Models… to install it." and a Set Up Models… button |
+| tree or weights missing (code 3) | the helper's message, which names File > Set Up Models… |
+| stale pin (code 4) | which files differ from the pin, or that the Mac has a different model snapshot from the app's; reinstall it in Set Up Models |
 | no singing found, or Sa can't be estimated (code 5) | "Couldn't find enough singing to estimate Sa. Type Sa and try again." |
 | anything else | the helper's message and the last lines of its log |
 
