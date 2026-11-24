@@ -31,6 +31,7 @@ struct NewTranscriptionSheet: View {
     @State private var downloading = false
     @State private var downloadProgress = 0.0
     @State private var error: String?
+    @Environment(\.openWindow) private var openWindow
     #if os(macOS)
     @State private var transcribe = false
     @State private var estimateSa = true
@@ -177,7 +178,12 @@ struct NewTranscriptionSheet: View {
                  ? "Without a recording it is as long as you say; add one later from the inspector (Recording ▸ Add Recording…)."
                  : "The transcription is as long as the recording.")
                 .font(.caption).foregroundStyle(.secondary)
-            if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                #if os(macOS)
+                if error.contains("Set Up Models") { Button("Set Up Models…") { openWindow(id: "model-setup") }.controlSize(.small) }
+                #endif
+            }
             #if os(macOS)
             if downloading {
                 VStack(alignment: .leading, spacing: 4) {

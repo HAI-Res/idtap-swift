@@ -345,3 +345,32 @@ Mix panel's Show/Sonify already handle it.
   `KlattVoice` sings them (`idtap_consonant`, `idtap_segment.formants`); in legato an onset begins inside the
   note before. `swift build -c release --product IDTAPRender` and `Tools/synth-compare` score a render against
   the separated recording.
+
+## Set Up Models (2026-11-24)
+
+File > Set Up Models… installs what transcription on this Mac needs, with no Terminal, no cluster access and
+nothing preinstalled. Code: `Apps/IDTAP/Document/ModelInstaller.swift`, `Apps/IDTAP/Views/ModelSetupView.swift`,
+`Tools/model/model_install.py`.
+
+| piece | where it comes from | size |
+|---|---|---|
+| Student model | the lab's pack | 31 MB download, about 1.1 GB installed |
+| Trajectory model | the lab's pack | 388 MB download |
+| Voice presets | the lab's pack | 52 MB download |
+| Voice separation | audio-separator's public model hosts, checked against `separate_pin.FILES` | about 1.5 GB |
+| Words (lyrics) | Hugging Face (Whisper large-v3, MMS), into its usual cache | about 7 GB |
+
+The lab's pack is made by `Tools/model/make_pack.py` from a verified model home (a manifest and one archive per
+piece, each named by its hash). The app gets it from swara.studio with the signed-in session
+(`GET /models/manifest`, `GET /models/file/<name>`; idtap-platform `server/modelRoutes.ts`, on when the server's
+`IDTAP_MODELS_DIR` points at the pack), or from a folder on disk ("Install from Folder…"). Downloads resume, wait in
+`~/Library/Caches/studio.swara.idtap/model-pack`, and are deleted once installed.
+
+Each piece is installed by `model_install.py` (check the archive's SHA-256, unpack, build the Python environment,
+verify against the pin), run as `uv run --no-project --python 3.12`. uv is inside a released app
+(`Resources/bin/uv`: `scripts/fetch-uv.sh` fetches the pinned version, the build signs it like the app); a
+development build without it uses a uv on the Mac. uv brings its own Python, so the Xcode command line tools are
+not needed; the helpers that used `/usr/bin/python3` now run with one of the installed environments.
+
+A new pack (a new student, say) means: `make_pack.py`, copy the folder to the server, point `IDTAP_MODELS_DIR` at
+it. The app's pins (`student_pin.py` and the others) must match the pack, as the installer verifies against them.
