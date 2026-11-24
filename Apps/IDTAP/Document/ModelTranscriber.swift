@@ -93,7 +93,19 @@ enum ModelSetup {
         if let h = ProcessInfo.processInfo.environment["IDTAP_SUBMIT_HELPER"] { return URL(fileURLWithPath: h) }
         return Bundle.main.url(forResource: "idtap_submit", withExtension: "py", subdirectory: "model")
     }
-    static let systemPython = URL(fileURLWithPath: "/usr/bin/python3")
+    /// A Python for the helpers that need only the standard library (the separation chain, the
+    /// lab-server helper): one of the installed environments, so a Mac without the Xcode command
+    /// line tools needs nothing more; /usr/bin/python3 otherwise.
+    static var systemPython: URL {
+        let fm = FileManager.default
+        for env in ["student/.venv", ".venv", "separate/.venv", "atsl/.venv"] {
+            let py = home.appendingPathComponent(env + "/bin/python")
+            if fm.isExecutableFile(atPath: py.path) { return py }
+        }
+        return URL(fileURLWithPath: "/usr/bin/python3")
+    }
+    /// Where the missing-model messages send people.
+    static let setupHint = "Choose File > Set Up Models… to install it."
     /// Voice separation on this Mac (Tools/model/separate_pin.py): environment and checkpoints in <home>/separate.
     static var chainHelper: URL? {
         if let h = ProcessInfo.processInfo.environment["IDTAP_CHAIN_HELPER"] { return URL(fileURLWithPath: h) }
@@ -106,8 +118,7 @@ enum ModelSetup {
         }
         guard fm.isExecutableFile(atPath: home.appendingPathComponent("separate/.venv/bin/python").path),
               fm.fileExists(atPath: home.appendingPathComponent("separate/SEPARATE_PINNED.json").path) else {
-            let pin = chain.deletingLastPathComponent().appendingPathComponent("separate_pin.py").path
-            return "Voice separation isn't set up on this Mac (about 1.5 GB of models). Run this once in Terminal (it needs ssh access to the cluster), or run on the lab server:\npython3 '\(pin)' setup"
+            return "Voice separation isn't set up on this Mac (about 1.5 GB of models). \(setupHint) Or run on the lab server."
         }
         return nil
     }
@@ -122,8 +133,7 @@ enum ModelSetup {
         guard let helper = studentHelper, fm.fileExists(atPath: helper.path) else { return "This copy of IDTAP has no student helper (Resources/model)." }
         guard fm.isExecutableFile(atPath: studentPython.path),
               fm.fileExists(atPath: home.appendingPathComponent("student/STUDENT_PINNED.json").path) else {
-            let pin = helper.deletingLastPathComponent().appendingPathComponent("student_pin.py").path
-            return "The student model isn't set up on this Mac. Run this once in Terminal (it needs gh and ssh access to the cluster):\npython3 '\(pin)' setup"
+            return "The student model isn't set up on this Mac. \(setupHint)"
         }
         return nil
     }
@@ -131,14 +141,8 @@ enum ModelSetup {
     static func remoteProblem() -> String? {
         let fm = FileManager.default
         guard submitHelper.map({ fm.fileExists(atPath: $0.path) }) == true else { return "This copy of IDTAP has no lab-server helper (Resources/model)." }
-        guard fm.isExecutableFile(atPath: systemPython.path) else { return "The lab server needs /usr/bin/python3 (install the Xcode command line tools)." }
+        guard fm.isExecutableFile(atPath: systemPython.path) else { return "The lab server needs a Python on this Mac: install any model in File > Set Up Models…, or the Xcode command line tools." }
         return nil
-    }
-    /// The one-time setup command, with the setup script that ships in the app.
-    static var setupCommand: String {
-        let script = Bundle.main.url(forResource: "setup", withExtension: "sh", subdirectory: "model")?.path
-            ?? "~/idtap-swift/Tools/model/setup.sh"
-        return "bash '\(script)'"
     }
     /// Why transcription cannot run here yet, or nil when everything it needs is in place.
     static func problem() -> String? {
@@ -146,7 +150,7 @@ enum ModelSetup {
         guard helper.map({ fm.fileExists(atPath: $0.path) }) == true else { return "This copy of IDTAP has no model helper (Resources/model)." }
         guard fm.isExecutableFile(atPath: python.path),
               fm.fileExists(atPath: home.appendingPathComponent("PINNED.json").path) else {
-            return "The transcription model isn't set up on this Mac. Run this once in Terminal (it needs ssh access to the cluster):\n\(setupCommand)"
+            return "The transcription model isn't set up on this Mac. \(setupHint)"
         }
         return nil
     }
@@ -392,7 +396,7 @@ extension ModelSetup {
         guard voiceHelper.map({ fm.fileExists(atPath: $0.path) }) == true else { return "This copy of IDTAP has no voice helper (Resources/model)." }
         guard fm.isExecutableFile(atPath: voicePython.path),
               fm.fileExists(atPath: home.appendingPathComponent("atsl/ATSL_PINNED.json").path) else {
-            return "The voice model isn't set up on this Mac. In Terminal (needs ssh access to the cluster):\npython3 ~/idtap-swift/Tools/model/atsl_pin.py update"
+            return "The voice model isn't set up on this Mac. \(setupHint)"
         }
         return nil
     }

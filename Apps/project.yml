@@ -72,6 +72,18 @@ targets:
         script: |
           git -C "$PROJECT_DIR/.." rev-parse --short HEAD > "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt" 2>/dev/null || echo unknown > "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt"
           if ! git -C "$PROJECT_DIR/.." diff --quiet HEAD -- 2>/dev/null; then sed -i '' 's/$/-dirty/' "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/app_commit.txt"; fi
+      # uv for "Set Up Models" (scripts/fetch-uv.sh puts it in vendor/uv), as Resources/bin/uv, signed
+      # like the app: a notarized app may not hold an executable signed by anyone else.
+      - name: Bundle uv
+        basedOnDependencyAnalysis: false
+        script: |
+          src="$PROJECT_DIR/../vendor/uv/uv"
+          dst="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/bin"
+          rm -rf "$dst"
+          [ -x "$src" ] || exit 0
+          mkdir -p "$dst" && cp "$src" "$dst/uv"
+          flags=""; [ "${ENABLE_HARDENED_RUNTIME:-NO}" = YES ] && flags="--options runtime"
+          codesign --force $flags ${OTHER_CODE_SIGN_FLAGS:-} --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$dst/uv"
     entitlements:
       path: IDTAP/IDTAP-macOS.entitlements
       properties:

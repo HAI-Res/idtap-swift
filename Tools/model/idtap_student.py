@@ -53,7 +53,7 @@ def main():
         missing = not os.path.exists(os.path.join(home, 'STUDENT_PINNED.json'))
         fail('environment' if missing else 'stale_pin', 3 if missing else 4,
              ("The student model isn't set up on this Mac." if missing else 'The student on this Mac differs from its pin: ' + '; '.join(problems[:3]) + '.')
-             + f" Run: python3 '{os.path.join(HERE, 'student_pin.py')}' setup")
+             + (' Choose File > Set Up Models… in IDTAP to install it.' if missing else ' Choose File > Set Up Models… in IDTAP and reinstall it.'))
     pin = student_pin.read_pin(home) or {}
     if not os.path.exists(a.audio):
         fail('audio', 5, f'No recording at {a.audio}')

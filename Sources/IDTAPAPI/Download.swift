@@ -115,9 +115,16 @@ extension Transport {
             defer { session.finishTasksAndInvalidate() }
 
             do {
-                let written: Int64 = try await withCheckedThrowingContinuation { cont in
-                    delegate.attach(cont)
-                    session.dataTask(with: request).resume()
+                // Cancelling the caller's task stops the transfer; what arrived stays in the .part file.
+                try Task.checkCancellation()
+                let task = session.dataTask(with: request)
+                let written: Int64 = try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { cont in
+                        delegate.attach(cont)
+                        task.resume()
+                    }
+                } onCancel: {
+                    task.cancel()
                 }
                 try? handle.close()
                 if fm.fileExists(atPath: destination.path) { try? fm.removeItem(at: destination) }
@@ -128,6 +135,7 @@ extension Transport {
                 try? handle.close()
                 lastError = error
                 if case DownloadError.badStatus = error { throw error }
+                if Task.isCancelled { throw CancellationError() }
                 if attempt < attempts - 1 {
                     // back off; a retry storm is how you get rate-limited
                     try? await Task.sleep(nanoseconds: UInt64(200_000_000) << UInt64(attempt))

@@ -132,6 +132,8 @@ final class AppModel {
 
     var editableCollections: [CollectionSummary] = []
     private var realClient: IDTAPClient? { (client as? DemoAwareClient)?.inner as? IDTAPClient }
+    /// The signed-in connection to swara.studio, for the model downloads (ModelInstaller).
+    var modelTransport: Transport? { realClient?.transport ?? (client as? IDTAPClient)?.transport }
 
     func isOwner(_ s: TranscriptionSummary) -> Bool { user != nil && s.userID == user?.uid }
 

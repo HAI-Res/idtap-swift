@@ -131,6 +131,9 @@ build_number="$(git -C "$root" rev-list --count HEAD)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/idtap-release.XXXXXX")"
 echo "Building IDTAP $marketing ($build_number, $short; contract ${contract:-?}) in $work"
 
+# uv goes inside the app (Resources/bin/uv), so "Set Up Models" needs nothing installed.
+"$root/scripts/fetch-uv.sh" || die "could not fetch the pinned uv (scripts/fetch-uv.sh)"
+
 cd "$root/Apps"
 xcodegen generate >/dev/null
 sign_settings=(ENABLE_HARDENED_RUNTIME=YES CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)
@@ -156,6 +159,15 @@ ditto "$work/dd/Build/Products/Release/IDTAP-macOS.app" "$app"
 verify="$(codesign --verify --deep --strict --verbose=2 "$app" 2>&1)" \
     || { echo "$verify" >&2; die "codesign --verify --deep --strict failed"; }
 echo "$verify" | tail -2
+uv_in_app="$app/Contents/Resources/bin/uv"
+[ -x "$uv_in_app" ] || die "the app has no Resources/bin/uv"
+"$uv_in_app" --version >/dev/null || die "the bundled uv does not run"
+uvsig="$(codesign -dvv "$uv_in_app" 2>&1)"
+echo "$uvsig" | grep -q "flags=.*runtime" || die "the bundled uv is not signed with the hardened runtime"
+if [ "$signed" = 1 ]; then
+    echo "$uvsig" | grep -q "Authority=Developer ID Application: .*($team)" || die "the bundled uv is not signed with the team's Developer ID"
+    echo "$uvsig" | grep -q "^Timestamp=" || die "the bundled uv's signature has no secure timestamp"
+fi
 sig="$(codesign -dvv "$app" 2>&1)"
 echo "$sig" | grep -q "flags=.*runtime" || die "hardened runtime is not on in the signature"
 if codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q "get-task-allow"; then

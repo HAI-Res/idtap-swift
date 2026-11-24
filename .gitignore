@@ -21,3 +21,4 @@ Fixtures/media/
 __pycache__/
 .build-xcode/
 build.log
+/vendor/uv/

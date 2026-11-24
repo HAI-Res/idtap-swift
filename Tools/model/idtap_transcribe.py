@@ -98,11 +98,10 @@ def main():
         pin = model_pin.read_pin(home)
         built = json.load(open(model_pin.REPO_PIN)) if os.path.exists(model_pin.REPO_PIN) else None
     except (OSError, ValueError) as e:
-        fail('not_set_up', 3, f'A PINNED.json could not be read ({e}). Run the setup again: bash '
-                              + os.path.join(HERE, 'setup.sh'))
+        fail('not_set_up', 3, f'A PINNED.json could not be read ({e}). Choose File > Set Up Models… in IDTAP and reinstall the trajectory model.')
     if pin is None:
         fail('not_set_up', 3, f'The transcription model is not set up in {home} (no PINNED.json). '
-                              'Run: bash Tools/model/setup.sh')
+                              'Choose File > Set Up Models… in IDTAP to install it.')
     problems = model_pin.verify(home)
     if problems:
         missing = [p for p in problems if p.startswith(('no ', 'missing'))]
@@ -116,8 +115,7 @@ def main():
     if built is not None:
         if model_pin.snapshot_id(built) != model_pin.snapshot_id(pin):
             msg = (f'This Mac has model {model_pin.snapshot_id(pin)}, but this copy of IDTAP was built for '
-                   f'{model_pin.snapshot_id(built)}. Run the setup again to fetch it: bash '
-                   + os.path.join(os.path.dirname(model_pin.REPO_PIN), 'setup.sh')
+                   f'{model_pin.snapshot_id(built)}. Choose File > Set Up Models… in IDTAP and reinstall the trajectory model'
                    + '. (After model_pin.py update, publish the new model with model_pin.py snapshot.)')
             if not a.allow_stale_pin:
                 fail('stale_pin', 4, msg)

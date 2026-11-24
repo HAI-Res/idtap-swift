@@ -89,7 +89,7 @@ def main():
         missing = [p for p in problems if p.startswith(('no ', 'missing'))]
         if missing:
             fail('not_set_up', 3, 'The voice model is not set up: ' + '; '.join(missing)
-                 + '. Run: python Tools/model/atsl_pin.py update')
+                 + '. Choose File > Set Up Models… in IDTAP to install it.')
         fail('stale_pin', 4, 'The voice model copy no longer matches its pin: ' + '; '.join(problems))
     pin = atsl_pin.read_pin(home)
     adir = atsl_pin.atsl_dir(home)

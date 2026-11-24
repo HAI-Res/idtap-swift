@@ -35,6 +35,9 @@ struct IDTAPApp: App {
         #if os(macOS)
         // The app's Settings window (⌘,); the toolbar gear shows the same view in a popover.
         Settings { SettingsView().padding(.vertical, 8) }
+        // File > Set Up Models…: download and install what transcription on this Mac needs.
+        Window("Set Up Models", id: "model-setup") { ModelSetupView(app: model) }
+            .windowResizability(.contentSize)
         #endif
     }
 }
@@ -85,6 +88,7 @@ struct EditorCommands: Commands {
                 else { openWindow(value: WindowContent.library(token: UUID())) }
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
+            Button("Set Up Models…") { openWindow(id: "model-setup") }
             Divider()
             Button("Open in swara.studio") {
                 let id = document?.summary.id
