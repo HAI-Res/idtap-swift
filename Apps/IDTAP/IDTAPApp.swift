@@ -33,6 +33,12 @@ struct IDTAPApp: App {
         #endif
 
         #if os(macOS)
+        // Window ▸ Analyzer (⌥⌘A, #20): one window, following the transcription in front.
+        Window("Analyzer", id: AnalyzerView.windowID) {
+            AnalyzerView(app: model)
+        }
+        .defaultSize(width: 1100, height: 720)
+
         // The app's Settings window (⌘,); the toolbar gear shows the same view in a popover.
         Settings { SettingsView().padding(.vertical, 8) }
         // File > Set Up Models…: download and install what transcription on this Mac needs.
@@ -107,6 +113,11 @@ struct EditorCommands: Commands {
         CommandGroup(after: .help) {
             Button("Keys & Mouse") { document?.showKeysReference = true }
                 .disabled(document == nil)
+        }
+        CommandGroup(before: .windowList) {
+            Button("Analyzer") { openWindow(id: AnalyzerView.windowID) }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+            Divider()
         }
         CommandMenu("Go") {
             Button(window?.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await window?.goBack() } }
@@ -745,6 +756,67 @@ struct RootView: View {
     /// progress, and its transcription opens as a file on this Mac with the recording attached
     /// and sung trajectories in it. A second run is cancelled partway and leaves nothing behind.
     /// Exit 0 if every step held.
+    #if canImport(AppKit)
+    @MainActor static func traditionTest(app: AppModel, window: WindowModel, out: String, piece: String?) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        // A transcription on this Mac (editable), as Edit Tradition… needs.
+        if let piece, let item = app.local.importFiles([URL(fileURLWithPath: piece)]).imported.first {
+            await window.open(item.summary)
+        }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("tradition: \(cond ? "ok  " : "FAIL") \(step)") }
+        for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let doc = window.document, let start = doc.piece?.model else { check("the transcription opens", false); exit(1) }
+        func vowels(_ p: Piece?) -> Int {
+            (p?.phraseGrid ?? []).flatMap { $0 }.flatMap { $0.trajectoryGrid[0] }.filter { $0.vowel != nil }.count
+        }
+        let before = vowels(start)
+        check("it opens with no tradition set, \(before) vowels, editors shown, editable \(doc.canEditTradition)",
+              !start.namesTradition && before > 0 && start.legacyPhonemeEditorsShown && doc.canEditTradition)
+        let cost = start.traditionChangeCost(to: .cantonese)
+        check("switching to Cantonese states its cost: \(cost.summary)", cost.tracks.first.map { $0.hindiPhonemes > 0 } ?? false)
+        doc.applyEdit("Tradition") { try $0.setTradition(.cantonese) }
+        check("without clearing nothing changes (\(doc.lastEditMessage ?? "-"))",
+              doc.piece?.model?.namesTradition == false && vowels(doc.piece?.model) == before)
+        // The sheet opens.
+        doc.showTradition = true
+        try? await Task.sleep(for: .seconds(1))
+        let sheet = window.nsWindow?.attachedSheet
+        check("Edit Tradition… opens its sheet", sheet != nil)
+        doc.showTradition = false
+        try? await Task.sleep(for: .milliseconds(500))
+        // Keep a Copy, Then Switch.
+        let copy = try? LocalLibrary.saveCopy(of: start, title: "\(doc.displayTitle) (Hindustani copy)")
+        let copied = copy.flatMap { try? JSONValue.parse(Data(contentsOf: $0)) }.map { Piece.fromJSON($0) }
+        check("a copy keeps the vowels (\(vowels(copied))) without a server id",
+              vowels(copied) == before && copied?.id == nil && copied?.system == nil)
+        doc.applyEdit("Tradition") { try $0.setTradition(.cantonese, clearingPhonemes: true) }
+        let canto = doc.piece?.model
+        check("switching clears them (\(vowels(canto)) vowels), Cantonese, editors hidden",
+              canto?.tradition == .cantonese && vowels(canto) == 0 && canto?.legacyPhonemeEditorsShown == false)
+        doc.undo()
+        check("Undo brings them back (\(vowels(doc.piece?.model)))",
+              vowels(doc.piece?.model) == before && doc.piece?.model?.namesTradition == false)
+        doc.applyEdit("Tradition") { try $0.setTradition(.hindustani) }
+        check("Hindustani named explicitly keeps the vowels and the editors",
+              doc.piece?.model?.namesTradition == true && vowels(doc.piece?.model) == before
+              && doc.piece?.model?.legacyPhonemeEditorsShown == true)
+        doc.applyEdit("Tradition") { try $0.setTradition(nil) }
+        check("and can be unset again", doc.piece?.model?.namesTradition == false && vowels(doc.piece?.model) == before)
+        // A model transcription made for Kurmanji: pitches only.
+        let file = URL(fileURLWithPath: out).appendingPathComponent("model-output.json")
+        try? start.toJSON().serializedData().write(to: file, options: .atomic)
+        do { try LocalLibrary.setTradition(.kurmanji, file: file) } catch { log("tradition: \(error)") }
+        let km = (try? JSONValue.parse(Data(contentsOf: file))).map { Piece.fromJSON($0) }
+        check("a model file for Kurmanji keeps its \(km.map { $0.allTrajectories(track: 0).count } ?? 0) trajectories, no Hindi vowels",
+              km?.tradition == .kurmanji && vowels(km) == 0
+              && km?.allTrajectories(track: 0).count == start.allTrajectories(track: 0).count)
+        log("tradition: \(ok ? "all ok" : "FAILED")")
+        exit(ok ? 0 : 1)
+        
+    }
+    #endif
+
     @MainActor static func transcribeTest(app: AppModel, window: WindowModel, audio: URL) async {
         func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
         var ok = true
@@ -2042,9 +2114,95 @@ struct RootView: View {
                 exit(allOK ? 0 : 4)
                 #endif
             }
+            // IDTAP_ANALYZER_TEST=<scratch folder> (+ IDTAP_PIECE=<transcription JSON>, IDTAP_LOCAL_LIBRARY_DIR): Window ▸
+            // Analyzer opens and follows that transcription; one query and two (Every / Some) give what
+            // Query.multiple gives; a match moves the editor there and selects it; a query saves
+            // and loads; Export Results… writes results.csv and a picture per match (#20).
+            if let out = env["IDTAP_ANALYZER_TEST"] {
+                #if canImport(AppKit)
+                var ok = true
+                func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("analyzer: \(cond ? "ok  " : "FAIL") \(step)") }
+                for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let doc = window.document, let piece = doc.piece?.model else { check("the transcription opens", false); exit(1) }
+                openWindow(id: AnalyzerView.windowID)
+                try? await Task.sleep(for: .seconds(1.5))
+                let az = AnalyzerModel.shared
+                let azWindow = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(AnalyzerView.windowID) == true && $0.isVisible }
+                check("Window ▸ Analyzer opens (\(azWindow?.title ?? "none"))", azWindow != nil)
+                check("it follows the transcription in front (\(az.document?.displayTitle ?? "-"))", az.document === doc)
+                func row(_ c: QueryCategory, traj: Int = 0, pitch: QueryPitch = QueryPitch()) -> QueryRowSpec {
+                    var r = QueryRowSpec(); r.category = c; r.trajectoryID = traj; r.pitch = pitch; return r
+                }
+                // The transcription's most used shape and pitch, so the queries have something to find.
+                let trajs = piece.allTrajectories(track: 0).filter { $0.id != 12 }
+                let ids = Dictionary(grouping: trajs, by: \.id).mapValues(\.count).sorted { $0.value > $1.value }.map(\.key)
+                let shapeA = ids.first ?? 0, shapeB = ids.dropFirst().first ?? 1
+                let sa = QueryPitch(trajs.flatMap(\.pitches).first ?? Pitch())
+                func reference(_ rows: [QueryRowSpec], every: Bool) -> [QueryAnswer] {
+                    (try? Query.multiple(piece: piece, queries: rows.map { $0.options(raga: piece.raga) }, every: every).answers) ?? []
+                }
+                az.spec = QuerySetSpec()
+                az.spec.rows = [row(.trajectoryID, traj: shapeA)]
+                az.run()
+                let one = az.answers
+                check("one query: \(one.count) phrases with \(Trajectory.names[shapeA]) (\(az.message ?? "-"))",
+                      !one.isEmpty && one == reference(az.spec.rows, every: true))
+                az.spec.rows = [row(.trajectoryID, traj: shapeA), row(.pitch, pitch: sa)]
+                az.spec.every = true
+                az.run()
+                let every = az.answers
+                az.spec.every = false
+                az.run()
+                let some = az.answers
+                check("two queries: Every \(every.count), Some \(some.count), as Query.multiple",
+                      every == reference(az.spec.rows, every: true) && some == reference(az.spec.rows, every: false)
+                      && every.count <= some.count && !some.isEmpty)
+                az.spec.every = true
+                az.run()
+                guard let target = az.answers.indices.last else { check("there is a match to go to", false); exit(1) }
+                let a = az.answers[target]
+                az.reveal(target, bringForward: false)
+                try? await Task.sleep(for: .milliseconds(300))
+                let wanted = Set(a.trajectories.filter { $0.id != 12 }.map(\.uniqueId))
+                check(String(format: "a match moves the editor there (playhead %.2f, match %.2f–%.2f s, view %.1f–%.1f)",
+                             doc.playheadTime, a.startTime, a.endTime, doc.viewport.timeStart, doc.viewport.timeEnd),
+                      abs(doc.playheadTime - a.startTime) < 0.01 && doc.viewport.timeStart <= a.startTime && doc.viewport.timeEnd >= a.endTime)
+                check("and selects its trajectories (\(doc.selection.count))", !wanted.isEmpty && doc.selection == wanted)
+                let savedSpec = az.spec
+                az.save(name: "Analyzer test")
+                az.spec = QuerySetSpec()
+                if let q = az.saved.first(where: { $0.name == "Analyzer test" }) { az.load(q) }
+                check("a query saves and loads (\(az.saved.map(\.name)))", az.spec == savedSpec.normalized(vocal: az.vocal) && az.answers == every)
+                let folder = URL(fileURLWithPath: out, isDirectory: true).appendingPathComponent("export")
+                let files = (try? az.export(to: folder)) ?? []
+                let csvLines = ((try? String(contentsOf: folder.appendingPathComponent("results.csv"), encoding: .utf8)) ?? "").split(separator: "\n")
+                let pngs = files.filter { $0.pathExtension == "png" }
+                let pngOK = pngs.first.flatMap { NSImage(contentsOf: $0) }.map { $0.size.width > 100 } ?? false
+                check("Export Results… writes results.csv (\(csvLines.count - 1) rows) and \(pngs.count) pictures",
+                      csvLines.count == az.answers.count + 1 && pngs.count == az.answers.count && pngOK)
+                if let snap = env["IDTAP_ANALYZER_SNAPSHOT"], let v = azWindow?.contentView,
+                   let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: snap))
+                }
+                if let q = az.saved.first(where: { $0.name == "Analyzer test" }) { az.deleteSaved(q) }
+                azWindow?.close()
+                log("analyzer: \(ok ? "all ok" : "FAILED")")
+                exit(ok ? 0 : 1)
+                #endif
+            }
             // IDTAP_MULTIWINDOW_TEST=1: open a second piece in a new window, then check one
             // window per piece, one piece playing at a time, the close prompt, and quitting
             // with unsaved edits in two windows (each asked in turn; then the app quits, exit 0).
+            // IDTAP_TRADITION_TEST=<scratch folder> (+ IDTAP_DEMO=1, IDTAP_TEST_PIECE=<a Hindi vocal
+            // transcription with vowels>, IDTAP_LOCAL_LIBRARY_DIR): Edit Tradition… states what a switch removes, keeps a
+            // copy, clears only when asked, undoes, unsets; a model file takes a tradition
+            // (Raymond, 2026-11-15).
+            if let out = env["IDTAP_TRADITION_TEST"] {
+                #if canImport(AppKit)
+                await Self.traditionTest(app: app, window: window, out: out, piece: env["IDTAP_TEST_PIECE"])
+                #endif
+            }
             if env["IDTAP_MULTIWINDOW_TEST"] != nil {
                 #if canImport(AppKit)
                 var ok = true

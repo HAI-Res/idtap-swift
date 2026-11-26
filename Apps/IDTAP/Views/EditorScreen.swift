@@ -218,7 +218,7 @@ struct ControlsPanelView: View {
 
     /// Panels still laid out as a column (labels, assemblages, analyzer) scroll down; the
     /// others are cards that scroll sideways on their own.
-    private static let columnModes: Set<String> = ["Tag", "Assemblage", "Analyze"]
+    private static let columnModes: Set<String> = ["Tag", "Assemblage"]
 
     var body: some View {
         Group {
@@ -255,7 +255,6 @@ struct ControlsPanelView: View {
                 case "Share": SharePanel(document: document)
                 case "Tuning": TuningPanel(document: document)
                 case "Assemblage": AssemblagePanel(document: document)
-                case "Analyze": AnalyzePanel(document: document)
                 default: MixPanel(document: document)
                 }
             }
