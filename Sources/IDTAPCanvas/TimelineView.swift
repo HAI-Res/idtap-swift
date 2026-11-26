@@ -133,6 +133,9 @@ public final class TimelineView: TimelinePlatformView {
     /// sketches the next trajectory from there; it is reported with the end it started from.
     public var strokeAnchors: [SIMDPoint] = [] { didSet { if strokeAnchors != oldValue { redrawContentsPublic() } } }
     public var onAnchoredStroke: ((SIMDPoint, [(time: Double, logFreq: Double)]) -> Void)?
+    /// Escape with the canvas focused (#22): leave the mode and drop what's pending. The menu's
+    /// Escape item usually gets the key first; this covers the times it doesn't.
+    public var onEscape: (() -> Void)?
     public var strokeAnchorRadius: CGFloat = 8
     private var freehandAnchor: SIMDPoint?
 
@@ -1475,8 +1478,13 @@ public final class TimelineView: TimelinePlatformView {
         case 124: stepScroll(fraction: stepScrollFraction)    // right
         case 125: stepScrollVertical(fraction: -stepScrollFraction)  // down
         case 126: stepScrollVertical(fraction: stepScrollFraction)   // up
+        case 53 where onEscape != nil: onEscape?()                   // Escape
         default: super.keyDown(with: event)
         }
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() } else { super.cancelOperation(sender) }
     }
     #endif
 
