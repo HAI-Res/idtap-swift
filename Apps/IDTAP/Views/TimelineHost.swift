@@ -53,6 +53,7 @@ struct TimelineHost: View {
         o.syllableLane = document.syllableLane
         o.meter = document.showMeter
         o.hiddenTracks = document.hiddenTracks
+        o.activeTrack = document.activeTrackForCanvas
         return o
     }
 
