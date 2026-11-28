@@ -216,6 +216,47 @@ inline float flushDenormal(float x) {
 
 inline double centsToRatio(double cents) { return std::exp2(cents / 1200.0); }
 
+// ---- Gain glide -------------------------------------------------------------------------------
+// A mixer gain set from the UI jumps; multiplied into the signal as is, the jump is a click, and
+// a click on a slider track (which moves the knob all at once) is a loud one (#25). The glide
+// ramps from where it is to each new target in a straight line over kGlideTime, restarting the
+// ramp when the target moves again (a drag). Each block it hands back a start and a per-sample
+// increment. A line, not a one-pole curve, so it lands exactly: a mute is silent 50 ms later.
+// The first call snaps to the target, so a gain that never moves is applied exactly as before.
+
+constexpr double kGlideTime = 0.05;   // seconds
+
+struct Glide {
+    float cur = 0;
+    bool primed = false;
+    float target = 0;
+    float step = 0;
+    int32_t remaining = 0;
+
+    /// Advance over `frames` samples toward `to`. Sample i of the block gets g0 + dg * i.
+    inline void advance(float to, int32_t frames, double sr, float& g0, float& dg) {
+        if (!primed) { cur = target = to; primed = true; remaining = 0; }
+        if (to != target) {
+            target = to;
+            remaining = static_cast<int32_t>(kGlideTime * sr + 0.5);
+            if (remaining < 1) remaining = 1;
+            step = (target - cur) / static_cast<float>(remaining);
+        }
+        g0 = cur;
+        if (remaining <= 0 || frames <= 0) { dg = 0; return; }
+        if (frames < remaining) {
+            dg = step;
+            cur += step * static_cast<float>(frames);
+            remaining -= frames;
+        } else {
+            // The ramp ends inside this block: finish it over the block.
+            dg = (target - cur) / static_cast<float>(frames);
+            cur = target;
+            remaining = 0;
+        }
+    }
+};
+
 } // namespace idtap
 
 #endif // IDTAP_DSP_UTIL_H

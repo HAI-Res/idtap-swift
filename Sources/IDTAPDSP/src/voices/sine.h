@@ -24,6 +24,15 @@ struct SineVoice {
         if (phase > 2.0 * M_PI) phase -= 2.0 * M_PI;
         return static_cast<float>(out);
     }
+    /// One sample at a gain the caller ramps itself (the engine's Glide).
+    inline float processAt(double sr, float g) {
+        gain = targetGain = g;
+        if (g <= 0.0f) return 0.0f;
+        const double out = std::sin(phase) * static_cast<double>(g);
+        phase += 2.0 * M_PI * freq / sr;
+        if (phase > 2.0 * M_PI) phase -= 2.0 * M_PI;
+        return static_cast<float>(out);
+    }
     void reset() { phase = 0; gain = 0; }
 };
 

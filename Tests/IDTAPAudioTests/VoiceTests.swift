@@ -129,3 +129,47 @@ final class VowelTableAgreementTests: XCTestCase {
         }
     }
 }
+
+/// #25: a gain that jumps (a click on a slider track) glides instead, so it does not click.
+final class GainGlideTests: XCTestCase {
+    private func droneEngine() throws -> AudioEngine {
+        let score = Score(duration: 4.0, tracks: [], meterPulses: [],
+                          tuningTones: [TuningTone(frequency: 220, label: "S")])
+        let e = try AudioEngine(sampleRate: 48_000)
+        e.load(score: score)
+        return e
+    }
+
+    /// Peak of |x| over [from, from + count).
+    private func peak(_ x: [Float], _ from: Int, _ count: Int) -> Float {
+        x[from..<(from + count)].map { abs($0) }.max() ?? 0
+    }
+
+    func testTuningGainGlidesUp() throws {
+        let e = try droneEngine()
+        e.setTuningGain(degree: 0, gain: 1)
+        let out = e.renderOffline(duration: 0.5)
+        let full = peak(out, 24_000 - 480, 480)
+        XCTAssertGreaterThan(full, 0.05)
+        // 1 ms in: still near silence. 20 ms in (of a 50 ms ramp): on the way. 200 ms: there.
+        XCTAssertLessThan(peak(out, 0, 48), full * 0.1)
+        XCTAssertGreaterThan(peak(out, 960 - 240, 240), full * 0.3)
+        XCTAssertLessThan(peak(out, 960 - 240, 240), full * 0.8)
+        XCTAssertEqual(peak(out, 9600 - 480, 480), full, accuracy: full * 0.02)
+    }
+
+    func testMasterGainJumpGlides() throws {
+        let e = try droneEngine()
+        e.setTuningGain(degree: 0, gain: 1)
+        _ = e.renderOffline(duration: 0.5)              // drone at full level, master 1
+        e.setMasterGain(0.1)
+        let out = e.renderOffline(duration: 0.3, restart: false)
+        let before = peak(out, 0, 220)                  // one 220 Hz period: master barely moved
+        XCTAssertGreaterThan(before, 0.05)
+        XCTAssertEqual(peak(out, 14_400 - 480, 480) * 10, before, accuracy: before * 0.1,
+                       "settles at a tenth of the level")
+        // No step: the change between neighbouring samples never exceeds a pure 220 Hz sine's.
+        let maxSlope = before * Float(2 * Double.pi * 220 / 48_000) * 1.05
+        for i in 1..<out.count { XCTAssertLessThan(abs(out[i] - out[i - 1]), maxSlope, "step at \(i)") }
+    }
+}

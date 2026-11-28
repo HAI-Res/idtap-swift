@@ -144,6 +144,12 @@ struct idtap_engine {
     std::atomic<int32_t> metronomeEnabled{0};
     std::atomic<float> tuningGain[kMaxTuning];
     std::atomic<float> masterGain{1.0f};
+    // The gains above as the audio thread applies them: each glides to its atomic (Glide), so
+    // a slider that jumps does not click (#25). Audio thread only.
+    Glide stringGlide[kMaxTracks][kMaxStrings];   // track gain x string gain
+    Glide chikariGlide[kMaxTracks];               // track gain x chikari gain
+    Glide recordingGlide, metronomeGlide, masterGlide;
+    Glide tuningGlide[kMaxTuning];
     std::atomic<float> peak{0};
     // Pan per track and for the recording, -1 (left) .. 1 (right), a balance law: the far
     // side is turned down, the near side kept, so the centre is unity.
@@ -459,9 +465,10 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
     if (!recording.allocated() || frames <= 0) return;
     const int64_t total = recordingLength.load(std::memory_order_relaxed);
     if (total <= 0) { stretchActive = false; return; }
-    const float g = recordingGain.load(std::memory_order_relaxed);
+    float g0, dg;
+    recordingGlide.advance(recordingGain.load(std::memory_order_relaxed), frames, sampleRate, g0, dg);
     const float pan = recordingPan.load(std::memory_order_relaxed);
-    const float gL = g * (pan > 0 ? 1.0f - pan : 1.0f), gR = g * (pan < 0 ? 1.0f + pan : 1.0f);
+    const float pL = pan > 0 ? 1.0f - pan : 1.0f, pR = pan < 0 ? 1.0f + pan : 1.0f;
     float& rp = recordingPeakAcc;
     const double ratio = transposeRatio.load(std::memory_order_relaxed);
     const bool useStretch = std::fabs(sp - 1.0) > 1e-9 || std::fabs(ratio - 1.0) > 1e-9;
@@ -484,8 +491,9 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
             if (idx < 0 || idx + 1 >= need) continue;
             const float f = static_cast<float>(pos - static_cast<double>(idx));
             const size_t j = static_cast<size_t>(idx);
-            const float yl = (recScratchL[j] * (1.0f - f) + recScratchL[j + 1] * f) * gL;
-            const float yr = (recScratchR[j] * (1.0f - f) + recScratchR[j + 1] * f) * gR;
+            const float g = g0 + dg * static_cast<float>(i);
+            const float yl = (recScratchL[j] * (1.0f - f) + recScratchL[j + 1] * f) * g * pL;
+            const float yr = (recScratchR[j] * (1.0f - f) + recScratchR[j + 1] * f) * g * pR;
             outL[i] += yl;
             outR[i] += yr;
             if (std::fabs(yl) > rp) rp = std::fabs(yl);
@@ -536,7 +544,8 @@ void idtap_engine::renderRecording(float* outL, float* outR, int32_t frames,
     }
     stretch.process(ins, nIn, outs, frames);
     for (int32_t i = 0; i < frames; ++i) {
-        const float yl = outs[0][i] * gL, yr = outs[1][i] * gR;
+        const float g = g0 + dg * static_cast<float>(i);
+        const float yl = outs[0][i] * g * pL, yr = outs[1][i] * g * pR;
         outL[i] += yl;
         outR[i] += yr;
         if (std::fabs(yl) > rp) rp = std::fabs(yl);
@@ -578,8 +587,10 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 StringVoice& sv = tv.strings[si];
                 const StringPart& part = track.strings[si];
                 if (part.segments.empty()) continue;
-                const float sGain = tGain * (si < kMaxStrings
-                    ? stringGain[ti][si].load(std::memory_order_relaxed) : 1.0f);
+                float sG0 = tGain, sDg = 0;
+                if (si < kMaxStrings)
+                    stringGlide[ti][si].advance(tGain * stringGain[ti][si].load(std::memory_order_relaxed),
+                                                frames, sampleRate, sG0, sDg);
 
                 // Advance the cursor to the segment containing t0.
                 while (sv.segCursor + 1 < part.segments.size() &&
@@ -652,7 +663,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                                 }
                                 ++ev;
                             }
-                            const float y = sv.ks.process() * kSitarTrim * sGain;
+                            const float y = sv.ks.process() * kSitarTrim * (sG0 + sDg * static_cast<float>(i));
                             outL[i] += y * pL;
                             outR[i] += y * pR;
                             if (std::fabs(y) > tp) tp = std::fabs(y);
@@ -674,7 +685,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         const double f = sv.sarangiHoldHz;
                         sv.sarangi.beginSubBlock(f > 0 ? f : 110.0, bow, sv.sarangiHoldGain, rampFrames);
                         for (int32_t i = 0; i < frames; ++i) {
-                            const float y = sv.sarangi.process(noiseBase + i) * kSarangiTrim * sGain;
+                            const float y = sv.sarangi.process(noiseBase + i) * kSarangiTrim * (sG0 + sDg * static_cast<float>(i));
                             outL[i] += y * pL;
                             outR[i] += y * pR;
                             if (std::fabs(y) > tp) tp = std::fabs(y);
@@ -698,7 +709,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         }
                         sv.klatt.beginSubBlock(f, gain, frames);
                         for (int32_t i = 0; i < frames; ++i) {
-                            const float y = sv.klatt.process(noiseBase + i) * kVocalTrim * sGain;
+                            const float y = sv.klatt.process(noiseBase + i) * kVocalTrim * (sG0 + sDg * static_cast<float>(i));
                             outL[i] += y * pL;
                             outR[i] += y * pR;
                             if (std::fabs(y) > tp) tp = std::fabs(y);
@@ -734,7 +745,9 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
 
                 tv.chikari.setRatio(ratio);
                 tv.chikari.beginSubBlock(frames);
-                const float cGain = chikariGain[ti].load(std::memory_order_relaxed) * tGain;
+                float cG0, cDg;
+                chikariGlide[ti].advance(chikariGain[ti].load(std::memory_order_relaxed) * tGain,
+                                         frames, sampleRate, cG0, cDg);
                 for (int32_t i = 0; i < frames; ++i) {
                     const double now = (startFrames + static_cast<double>(i) * sp) / sampleRate;
                     for (int p = 0; p < tv.pendingCount;) {
@@ -745,7 +758,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                             ++p;
                         }
                     }
-                    const float y = tv.chikari.process() * kChikariTrim * cGain;
+                    const float y = tv.chikari.process() * kChikariTrim * (cG0 + cDg * static_cast<float>(i));
                     outL[i] += y * pL;
                     outR[i] += y * pR;
                     if (std::fabs(y) > tp) tp = std::fabs(y);
@@ -757,7 +770,8 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
         if (metronomeEnabled.load(std::memory_order_relaxed)) {
             const auto& pulses = program->score.pulses;
             while (pulseCursor < pulses.size() && pulses[pulseCursor].time < t0) ++pulseCursor;
-            const float mg = metronomeGain.load(std::memory_order_relaxed);
+            float mG0, mDg;
+            metronomeGlide.advance(metronomeGain.load(std::memory_order_relaxed), frames, sampleRate, mG0, mDg);
             int32_t nextOffset = -1;
             if (pulseCursor < pulses.size() && pulses[pulseCursor].time < t1) {
                 const double off = (pulses[pulseCursor].time * sampleRate - startFrames) / sp;
@@ -778,7 +792,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         if (nextOffset >= frames) nextOffset = frames - 1;
                     }
                 }
-                const float y = metronome.process() * mg * kMetronomeTrim;
+                const float y = metronome.process() * (mG0 + mDg * static_cast<float>(i)) * kMetronomeTrim;
                 outL[i] += y;
                 outR[i] += y;
             }
@@ -797,11 +811,13 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
             for (size_t si = 0; si < tv.strings.size(); ++si) {
                 if (tv.instrument != IDTAP_INSTRUMENT_SITAR) continue;
                 StringVoice& sv = tv.strings[si];
-                const float sGain = tGain * (si < kMaxStrings
-                    ? stringGain[ti][si].load(std::memory_order_relaxed) : 1.0f);
+                float sG0 = tGain, sDg = 0;
+                if (si < kMaxStrings)
+                    stringGlide[ti][si].advance(tGain * stringGain[ti][si].load(std::memory_order_relaxed),
+                                                frames, sampleRate, sG0, sDg);
                 sv.ks.beginSubBlock(0, frames, frames);
                 for (int32_t i = 0; i < frames; ++i) {
-                    const float y = sv.ks.process() * kSitarTrim * sGain;
+                    const float y = sv.ks.process() * kSitarTrim * (sG0 + sDg * static_cast<float>(i));
                     outL[i] += y * pL;
                     outR[i] += y * pR;
                     if (std::fabs(y) > tp) tp = std::fabs(y);
@@ -812,15 +828,16 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
 
     // ---- tuning drones ----
     if (program) {
-        const float step = 1.0f / static_cast<float>(0.01 * sampleRate);
         const size_t n = program->score.tuning.size();
         for (size_t d = 0; d < n && d < kMaxTuning; ++d) {
             SineVoice& sv = tuning[d];
             sv.freq = program->score.tuning[d] * ratio;
-            sv.targetGain = tuningGain[d].load(std::memory_order_relaxed) * kTuningMaster;
-            if (sv.gain <= 0.0f && sv.targetGain <= 0.0f) continue;
+            float tG0, tDg;
+            tuningGlide[d].advance(tuningGain[d].load(std::memory_order_relaxed) * kTuningMaster,
+                                   frames, sampleRate, tG0, tDg);
+            if (tG0 <= 0.0f && tDg == 0.0f) continue;
             for (int32_t i = 0; i < frames; ++i) {
-                const float y = sv.process(sampleRate, step);
+                const float y = sv.processAt(sampleRate, tG0 + tDg * static_cast<float>(i));
                 outL[i] += y;
                 outR[i] += y;
             }
@@ -914,7 +931,10 @@ idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames) 
         for (int s = 0; s < kMaxStrings; ++s)
             e->stringGain[i][s].store(1.0f, std::memory_order_relaxed);
     }
-    for (int i = 0; i < kMaxTuning; ++i) e->tuningGain[i].store(0.0f, std::memory_order_relaxed);
+    for (int i = 0; i < kMaxTuning; ++i) {
+        e->tuningGain[i].store(0.0f, std::memory_order_relaxed);
+        e->tuningGlide[i].primed = true;   // a drone fades in from silence, it never starts at full level
+    }
     e->metronome.init(sample_rate);
     e->auditionKs.init(sample_rate, e->lowPassHz);
     e->auditionSarangi.init(sample_rate);
@@ -1189,9 +1209,11 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
         done += sub;
     }
 
-    const float master = e->masterGain.load(std::memory_order_relaxed);
+    float mg0, mdg;
+    e->masterGlide.advance(e->masterGain.load(std::memory_order_relaxed), frame_count, e->sampleRate, mg0, mdg);
     float peak = 0;
     for (int32_t i = 0; i < frame_count; ++i) {
+        const float master = mg0 + mdg * static_cast<float>(i);
         float l = out_left[i] * master;
         float r = out_right[i] * master;
         if (!std::isfinite(l)) l = 0;
