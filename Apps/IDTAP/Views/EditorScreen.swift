@@ -318,35 +318,55 @@ struct TuningPanel: View {
                           ? "Sa and each note's cents are part of the transcription (⌘Z undoes them)."
                           : "This transcription is read-only; the drones still play.")
             }
-            PanelCard(title: "Notes and drones", symbol: "music.note.list", width: 470, scrolls: true) {
-                if let tones = document.piece?.score.tuningTones, !tones.isEmpty {
-                    let names = noteNames(count: tones.count)
-                    HStack {
-                        Text("Note").frame(width: 46, alignment: .leading)
-                        Text("Hz").frame(width: 62, alignment: .leading)
-                        Text("Drone").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Cents").frame(width: 92, alignment: .leading)
-                    }
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(WebTheme.secondaryText)
-                    ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
-                        HStack {
-                            Text(names[safe: i] ?? tone.label).font(.system(size: 13, weight: .semibold)).frame(width: 46, alignment: .leading)
-                            Text(String(format: "%.1f", tone.frequency)).font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(WebTheme.secondaryText).frame(width: 62, alignment: .leading)
-                            Slider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) }, set: { document.setTuningGain(i, Float($0)) }), in: 0...1)
-                                .controlSize(.small)
-                            Stepper(value: Binding(get: { document.centsDeviation(at: i) }, set: { document.setCentsDeviation(at: i, $0) }), in: -100...100, step: 1) {
-                                Text(String(format: "%+.0f¢", document.centsDeviation(at: i))).font(.system(size: 11, design: .monospaced)).frame(width: 40, alignment: .trailing)
-                            }
-                            .controlSize(.small).frame(width: 92, alignment: .leading)
-                            .disabled(!document.isEditable)
+            // One column per note, all visible at once (#24): name and Hz above, the drone's
+            // level as a vertical slider, the cents beneath. PanelCards scrolls sideways if a
+            // tuning has more notes than the window is wide.
+            if let tones = document.piece?.score.tuningTones, !tones.isEmpty {
+                let names = noteNames(count: tones.count)
+                PanelCard(title: "Notes and drones", symbol: "music.note.list",
+                          width: max(200, CGFloat(tones.count) * (Self.columnWidth + Self.columnSpacing) + 24 - Self.columnSpacing)) {
+                    HStack(alignment: .top, spacing: Self.columnSpacing) {
+                        ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
+                            noteColumn(i, name: names[safe: i] ?? tone.label, hz: tone.frequency)
                         }
                     }
-                } else {
+                }
+            } else {
+                PanelCard(title: "Notes and drones", symbol: "music.note.list", width: 200) {
                     PanelNote("No notes to tune yet.")
                 }
             }
         }
+    }
+
+    static let columnWidth: CGFloat = 52
+    static let columnSpacing: CGFloat = 6
+
+    private func noteColumn(_ i: Int, name: String, hz: Double) -> some View {
+        VStack(spacing: 3) {
+            Text(name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Text(String(format: "%.1f", hz)).font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(WebTheme.secondaryText).lineLimit(1)
+            VerticalNSSlider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) },
+                                            set: { document.setTuningGain(i, Float($0)) }), range: 0...1)
+                .frame(width: 24, height: 74)
+                .tip("Drone level for \(name)")
+            HStack(spacing: 1) {
+                TextField("¢", value: Binding(get: { document.centsDeviation(at: i).rounded() },
+                                              set: { document.setCentsDeviation(at: i, min(100, max(-100, $0.rounded()))) }),
+                          format: .number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.roundedBorder).controlSize(.mini)
+                    .frame(width: 36)
+                    .tip("Cents from equal temperament for \(name), -100 to +100")
+                Stepper("", value: Binding(get: { document.centsDeviation(at: i) }, set: { document.setCentsDeviation(at: i, $0) }),
+                        in: -100...100, step: 1)
+                    .labelsHidden().controlSize(.mini)
+            }
+            .disabled(!document.isEditable)
+        }
+        .frame(width: Self.columnWidth)
     }
 
     /// The raga's notes from Sa up, named in Display ▸ Pitch Names, when they match the tones.
