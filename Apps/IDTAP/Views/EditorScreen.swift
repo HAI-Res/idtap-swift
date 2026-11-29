@@ -2,8 +2,8 @@ import SwiftUI
 import IDTAPCanvas
 import IDTAPCore
 
-/// The editor: an upper row with the renderer on the left and the 240-pt control box on the
-/// right; the 200-pt controls panel above the 100-pt player bar at the bottom. Navigation
+/// The editor: the control bar (transport, position, panels) across the top, the editor bar and
+/// the timeline below it, and the controls panel at the bottom when one is open. Navigation
 /// (library, web app, account) lives in the Mac menu bar, and the window title names the piece,
 /// so there is no in-window nav strip.
 struct EditorScreen: View {
@@ -13,8 +13,6 @@ struct EditorScreen: View {
     @State private var controlsShown = false
     @Environment(AppModel.self) private var app
     @State private var newTrackTitle = ""
-    @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
-
     @AppStorage(ChromeMode.storageKey) private var chromeMode = ChromeMode.defaultValue
     /// The window's own scheme (the Mac's Appearance), read outside the override below so
     /// Match System follows it.
@@ -22,25 +20,20 @@ struct EditorScreen: View {
 
     var body: some View {
         let _ = PerfBodies.hit("EditorScreen")
-        // Keyed on the look and mode: WebTheme's colours are read when views are built, so a
-        // change rebuilds the editor's chrome (the timeline keeps its state in the document).
-        _ = (appearance, chromeMode)
+        // Keyed on the mode: WebTheme's colours are read when views are built, so a change
+        // rebuilds the editor's chrome (the timeline keeps its state in the document).
+        _ = chromeMode
         // Match System: the Mac's appearance is cached; a change of scheme refreshes it.
         if (systemScheme == .light) != SettingsCache.shared.systemIsLight { SettingsCache.shared.refresh() }
         return content
-            .environment(\.colorScheme, WebTheme.isMac ? WebTheme.colorScheme : .dark)
-            .id("\(BarAppearance.current.rawValue)-\(WebTheme.isLight)")
+            .environment(\.colorScheme, WebTheme.colorScheme)
+            .id("chrome-\(WebTheme.isLight)")
     }
-
-    private var isMac: Bool { _ = appearance; return BarAppearance.current == .mac }
 
     private var content: some View {
         VStack(spacing: 0) {
-            // Mac look: Logic's control bar at the top (transport, position display, panels)
-            // instead of the web's player at the bottom.
-            if isMac {
-                ControlBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
-            }
+            // Logic's control bar at the top: transport, position display, panels.
+            ControlBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
             rendererArea
                 .frame(maxHeight: .infinity)
             if controlsShown {
@@ -53,10 +46,6 @@ struct EditorScreen: View {
                 if let mode = ProcessInfo.processInfo.environment["IDTAP_PANEL"] { controlsMode = mode; controlsShown = true }
             }
             #endif
-            if !isMac {
-                PlayerBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
-                    .frame(height: WebTheme.playerHeight)
-            }
         }
         .background(WebTheme.black)
         .font(WebTheme.font())
@@ -218,7 +207,7 @@ struct ControlsPanelView: View {
 
     /// Panels still laid out as a column (labels, assemblages, analyzer) scroll down; the
     /// others are cards that scroll sideways on their own.
-    private static let columnModes: Set<String> = ["Tag", "Assemblage", "Analyze"]
+    private static let columnModes: Set<String> = ["Tag", "Assemblage"]
 
     var body: some View {
         Group {
@@ -255,7 +244,6 @@ struct ControlsPanelView: View {
                 case "Share": SharePanel(document: document)
                 case "Tuning": TuningPanel(document: document)
                 case "Assemblage": AssemblagePanel(document: document)
-                case "Analyze": AnalyzePanel(document: document)
                 default: MixPanel(document: document)
                 }
             }
@@ -318,35 +306,55 @@ struct TuningPanel: View {
                           ? "Sa and each note's cents are part of the transcription (⌘Z undoes them)."
                           : "This transcription is read-only; the drones still play.")
             }
-            PanelCard(title: "Notes and drones", symbol: "music.note.list", width: 470, scrolls: true) {
-                if let tones = document.piece?.score.tuningTones, !tones.isEmpty {
-                    let names = noteNames(count: tones.count)
-                    HStack {
-                        Text("Note").frame(width: 46, alignment: .leading)
-                        Text("Hz").frame(width: 62, alignment: .leading)
-                        Text("Drone").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Cents").frame(width: 92, alignment: .leading)
-                    }
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(WebTheme.secondaryText)
-                    ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
-                        HStack {
-                            Text(names[safe: i] ?? tone.label).font(.system(size: 13, weight: .semibold)).frame(width: 46, alignment: .leading)
-                            Text(String(format: "%.1f", tone.frequency)).font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(WebTheme.secondaryText).frame(width: 62, alignment: .leading)
-                            Slider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) }, set: { document.setTuningGain(i, Float($0)) }), in: 0...1)
-                                .controlSize(.small)
-                            Stepper(value: Binding(get: { document.centsDeviation(at: i) }, set: { document.setCentsDeviation(at: i, $0) }), in: -100...100, step: 1) {
-                                Text(String(format: "%+.0f¢", document.centsDeviation(at: i))).font(.system(size: 11, design: .monospaced)).frame(width: 40, alignment: .trailing)
-                            }
-                            .controlSize(.small).frame(width: 92, alignment: .leading)
-                            .disabled(!document.isEditable)
+            // One column per note, all visible at once (#24): name and Hz above, the drone's
+            // level as a vertical slider, the cents beneath. PanelCards scrolls sideways if a
+            // tuning has more notes than the window is wide.
+            if let tones = document.piece?.score.tuningTones, !tones.isEmpty {
+                let names = noteNames(count: tones.count)
+                PanelCard(title: "Notes and drones", symbol: "music.note.list",
+                          width: max(200, CGFloat(tones.count) * (Self.columnWidth + Self.columnSpacing) + 24 - Self.columnSpacing)) {
+                    HStack(alignment: .top, spacing: Self.columnSpacing) {
+                        ForEach(Array(tones.enumerated()), id: \.offset) { i, tone in
+                            noteColumn(i, name: names[safe: i] ?? tone.label, hz: tone.frequency)
                         }
                     }
-                } else {
+                }
+            } else {
+                PanelCard(title: "Notes and drones", symbol: "music.note.list", width: 200) {
                     PanelNote("No notes to tune yet.")
                 }
             }
         }
+    }
+
+    static let columnWidth: CGFloat = 52
+    static let columnSpacing: CGFloat = 6
+
+    private func noteColumn(_ i: Int, name: String, hz: Double) -> some View {
+        VStack(spacing: 3) {
+            Text(name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Text(String(format: "%.1f", hz)).font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(WebTheme.secondaryText).lineLimit(1)
+            VerticalNSSlider(value: Binding(get: { Double(document.tuningGains[safe: i] ?? 0) },
+                                            set: { document.setTuningGain(i, Float($0)) }), range: 0...1)
+                .frame(width: 24, height: 74)
+                .tip("Drone level for \(name)")
+            HStack(spacing: 1) {
+                TextField("¢", value: Binding(get: { document.centsDeviation(at: i).rounded() },
+                                              set: { document.setCentsDeviation(at: i, min(100, max(-100, $0.rounded()))) }),
+                          format: .number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.roundedBorder).controlSize(.mini)
+                    .frame(width: 36)
+                    .tip("Cents from equal temperament for \(name), -100 to +100")
+                Stepper("", value: Binding(get: { document.centsDeviation(at: i) }, set: { document.setCentsDeviation(at: i, $0) }),
+                        in: -100...100, step: 1)
+                    .labelsHidden().controlSize(.mini)
+            }
+            .disabled(!document.isEditable)
+        }
+        .frame(width: Self.columnWidth)
     }
 
     /// The raga's notes from Sa up, named in Display ▸ Pitch Names, when they match the tones.

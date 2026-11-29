@@ -133,6 +133,9 @@ public final class TimelineView: TimelinePlatformView {
     /// sketches the next trajectory from there; it is reported with the end it started from.
     public var strokeAnchors: [SIMDPoint] = [] { didSet { if strokeAnchors != oldValue { redrawContentsPublic() } } }
     public var onAnchoredStroke: ((SIMDPoint, [(time: Double, logFreq: Double)]) -> Void)?
+    /// Escape with the canvas focused (#22): leave the mode and drop what's pending. The menu's
+    /// Escape item usually gets the key first; this covers the times it doesn't.
+    public var onEscape: (() -> Void)?
     public var strokeAnchorRadius: CGFloat = 8
     private var freehandAnchor: SIMDPoint?
 
@@ -196,8 +199,9 @@ public final class TimelineView: TimelinePlatformView {
     public var touchHandleRadius: CGFloat = 22
     /// Trajectory hit width on a touch screen (the pointer width is `style.hitWidth`).
     public var touchHitWidth: CGFloat = 22
-    /// How close to a region edge counts as grabbing it.
-    public var regionEdgeGrabWidth: CGFloat = 8
+    /// How close to a region edge counts as grabbing it (12 pt, as on the ruler; the pointer
+    /// shows the resize arrows there).
+    public var regionEdgeGrabWidth: CGFloat = 12
     public var touchRegionEdgeGrabWidth: CGFloat = 22
     /// Which region edge a drag is moving, if any.
     public enum RegionEdge: Sendable { case lower, upper }
@@ -773,7 +777,7 @@ public final class TimelineView: TimelinePlatformView {
         let lfTop = viewport.logFreq(forY: rect.minY, in: bounds), lfBottom = viewport.logFreq(forY: rect.maxY, in: bounds)
         let lfLo = min(lfTop, lfBottom), lfHi = max(lfTop, lfBottom)
         return piece.trajectories.filter { traj in
-            !traj.isSilent && !options.hiddenTracks.contains(traj.track) &&
+            !traj.isSilent && !options.hiddenTracks.contains(traj.track) && !options.isFaded(track: traj.track) &&
             traj.points.contains { $0.t >= t0 && $0.t <= t1 && $0.lf >= lfLo && $0.lf <= lfHi }
         }.map(\.id)
     }
@@ -972,6 +976,7 @@ public final class TimelineView: TimelinePlatformView {
         guard let cache else { return nil }
         var tester = TimelineHitTester(hitWidth: effectiveTrajectoryHitWidth)
         tester.hiddenTracks = options.hiddenTracks
+        tester.activeTrack = options.activeTrack
         return tester.trajectory(at: point, in: bounds, viewport: viewport, cache: cache)
     }
 
@@ -980,6 +985,7 @@ public final class TimelineView: TimelinePlatformView {
         var tester = TimelineHitTester(hitWidth: effectiveTrajectoryHitWidth,
                                        markerRadius: usesTouchTargets ? touchHandleRadius : 8)
         tester.hiddenTracks = options.hiddenTracks
+        tester.activeTrack = options.activeTrack
         return tester.marker(at: point, in: bounds, viewport: viewport, cache: cache)
     }
 
@@ -1358,6 +1364,7 @@ public final class TimelineView: TimelinePlatformView {
         }
         if draggingRegionEdge != nil {
             endRegionEdgeDrag(at: convert(event.locationInWindow, from: nil))
+            updateEdgeCursor(at: convert(event.locationInWindow, from: nil))
             return
         }
         if draggingRegionBody {
@@ -1459,10 +1466,25 @@ public final class TimelineView: TimelinePlatformView {
     public override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         moveTimeGuide(to: nil)
+        if draggingRegionEdge == nil { updateEdgeCursor(at: nil) }
+    }
+
+    /// The resize arrows where a press would grab a region edge (mouseDown's order: a dot or a
+    /// freehand stroke comes first), and while one is being dragged.
+    private var showingResizeCursor = false
+    private func updateEdgeCursor(at p: CGPoint?) {
+        let onEdge = draggingRegionEdge != nil || (p.map { p in
+            regionEdge(at: p) != nil && handle(at: p) == nil && strokeAnchor(at: p) == nil
+                && !(freehandDraws && onFreehandStroke != nil)
+        } ?? false)
+        if onEdge { NSCursor.resizeLeftRight.set() }
+        else if showingResizeCursor { NSCursor.arrow.set() }
+        showingResizeCursor = onEdge
     }
 
     public override func mouseMoved(with event: NSEvent) {
         moveTimeGuide(to: convert(event.locationInWindow, from: nil))
+        updateEdgeCursor(at: convert(event.locationInWindow, from: nil))
         guard let onHover else { return }
         let p = convert(event.locationInWindow, from: nil)
         let c = coordinates(at: p)
@@ -1475,8 +1497,13 @@ public final class TimelineView: TimelinePlatformView {
         case 124: stepScroll(fraction: stepScrollFraction)    // right
         case 125: stepScrollVertical(fraction: -stepScrollFraction)  // down
         case 126: stepScrollVertical(fraction: stepScrollFraction)   // up
+        case 53 where onEscape != nil: onEscape?()                   // Escape
         default: super.keyDown(with: event)
         }
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() } else { super.cancelOperation(sender) }
     }
     #endif
 

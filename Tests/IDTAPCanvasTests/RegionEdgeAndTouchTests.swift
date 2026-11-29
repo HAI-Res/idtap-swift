@@ -26,6 +26,9 @@ final class RegionEdgeAndTouchTests: XCTestCase {
         XCTAssertEqual(view.regionEdge(at: CGPoint(x: 200, y: 100)), .lower)
         XCTAssertEqual(view.regionEdge(at: CGPoint(x: 205, y: 100)), .lower)
         XCTAssertEqual(view.regionEdge(at: CGPoint(x: 598, y: 100)), .upper)
+        XCTAssertEqual(view.regionEdge(at: CGPoint(x: 611, y: 100)), .upper, "12 pt either side")
+        XCTAssertEqual(view.regionEdge(at: CGPoint(x: 189, y: 100)), .lower)
+        XCTAssertNil(view.regionEdge(at: CGPoint(x: 614, y: 100)))
         XCTAssertNil(view.regionEdge(at: CGPoint(x: 400, y: 100)), "the middle is not an edge")
         XCTAssertNil(view.regionEdge(at: CGPoint(x: 900, y: 100)))
         // With no region, or no callback, nothing is grabbable.
@@ -89,6 +92,11 @@ final class RegionEdgeAndTouchTests: XCTestCase {
         axis.onRegionChange = { reported = $0 }
         axis.region = (20, 60)
         XCTAssertEqual(axis.regionEdge(at: CGPoint(x: 601, y: 10)), .upper)
+        // The ruler's ends are caught up to 12 pt away, either side (the cycle bar is small).
+        XCTAssertEqual(axis.regionEdge(at: CGPoint(x: 611, y: 10)), .upper)
+        XCTAssertEqual(axis.regionEdge(at: CGPoint(x: 189, y: 10)), .lower)
+        XCTAssertEqual(axis.regionEdge(at: CGPoint(x: 211, y: 10)), .lower)
+        XCTAssertNil(axis.regionEdge(at: CGPoint(x: 614, y: 10)))
         axis.finishEdgeDrag(.upper, toX: 750)
         XCTAssertEqual(reported?.1 ?? -1, 75, accuracy: 1e-9)
         axis.finishEdgeDrag(.lower, toX: 100, cancelled: true)

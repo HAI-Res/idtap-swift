@@ -29,6 +29,9 @@ public struct TimelineRenderer {
     public var minPointSpacing: CGFloat = 0.75
     /// Set false to draw every sample (the tests that compare geometry do).
     public var decimates = true
+    /// Zoomed out, curves narrower than `bandMaxWidth` are filled as one band per colour instead
+    /// of stroked one by one (#12). False strokes every curve (the comparison test does).
+    public var bandsNarrowCurves = true
 
     public init(style: CanvasStyle = CanvasStyle(), options: DisplayOptions = DisplayOptions(),
                 flipped: Bool = true) {
@@ -142,14 +145,15 @@ public struct TimelineRenderer {
         // once per trajectory — but each trajectory is still stroked on its own. CoreGraphics
         // stroking is superlinear in path size: merging 500 curves into one path costs 5 s where
         // 500 separate strokes cost 11 ms (measured, see HANDOFF.md).
-        struct StrokeKey: Hashable { let track: Int; let string: Int; let selected: Bool; let silent: Bool; var playing = false }
+        struct StrokeKey: Hashable { let track: Int; let string: Int; let selected: Bool; let silent: Bool; var playing = false; var faded = false }
         var groups: [StrokeKey: [Int]] = [:]
         for i in indices {
             let traj = cache.entries[i].trajectory
             if options.hiddenTracks.contains(traj.track) { continue }
             let key = StrokeKey(track: traj.track, string: traj.string,
                                 selected: selection.contains(traj.id), silent: traj.isSilent,
-                                playing: !traj.isSilent && playing.contains(traj.id))
+                                playing: !traj.isSilent && playing.contains(traj.id),
+                                faded: options.isFaded(track: traj.track))
             groups[key, default: []].append(i)
         }
         var buffer: [CGPoint] = []
@@ -157,19 +161,34 @@ public struct TimelineRenderer {
         // The trajectories being played (Highlight Trajs) are stroked last, on top, wider and in
         // the playing colour.
         // Selected ones go on top of the rest (and under the playing ones), a little wider.
-        func layer(_ k: StrokeKey) -> Int { k.playing ? 2 : k.selected ? 1 : 0 }
+        // The tracks you're not editing go underneath everything, faded.
+        func layer(_ k: StrokeKey) -> Int { k.playing ? 2 : k.selected ? 1 : k.faded ? -1 : 0 }
         for (key, idxs) in groups.sorted(by: { (layer($0.key), $0.key.track, $0.key.string) < (layer($1.key), $1.key.track, $1.key.string) }) {
             var color = key.playing ? style.playingTrajectoryColor : style.color(track: key.track, string: key.string, selected: key.selected)
             if key.silent { color = color.idtapWithAlpha(style.silentTrajectoryAlpha) }
+            if key.faded && !key.playing { color = color.idtapWithAlpha(color.alpha * style.inactiveTrackAlpha) }
             ctx.setStrokeColor(color)
             ctx.setLineWidth(style.width(string: key.string) + (key.playing ? 1.5 : key.selected ? style.selectedTrajectoryExtraWidth : 0))
             // A selected line gets a border: first a wider stroke in the track's own (darker)
             // colour, then the pale selection colour inside it.
             let outline = key.selected && !key.playing
+            // Level of detail (#12): zoomed out, most curves are narrower than a couple of
+            // points and stroking each one on its own is most of the frame. Those go into a
+            // per-column band instead (the top and bottom of everything drawn in that pixel
+            // column), filled once for the whole group; at that width it covers the same pixels.
+            // Selected and playing curves are few and keep their strokes and outlines.
+            let banding = decimates && bandsNarrowCurves && !key.selected && !key.playing
+            let lineWidth = style.width(string: key.string)
+            var band = ColumnBand(rect: rect)
             for i in idxs {
                 screenPoints(cache.entries[i].trajectory.points, into: &buffer,
                              rect: rect, viewport: viewport)
                 guard buffer.count >= 2 else { continue }
+                if banding, let first = buffer.first, let last = buffer.last,
+                   last.x - first.x < Self.bandMaxWidth {
+                    band.add(buffer)
+                    continue
+                }
                 if outline {
                     ctx.saveGState()
                     ctx.setStrokeColor(style.color(track: key.track, string: key.string, selected: false))
@@ -181,6 +200,76 @@ public struct TimelineRenderer {
                 ctx.addLines(between: buffer)
                 ctx.strokePath()
             }
+            if !band.isEmpty {
+                ctx.setFillColor(color)
+                band.fill(in: ctx, lineWidth: lineWidth)
+            }
+        }
+    }
+
+    /// Curves narrower than this on screen (points) are drawn as part of a column band.
+    static let bandMaxWidth: CGFloat = 2
+
+    /// The top and bottom of everything drawn in each one-point column of `rect`.
+    struct ColumnBand {
+        let minX: CGFloat
+        private let count: Int
+        // Allocated on the first add, so a group with no narrow curves costs nothing.
+        private var top: [CGFloat] = [], bottom: [CGFloat] = []
+        private(set) var isEmpty = true
+        private var lo = Int.max, hi = Int.min   // the columns touched
+
+        init(rect: CGRect) {
+            minX = rect.minX
+            count = max(Int(rect.width.rounded(.up)) + 1, 1)
+        }
+
+        /// Adds a polyline: each segment covers the columns between its ends, over its y range.
+        mutating func add(_ pts: [CGPoint]) {
+            if top.isEmpty {
+                top = [CGFloat](repeating: .infinity, count: count)
+                bottom = [CGFloat](repeating: -.infinity, count: count)
+            }
+            for k in 1..<pts.count {
+                let a = pts[k - 1], b = pts[k]
+                let c0 = max(Int((min(a.x, b.x) - minX).rounded(.down)), 0)
+                let c1 = min(Int((max(a.x, b.x) - minX).rounded(.down)), count - 1)
+                guard c0 <= c1 else { continue }
+                let yTop = min(a.y, b.y), yBottom = max(a.y, b.y)
+                for c in c0...c1 {
+                    if yTop < top[c] { top[c] = yTop }
+                    if yBottom > bottom[c] { bottom[c] = yBottom }
+                }
+                if c0 < lo { lo = c0 }
+                if c1 > hi { hi = c1 }
+                isEmpty = false
+            }
+        }
+
+        /// One fill: each run of touched columns becomes one polygon (its top edge left to
+        /// right, its bottom edge back), padded by half of `lineWidth` like a stroke. One simple
+        /// outline per run fills far faster than a rect per column.
+        func fill(in ctx: CGContext, lineWidth: CGFloat) {
+            guard !isEmpty else { return }
+            let pad = lineWidth / 2
+            let path = CGMutablePath()
+            var c = lo
+            while c <= hi {
+                guard top[c] <= bottom[c] else { c += 1; continue }
+                var end = c
+                while end + 1 <= hi, top[end + 1] <= bottom[end + 1] { end += 1 }
+                let x = { (k: Int) in self.minX + CGFloat(k) + 0.5 }
+                path.move(to: CGPoint(x: x(c) - pad, y: top[c] - pad))
+                for k in c...end { path.addLine(to: CGPoint(x: x(k), y: top[k] - pad)) }
+                path.addLine(to: CGPoint(x: x(end) + pad, y: top[end] - pad))
+                path.addLine(to: CGPoint(x: x(end) + pad, y: bottom[end] + pad))
+                for k in stride(from: end, through: c, by: -1) { path.addLine(to: CGPoint(x: x(k), y: bottom[k] + pad)) }
+                path.addLine(to: CGPoint(x: x(c) - pad, y: bottom[c] + pad))
+                path.closeSubpath()
+                c = end + 1
+            }
+            ctx.addPath(path)
+            ctx.fillPath()
         }
     }
 
@@ -251,8 +340,20 @@ public struct TimelineRenderer {
             sargamSize: style.sargamLabelFontSize, phonemeSize: style.phonemeFontSize)
         let offsets = cache.labelOffsets(for: layoutKey) { text, size in textWidth(text, size: size) }
         var lane: [(x: CGFloat, text: String, selected: Bool)] = []
+        defer { ctx.setAlpha(1) }
+        // Level of detail (#12): plucks are by far the most numerous glyph, so they are grouped
+        // by colour and drawn after the loop, setting the colour once per group instead of
+        // saving the state for every one. Each is still its own small path: CoreGraphics strokes
+        // one big path of overlapping triangles far slower (64 ms against 10, measured).
+        // Pulses landing on the same pixel column as the last one drawn are skipped.
+        struct PluckKey: Hashable { let layer: Int; let string: Int; let selected: Bool; let faded: Bool }
+        var plucks: [PluckKey: [CGPoint]] = [:]
+        var lastPulse: (x: CGFloat, layer: Int)? = nil
         for i in indices {
             let m = cache.markers[i]
+            if m.belongsToTrack, options.hiddenTracks.contains(m.layer) { continue }
+            // A faded track's glyphs, labels and divisions fade with it.
+            ctx.setAlpha(m.belongsToTrack && options.isFaded(track: m.layer) ? style.inactiveTrackAlpha : 1)
             switch m.kind {
             case .phraseDivision, .sectionStart:
                 // renderPhraseDiv: a solid full-height line in the track's colour, 2 px, or 4 px
@@ -280,6 +381,9 @@ public struct TimelineRenderer {
                 }
             case .meterPulse:
                 guard options.meter else { continue }
+                let px = viewport.x(forTime: m.time, in: rect).rounded()
+                if let last = lastPulse, last.x == px, last.layer <= m.layer, m.text?.isEmpty ?? true { continue }
+                lastPulse = (px, m.layer)
                 drawMeterPulse(in: ctx, rect: rect, viewport: viewport, marker: m)
             case .sargamLabel:
                 guard options.sargamLabels, let text = m.text, !text.isEmpty, let lf = m.logFreq else { continue }
@@ -342,12 +446,37 @@ public struct TimelineRenderer {
                              size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
                              strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
                 }
-                if options.syllableLane { lane.append((p.x, m.text ?? "", isSelected)) }
+                // The lane along the bottom holds the edited track's syllables only.
+                if options.syllableLane, !options.isFaded(track: m.layer) { lane.append((p.x, m.text ?? "", isSelected)) }
+            case .pluck:
+                guard options.glyphMarkers, let lf = m.logFreq else { continue }
+                let key = PluckKey(layer: m.layer, string: m.string, selected: m.isSelected(in: selection),
+                                   faded: options.isFaded(track: m.layer))
+                plucks[key, default: []].append(viewport.point(time: m.time, logFreq: lf, in: rect))
             default:
                 guard options.glyphMarkers else { continue }
                 drawGlyphMarker(in: ctx, rect: rect, viewport: viewport, marker: m,
                                 selected: m.isSelected(in: selection))
             }
+        }
+        ctx.setAlpha(1)
+        if !plucks.isEmpty {
+            ctx.saveGState()
+            ctx.setLineWidth(1.5)
+            ctx.setLineJoin(.round)
+            ctx.setLineCap(.round)
+            for (key, points) in plucks.sorted(by: { ($0.key.faded ? 0 : 1, $0.key.selected ? 1 : 0, $0.key.layer, $0.key.string) < ($1.key.faded ? 0 : 1, $1.key.selected ? 1 : 0, $1.key.layer, $1.key.string) }) {
+                let color = style.color(track: key.layer, string: key.string, selected: key.selected)
+                ctx.setStrokeColor(color)
+                ctx.setFillColor(color)
+                ctx.setAlpha(key.faded ? style.inactiveTrackAlpha : 1)
+                for p in points {
+                    ctx.beginPath()
+                    addPluck(to: ctx, at: p)
+                    ctx.drawPath(using: .fillStroke)
+                }
+            }
+            ctx.restoreGState()
         }
         drawSyllableLane(lane, in: ctx, rect: rect)
     }
@@ -400,17 +529,8 @@ public struct TimelineRenderer {
         ctx.setLineCap(.round)
         switch m.kind {
         case .pluck:
-            // renderPlucks: d3.symbolTriangle at area 40, rotated 90° so it points along the
-            // string, offset by sqrt(40)/2 in x.
-            let area = style.pluckSymbolArea
-            let side = sqrt(4 * area / sqrt(3))
-            let circumradius = side / sqrt(3)
-            let cx = p.x + sqrt(area) / 2
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: cx + circumradius, y: p.y))                 // apex, rotated 90°
-            ctx.addLine(to: CGPoint(x: cx - circumradius / 2, y: p.y - side / 2))
-            ctx.addLine(to: CGPoint(x: cx - circumradius / 2, y: p.y + side / 2))
-            ctx.closePath()
+            addPluck(to: ctx, at: p)
             ctx.drawPath(using: .fillStroke)
         case .dampen:
             // renderDampener: the "[" bracket at the end of the trajectory, 3 pt stroke.
@@ -486,6 +606,19 @@ public struct TimelineRenderer {
             break
         }
         ctx.restoreGState()
+    }
+
+    /// renderPlucks: d3.symbolTriangle at area 40, rotated 90° so it points along the string,
+    /// offset by sqrt(40)/2 in x.
+    private func addPluck(to path: CGContext, at p: CGPoint) {
+        let area = style.pluckSymbolArea
+        let side = sqrt(4 * area / sqrt(3))
+        let circumradius = side / sqrt(3)
+        let cx = p.x + sqrt(area) / 2
+        path.move(to: CGPoint(x: cx + circumradius, y: p.y))                 // apex, rotated 90°
+        path.addLine(to: CGPoint(x: cx - circumradius / 2, y: p.y - side / 2))
+        path.addLine(to: CGPoint(x: cx - circumradius / 2, y: p.y + side / 2))
+        path.closePath()
     }
 
     private func drawMeterPulse(in ctx: CGContext, rect: CGRect, viewport: Viewport, marker m: DisplayMarker) {

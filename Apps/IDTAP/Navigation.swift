@@ -82,6 +82,8 @@ final class WindowModel: Identifiable {
     var lastError: String?
     /// The New Transcription sheet is up (File ▸ New Transcription…, or the library's button).
     var showNewTranscription = false
+    /// The sheet comes up with this recording chosen (the Recordings library's New Transcription).
+    var newTranscriptionRecording: NewTranscriptionRecording?
     /// The sheet comes up for File ▸ Transcribe Recording…: model box ticked, file panel open.
     var newTranscriptionWithModel = false
     /// File ▸ Move to Trash… / Delete… on the open piece is asking for confirmation.
@@ -317,4 +319,10 @@ final class WindowModel: Identifiable {
 enum WindowContent: Codable, Hashable {
     case library(token: UUID)
     case piece(id: String, token: UUID)
+}
+
+/// A recording handed to the New Transcription sheet: a file on this Mac, or one on swara.studio.
+enum NewTranscriptionRecording {
+    case file(URL)
+    case server(RecordingSummary)
 }

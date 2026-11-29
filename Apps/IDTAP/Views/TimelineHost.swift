@@ -53,6 +53,7 @@ struct TimelineHost: View {
         o.syllableLane = document.syllableLane
         o.meter = document.showMeter
         o.hiddenTracks = document.hiddenTracks
+        o.activeTrack = document.activeTrackForCanvas
         return o
     }
 
@@ -95,6 +96,7 @@ struct TimelineHost: View {
         // Draw: drag from a free end dot to draw the next trajectory from it.
         c.strokeAnchors = document.drawAnchors
         if !c.strokeAnchors.isEmpty { c.onAnchoredStroke = { [document] a, pts in document.commitStroke(from: a, pts) } }
+        c.onEscape = { [document] in document.escapeKey() }
         // Select: a double-click on a line cuts it in two there and edits the new dot.
         if document.isEditable && document.editMode == .select {
             c.onTrajectoryDoubleClick = { [document] traj, t, _ in document.splitTrajectory(traj.id, at: t) }
@@ -131,15 +133,15 @@ struct TimelineHost: View {
                 TimeAxisRepresentable(viewport: document.viewport, style: style,
                                       labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
                                       timeOffset: document.showRealTime ? (document.piece?.excerpt?.start ?? 0) : 0,
-                                      // The Mac ruler keeps a switched-off loop as a grey cycle bar.
-                                      region: WebTheme.isMac && document.loopEnd > document.loopStart
+                                      // The ruler keeps a switched-off loop as a grey cycle bar.
+                                      region: document.loopEnd > document.loopStart
                                           ? (document.loopStart, document.loopEnd) : document.loopRegion,
                                       phraseStarts: phraseStarts,
                                       phrasesEnd: document.piece?.duration ?? 0,
                                       phraseDivisionColor: style.trackColors[document.editingTrack % style.trackColors.count],
-                                      macRuler: WebTheme.isMac,
+                                      macRuler: true,
                                       rulerLight: WebTheme.isLight,
-                                      playheadTime: WebTheme.isMac ? document.playheadTime : nil,
+                                      playheadTime: document.playheadTime,
                                       regionActive: document.loopEnabled,
                                       onScrub: { t in document.seek(to: t) },
                                       onRegionChange: { r in document.regionChanged(r) },

@@ -2,8 +2,7 @@ import SwiftUI
 import IDTAPCore
 import IDTAPCanvas
 
-/// Band 1 of the Logic-inspired layout (the Mac look): the control bar across the top of the
-/// editor, in place of the web's player at the bottom.
+/// Band 1 of the Logic-inspired layout: the control bar across the top of the editor.
 ///
 ///     [Mix][Display][Tuning][Labels][Meter][Stack][…]   ⏪ ⏩ ■ ▶ 🔁
 ///     ┌ 0:12.3 │ 3 · 5 │ 120 │ Yaman ┐   🎵 metronome  ━━ volume   Save
@@ -13,8 +12,21 @@ struct ControlBar: View {
     @Bindable var document: DocumentSession
     @Binding var controlsMode: String
     @Binding var controlsShown: Bool
-    private let theme = BarTheme(.mac)
+    private let theme = BarTheme.current
+    @Environment(\.openWindow) private var openWindow
     @State private var metronomeOpen = false
+
+    /// IDTAP_OPEN_POPOVER=sa|speed|metronome (Debug snapshots): open that drop-down shortly
+    /// after the window appears, so a snapshot can show it.
+    static func snapshotOpens(_ name: String) async -> Bool {
+        #if DEBUG
+        guard ProcessInfo.processInfo.environment["IDTAP_OPEN_POPOVER"] == name else { return false }
+        try? await Task.sleep(for: .seconds(1.5))
+        return true
+        #else
+        return false
+        #endif
+    }
 
     /// (panel mode, SF Symbol, name): the bottom panels, as the player's icons were.
     static let panels: [(String, String, String)] = [
@@ -25,7 +37,7 @@ struct ControlBar: View {
         ("Meter", "metronome", "Meter"),
         ("Assemblage", "square.stack.3d.up", "Assemblages"),
     ]
-    static let morePanels: [(String, String)] = [("Analyze", "Analyze"), ("Share", "Share"), ("Download", "Download")]
+    static let morePanels: [(String, String)] = [("Analyze", "Analyzer…"), ("Share", "Share"), ("Download", "Download")]
 
     var body: some View {
         let _ = PerfBodies.hit("ControlBar")
@@ -49,6 +61,13 @@ struct ControlBar: View {
     // MARK: View buttons (Logic's Library / Inspector / Mixer)
 
     private func togglePanel(_ mode: String) {
+        // Analyze is its own window now (#20), following the transcription in front.
+        if mode == "Analyze" {
+            #if os(macOS)
+            openWindow(id: "analyzer")
+            #endif
+            return
+        }
         if controlsShown && controlsMode == mode { controlsShown = false }
         else { controlsMode = mode; controlsShown = true }
     }
@@ -66,7 +85,7 @@ struct ControlBar: View {
                     ContextMenuItem(name, isChecked: controlsShown && controlsMode == mode) { [self] in togglePanel(mode) }
                 }
             }) { Image(systemName: "ellipsis").font(.system(size: 12)) }
-            .tip("More panels: Analyze, Share, Download")
+            .tip("More: Analyzer, Share, Download")
         }
     }
 
@@ -114,6 +133,7 @@ struct ControlBar: View {
             BarButton(theme: theme, on: document.metronomeEnabled, action: { metronomeOpen = true }) {
                 Image(systemName: "metronome").font(.system(size: 13))
             }
+            .task { if await Self.snapshotOpens("metronome") { metronomeOpen = true } }
             .popover(isPresented: $metronomeOpen, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle("Metronome", isOn: $document.metronomeEnabled).toggleStyle(.switch).controlSize(.small)
@@ -122,7 +142,7 @@ struct ControlBar: View {
                                range: 0...1, readout: String(format: "%.0f%%", document.metronomeGain * 100), lockedWhilePlaying: false)
                         .disabled(!document.metronomeEnabled)
                     if document.pieceInfo.meterCount == 0 {
-                        Text("This piece has no meter yet, so there is nothing to click on.").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        Text("This piece has no meter yet, so the metronome has no beats to play.").font(.system(size: 10.5)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -202,6 +222,7 @@ struct LCDDisplay: View {
                 }
                 .onTapGesture { editingSa = true }
                 .popover(isPresented: $editingSa, arrowEdge: .bottom) { pitchEditor }
+                .task { if await ControlBar.snapshotOpens("sa") { editingSa = true } }
                 .tip("Raga and Sa. Click to shift the pitch\(document.barEditable ? " or change Sa" : "")")
                 separator
                 field(width: 52, caption: "SPEED") {
@@ -210,6 +231,7 @@ struct LCDDisplay: View {
                 }
                 .onTapGesture { editingSpeed = true }
                 .popover(isPresented: $editingSpeed, arrowEdge: .bottom) { speedEditor }
+                .task { if await ControlBar.snapshotOpens("speed") { editingSpeed = true } }
                 .tip("Playback speed (the pitch stays). Click to change it")
             }
             .frame(height: 40)

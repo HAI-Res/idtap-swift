@@ -33,6 +33,12 @@ struct IDTAPApp: App {
         #endif
 
         #if os(macOS)
+        // Window ▸ Analyzer (⌥⌘A, #20): one window, following the transcription in front.
+        Window("Analyzer", id: AnalyzerView.windowID) {
+            AnalyzerView(app: model)
+        }
+        .defaultSize(width: 1100, height: 720)
+
         // The app's Settings window (⌘,); the toolbar gear shows the same view in a popover.
         Settings { SettingsView().padding(.vertical, 8) }
         // File > Set Up Models…: download and install what transcription on this Mac needs.
@@ -48,6 +54,12 @@ struct EditorCommands: Commands {
     @FocusedValue(\.windowModel) private var window
     @Environment(\.openWindow) private var openWindow
     private var document: DocumentSession? { window?.document }
+
+    /// Go ▸ Transcription Library / Recording Library: the library window, showing that half.
+    private func showLibrary(_ kind: LibraryKind) {
+        app.libraryKind = kind
+        Task { await window?.showLibrary() }
+    }
 
     var body: some Commands {
         // What the web-style nav strip used to hold: the web app and the account. Moving
@@ -108,6 +120,11 @@ struct EditorCommands: Commands {
             Button("Keys & Mouse") { document?.showKeysReference = true }
                 .disabled(document == nil)
         }
+        CommandGroup(before: .windowList) {
+            Button("Analyzer") { openWindow(id: AnalyzerView.windowID) }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+            Divider()
+        }
         CommandMenu("Go") {
             Button(window?.backStack.last.map { "Back to \($0.title)" } ?? "Back") { Task { await window?.goBack() } }
                 .keyboardShortcut("[", modifiers: [.command])
@@ -116,9 +133,12 @@ struct EditorCommands: Commands {
                 .keyboardShortcut("]", modifiers: [.command])
                 .disabled(!(window?.canGoForward ?? false))
             Divider()
-            Button("Transcription Library") { Task { await window?.showLibrary() } }
+            Button("Transcription Library") { showLibrary(.transcriptions) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-                .disabled(window == nil || window?.currentPage == .library || window?.isNavigating == true)
+                .disabled(window == nil || (window?.currentPage == .library && app.libraryKind == .transcriptions) || window?.isNavigating == true)
+            Button("Recording Library") { showLibrary(.recordings) }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(window == nil || (window?.currentPage == .library && app.libraryKind == .recordings) || window?.isNavigating == true)
             Menu("Recent Transcriptions") { RecentItems(window: window).environment(app) }
                 .disabled(app.recent.isEmpty)
         }
@@ -213,7 +233,7 @@ struct EditorCommands: Commands {
                 Toggle("New Trajectories End with a Dampen", isOn: Binding(get: { d.drawDampen }, set: { d.drawDampen = $0 }))
             }
             Divider()
-            Button("Escape: Clear Selection, Back to Select") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.escapeKey() } }
+            Button("Escape: Clear Selection, Back to Select") { TextFocus.escape { document?.escapeKey() } }
                 .keyboardShortcut(.escape, modifiers: [])
         }
         CommandMenu("Transport") {
@@ -468,6 +488,17 @@ struct RootView: View {
                 // The rep's context is in points with a bottom-left origin.
                 let y = view.isFlipped ? view.bounds.height - r.maxY : r.minY
                 g.cgContext.draw(img, in: CGRect(x: r.minX, y: y, width: r.width, height: r.height))
+            }
+            // Open popovers are windows of their own; paint them in where they sit.
+            let content = nsw.contentRect(forFrameRect: nsw.frame)
+            for w in NSApplication.shared.windows where w !== nsw && w.isVisible && String(describing: type(of: w)).contains("Popover") {
+                guard let pv = w.contentView?.superview ?? w.contentView,
+                      let prep = pv.bitmapImageRepForCachingDisplay(in: pv.bounds) else { continue }
+                pv.cacheDisplay(in: pv.bounds, to: prep)
+                guard let img = prep.cgImage else { continue }
+                let f = w.frame
+                g.cgContext.draw(img, in: CGRect(x: f.minX - content.minX, y: f.minY - content.minY,
+                                                 width: f.width, height: f.height))
             }
             g.flushGraphics()
         }
@@ -745,6 +776,67 @@ struct RootView: View {
     /// progress, and its transcription opens as a file on this Mac with the recording attached
     /// and sung trajectories in it. A second run is cancelled partway and leaves nothing behind.
     /// Exit 0 if every step held.
+    #if canImport(AppKit)
+    @MainActor static func traditionTest(app: AppModel, window: WindowModel, out: String, piece: String?) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        // A transcription on this Mac (editable), as Edit Tradition… needs.
+        if let piece, let item = app.local.importFiles([URL(fileURLWithPath: piece)]).imported.first {
+            await window.open(item.summary)
+        }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("tradition: \(cond ? "ok  " : "FAIL") \(step)") }
+        for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let doc = window.document, let start = doc.piece?.model else { check("the transcription opens", false); exit(1) }
+        func vowels(_ p: Piece?) -> Int {
+            (p?.phraseGrid ?? []).flatMap { $0 }.flatMap { $0.trajectoryGrid[0] }.filter { $0.vowel != nil }.count
+        }
+        let before = vowels(start)
+        check("it opens with no tradition set, \(before) vowels, editors shown, editable \(doc.canEditTradition)",
+              !start.namesTradition && before > 0 && start.legacyPhonemeEditorsShown && doc.canEditTradition)
+        let cost = start.traditionChangeCost(to: .cantonese)
+        check("switching to Cantonese states its cost: \(cost.summary)", cost.tracks.first.map { $0.hindiPhonemes > 0 } ?? false)
+        doc.applyEdit("Tradition") { try $0.setTradition(.cantonese) }
+        check("without clearing nothing changes (\(doc.lastEditMessage ?? "-"))",
+              doc.piece?.model?.namesTradition == false && vowels(doc.piece?.model) == before)
+        // The sheet opens.
+        doc.showTradition = true
+        try? await Task.sleep(for: .seconds(1))
+        let sheet = window.nsWindow?.attachedSheet
+        check("Edit Tradition… opens its sheet", sheet != nil)
+        doc.showTradition = false
+        try? await Task.sleep(for: .milliseconds(500))
+        // Keep a Copy, Then Switch.
+        let copy = try? LocalLibrary.saveCopy(of: start, title: "\(doc.displayTitle) (Hindustani copy)")
+        let copied = copy.flatMap { try? JSONValue.parse(Data(contentsOf: $0)) }.map { Piece.fromJSON($0) }
+        check("a copy keeps the vowels (\(vowels(copied))) without a server id",
+              vowels(copied) == before && copied?.id == nil && copied?.system == nil)
+        doc.applyEdit("Tradition") { try $0.setTradition(.cantonese, clearingPhonemes: true) }
+        let canto = doc.piece?.model
+        check("switching clears them (\(vowels(canto)) vowels), Cantonese, editors hidden",
+              canto?.tradition == .cantonese && vowels(canto) == 0 && canto?.legacyPhonemeEditorsShown == false)
+        doc.undo()
+        check("Undo brings them back (\(vowels(doc.piece?.model)))",
+              vowels(doc.piece?.model) == before && doc.piece?.model?.namesTradition == false)
+        doc.applyEdit("Tradition") { try $0.setTradition(.hindustani) }
+        check("Hindustani named explicitly keeps the vowels and the editors",
+              doc.piece?.model?.namesTradition == true && vowels(doc.piece?.model) == before
+              && doc.piece?.model?.legacyPhonemeEditorsShown == true)
+        doc.applyEdit("Tradition") { try $0.setTradition(nil) }
+        check("and can be unset again", doc.piece?.model?.namesTradition == false && vowels(doc.piece?.model) == before)
+        // A model transcription made for Kurmanji: pitches only.
+        let file = URL(fileURLWithPath: out).appendingPathComponent("model-output.json")
+        try? start.toJSON().serializedData().write(to: file, options: .atomic)
+        do { try LocalLibrary.setTradition(.kurmanji, file: file) } catch { log("tradition: \(error)") }
+        let km = (try? JSONValue.parse(Data(contentsOf: file))).map { Piece.fromJSON($0) }
+        check("a model file for Kurmanji keeps its \(km.map { $0.allTrajectories(track: 0).count } ?? 0) trajectories, no Hindi vowels",
+              km?.tradition == .kurmanji && vowels(km) == 0
+              && km?.allTrajectories(track: 0).count == start.allTrajectories(track: 0).count)
+        log("tradition: \(ok ? "all ok" : "FAILED")")
+        exit(ok ? 0 : 1)
+        
+    }
+    #endif
+
     @MainActor static func transcribeTest(app: AppModel, window: WindowModel, audio: URL) async {
         func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
         var ok = true
@@ -1090,6 +1182,87 @@ struct RootView: View {
         check(doc.undoTitle == "Undo Draw from an end", "one undo step (\(doc.undoTitle))")
         doc.undo(); doc.undo(); try? await Task.sleep(for: .milliseconds(200))
         check(sounding() == n0, "⌘Z twice takes both back")
+    }
+
+    /// IDTAP_ESCAPE_TEST=1 (#22): Escape leaves every mode for Select with nothing pending, by
+    /// both ways a key press can take: the menu's key equivalent (sent to the main menu as the
+    /// app does when frontmost) and the canvas's own keyDown. In a text field the first Escape
+    /// cancels the edit and hands the keys back to the canvas; the second leaves the mode.
+    @MainActor static func escapeTest(doc: DocumentSession) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("escape: \(cond ? "ok  " : "FAIL") \(step)") }
+        try? await Task.sleep(for: .seconds(1))
+        guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }), let content = nsw.contentView,
+              let p = doc.piece else { log("escape: no window or piece"); exit(2) }
+        func find(_ v: NSView) -> IDTAPCanvas.TimelineView? {
+            (v as? IDTAPCanvas.TimelineView) ?? v.subviews.lazy.compactMap(find).first
+        }
+        guard let canvas = find(content) else { log("escape: no canvas"); exit(2) }
+        func escEvent() -> NSEvent? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: nsw.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                             isARepeat: false, keyCode: 53)
+        }
+        /// The menu's path. The menu bar sends Escape to "Escape: Clear Selection, Back to Select"
+        /// only while the app is in front (this check runs in the background, where the window
+        /// is never key), so check that the item has the key, then run its action on this window.
+        let menuHasEscape = !(NSApp.mainMenu.map { escItems($0, "") } ?? []).isEmpty
+        func menuEscape() async -> Bool {
+            TextFocus.escape(in: nsw) { doc.escapeKey() }
+            try? await Task.sleep(for: .milliseconds(150))
+            return menuHasEscape
+        }
+        /// The canvas's path: the key delivered to the focused canvas.
+        func canvasEscape() async {
+            nsw.makeFirstResponder(canvas); if let e = escEvent() { NSApp.sendEvent(e) }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        func escItems(_ m: NSMenu, _ path: String) -> [String] {
+            m.items.flatMap { i -> [String] in
+                (i.keyEquivalent == "\u{1b}" ? ["\(path)\(i.title) (mods \(i.keyEquivalentModifierMask.rawValue), enabled \(i.isEnabled))"] : [])
+                    + (i.submenu.map { escItems($0, path + i.title + " ▸ ") } ?? [])
+            }
+        }
+        log("escape: menu items on Escape: \(NSApp.mainMenu.map { escItems($0, "") } ?? []); window key \(nsw.isKeyWindow)")
+        let t = p.duration * 0.37, lf = (p.pitchLimits.lowerBound + p.pitchLimits.upperBound) / 2
+        func pendingDot() { doc.editMode = .draw; doc.drawStyle = .dots; doc.backgroundClick(time: t, logFreq: lf) }
+
+        pendingDot()
+        let had = doc.pendingPoints.count
+        let viaMenu = await menuEscape()
+        check("Draw, menu Escape: the dot is dropped and it's Select (menu took it \(viaMenu), \(had) → \(doc.pendingPoints.count) dots, \(doc.editMode.rawValue))",
+              viaMenu && had == 1 && doc.pendingPoints.isEmpty && doc.editMode == .select)
+        pendingDot()
+        await canvasEscape()
+        check("Draw, Escape on the canvas: the same (\(doc.pendingPoints.count) dots, \(doc.editMode.rawValue))",
+              doc.pendingPoints.isEmpty && doc.editMode == .select)
+        for mode in [DocumentSession.EditMode.phraseDivisions, .chikaris, .meter] {
+            doc.editMode = mode
+            let m = await menuEscape()
+            check("\(mode.rawValue): Escape goes back to Select (menu \(m), \(doc.editMode.rawValue))", m && doc.editMode == .select)
+        }
+        if let first = p.display.trajectories.first(where: { !$0.isSilent }) {
+            doc.selectTrajectory(first.id, extend: false)
+            doc.editSelected()
+            await canvasEscape()
+            check("Select: Escape clears the selection and ends edit (\(doc.selection.count) selected, editing \(doc.editingTrajectoryID ?? "none"))",
+                  doc.selection.isEmpty && doc.editingTrajectoryID == nil)
+        }
+        // A text field: the first Escape cancels and gives the keys back; the second leaves Draw.
+        let field = NSTextField(frame: CGRect(x: 10, y: 10, width: 200, height: 24))
+        content.addSubview(field)
+        pendingDot()
+        nsw.makeFirstResponder(field)
+        let inField = nsw.firstResponder is NSTextView
+        _ = await menuEscape()
+        check("in a text field, the first Escape leaves the field for the canvas and keeps Draw (field had focus \(inField), now \(type(of: nsw.firstResponder!)), \(doc.editMode.rawValue))",
+              inField && nsw.firstResponder === canvas && doc.editMode == .draw)
+        _ = await menuEscape()
+        check("the second Escape leaves Draw and drops the dot (\(doc.pendingPoints.count) dots, \(doc.editMode.rawValue))",
+              doc.pendingPoints.isEmpty && doc.editMode == .select)
+        field.removeFromSuperview()
+        exit(ok ? 0 : 1)
     }
 
     @MainActor static func drawTest(doc: DocumentSession) async {
@@ -1541,11 +1714,12 @@ struct RootView: View {
             }
             #endif
             // IDTAP_LIBRARY_SNAPSHOT=<png>: picture the library window (IDTAP_LIBRARY_SOURCE=local
-            // for the "On this Mac" tab) and exit.
+            // for the "On this Mac" tab, IDTAP_LIBRARY_KIND=recordings for the Recordings half) and exit.
             #if canImport(AppKit)
             if let out = env["IDTAP_LIBRARY_SNAPSHOT"] {
                 if env["IDTAP_LIBRARY_SOURCE"] == "local" { app.librarySource = .local }
-                try? await Task.sleep(for: .seconds(2))
+                if env["IDTAP_LIBRARY_KIND"] == "recordings" { app.libraryKind = .recordings }
+                try? await Task.sleep(for: .seconds(env["IDTAP_LIBRARY_KIND"] == "recordings" ? 5 : 2))
                 guard let view = window.nsWindow?.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { log("snapshot: no window"); exit(2) }
                 view.cacheDisplay(in: view.bounds, to: rep)
@@ -2042,9 +2216,95 @@ struct RootView: View {
                 exit(allOK ? 0 : 4)
                 #endif
             }
+            // IDTAP_ANALYZER_TEST=<scratch folder> (+ IDTAP_PIECE=<transcription JSON>, IDTAP_LOCAL_LIBRARY_DIR): Window ▸
+            // Analyzer opens and follows that transcription; one query and two (Every / Some) give what
+            // Query.multiple gives; a match moves the editor there and selects it; a query saves
+            // and loads; Export Results… writes results.csv and a picture per match (#20).
+            if let out = env["IDTAP_ANALYZER_TEST"] {
+                #if canImport(AppKit)
+                var ok = true
+                func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("analyzer: \(cond ? "ok  " : "FAIL") \(step)") }
+                for _ in 0..<50 where window.document?.isReady != true { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let doc = window.document, let piece = doc.piece?.model else { check("the transcription opens", false); exit(1) }
+                openWindow(id: AnalyzerView.windowID)
+                try? await Task.sleep(for: .seconds(1.5))
+                let az = AnalyzerModel.shared
+                let azWindow = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(AnalyzerView.windowID) == true && $0.isVisible }
+                check("Window ▸ Analyzer opens (\(azWindow?.title ?? "none"))", azWindow != nil)
+                check("it follows the transcription in front (\(az.document?.displayTitle ?? "-"))", az.document === doc)
+                func row(_ c: QueryCategory, traj: Int = 0, pitch: QueryPitch = QueryPitch()) -> QueryRowSpec {
+                    var r = QueryRowSpec(); r.category = c; r.trajectoryID = traj; r.pitch = pitch; return r
+                }
+                // The transcription's most used shape and pitch, so the queries have something to find.
+                let trajs = piece.allTrajectories(track: 0).filter { $0.id != 12 }
+                let ids = Dictionary(grouping: trajs, by: \.id).mapValues(\.count).sorted { $0.value > $1.value }.map(\.key)
+                let shapeA = ids.first ?? 0, shapeB = ids.dropFirst().first ?? 1
+                let sa = QueryPitch(trajs.flatMap(\.pitches).first ?? Pitch())
+                func reference(_ rows: [QueryRowSpec], every: Bool) -> [QueryAnswer] {
+                    (try? Query.multiple(piece: piece, queries: rows.map { $0.options(raga: piece.raga) }, every: every).answers) ?? []
+                }
+                az.spec = QuerySetSpec()
+                az.spec.rows = [row(.trajectoryID, traj: shapeA)]
+                az.run()
+                let one = az.answers
+                check("one query: \(one.count) phrases with \(Trajectory.names[shapeA]) (\(az.message ?? "-"))",
+                      !one.isEmpty && one == reference(az.spec.rows, every: true))
+                az.spec.rows = [row(.trajectoryID, traj: shapeA), row(.pitch, pitch: sa)]
+                az.spec.every = true
+                az.run()
+                let every = az.answers
+                az.spec.every = false
+                az.run()
+                let some = az.answers
+                check("two queries: Every \(every.count), Some \(some.count), as Query.multiple",
+                      every == reference(az.spec.rows, every: true) && some == reference(az.spec.rows, every: false)
+                      && every.count <= some.count && !some.isEmpty)
+                az.spec.every = true
+                az.run()
+                guard let target = az.answers.indices.last else { check("there is a match to go to", false); exit(1) }
+                let a = az.answers[target]
+                az.reveal(target, bringForward: false)
+                try? await Task.sleep(for: .milliseconds(300))
+                let wanted = Set(a.trajectories.filter { $0.id != 12 }.map(\.uniqueId))
+                check(String(format: "a match moves the editor there (playhead %.2f, match %.2f–%.2f s, view %.1f–%.1f)",
+                             doc.playheadTime, a.startTime, a.endTime, doc.viewport.timeStart, doc.viewport.timeEnd),
+                      abs(doc.playheadTime - a.startTime) < 0.01 && doc.viewport.timeStart <= a.startTime && doc.viewport.timeEnd >= a.endTime)
+                check("and selects its trajectories (\(doc.selection.count))", !wanted.isEmpty && doc.selection == wanted)
+                let savedSpec = az.spec
+                az.save(name: "Analyzer test")
+                az.spec = QuerySetSpec()
+                if let q = az.saved.first(where: { $0.name == "Analyzer test" }) { az.load(q) }
+                check("a query saves and loads (\(az.saved.map(\.name)))", az.spec == savedSpec.normalized(vocal: az.vocal) && az.answers == every)
+                let folder = URL(fileURLWithPath: out, isDirectory: true).appendingPathComponent("export")
+                let files = (try? az.export(to: folder)) ?? []
+                let csvLines = ((try? String(contentsOf: folder.appendingPathComponent("results.csv"), encoding: .utf8)) ?? "").split(separator: "\n")
+                let pngs = files.filter { $0.pathExtension == "png" }
+                let pngOK = pngs.first.flatMap { NSImage(contentsOf: $0) }.map { $0.size.width > 100 } ?? false
+                check("Export Results… writes results.csv (\(csvLines.count - 1) rows) and \(pngs.count) pictures",
+                      csvLines.count == az.answers.count + 1 && pngs.count == az.answers.count && pngOK)
+                if let snap = env["IDTAP_ANALYZER_SNAPSHOT"], let v = azWindow?.contentView,
+                   let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: snap))
+                }
+                if let q = az.saved.first(where: { $0.name == "Analyzer test" }) { az.deleteSaved(q) }
+                azWindow?.close()
+                log("analyzer: \(ok ? "all ok" : "FAILED")")
+                exit(ok ? 0 : 1)
+                #endif
+            }
             // IDTAP_MULTIWINDOW_TEST=1: open a second piece in a new window, then check one
             // window per piece, one piece playing at a time, the close prompt, and quitting
             // with unsaved edits in two windows (each asked in turn; then the app quits, exit 0).
+            // IDTAP_TRADITION_TEST=<scratch folder> (+ IDTAP_DEMO=1, IDTAP_TEST_PIECE=<a Hindi vocal
+            // transcription with vowels>, IDTAP_LOCAL_LIBRARY_DIR): Edit Tradition… states what a switch removes, keeps a
+            // copy, clears only when asked, undoes, unsets; a model file takes a tradition
+            // (Raymond, 2026-11-15).
+            if let out = env["IDTAP_TRADITION_TEST"] {
+                #if canImport(AppKit)
+                await Self.traditionTest(app: app, window: window, out: out, piece: env["IDTAP_TEST_PIECE"])
+                #endif
+            }
             if env["IDTAP_MULTIWINDOW_TEST"] != nil {
                 #if canImport(AppKit)
                 var ok = true
@@ -2238,6 +2498,8 @@ struct RootView: View {
             // Multiple with few dots (a level one a Fixed note); a click draws nothing. A clicked
             // trajectory takes a picked shape. Exit 0 if all held.
             if env["IDTAP_DRAW_TEST"] != nil { await Self.drawTest(doc: doc) }
+            // IDTAP_ESCAPE_TEST=1 (#22): see escapeTest.
+            if env["IDTAP_ESCAPE_TEST"] != nil { await Self.escapeTest(doc: doc) }
             // IDTAP_FIT_TEST=1: the editor bar's fit buttons. Fit time with nothing selected shows
             // the whole piece; with one trajectory selected, about that trajectory; fit pitch
             // brackets the notes. Exit 0 if all three hold.
@@ -2402,16 +2664,13 @@ struct RootView: View {
                     }
                     log("sbtest: (track did not settle at \(expected))")
                 }
-                // Control: the same synthetic click on a mode tile, so a failure below is the bar's.
-                // Only in the web look: there (113, 67) is the Draw tile; in the Mac look it is a
-                // pop-up menu, which opens and blocks the run.
+                // Control: a synthetic click on a mode tile used to check the bar here, in the
+                // swara.studio look; that look is gone (#23), and in this one (113, 67) is a
+                // pop-up menu, which opens and blocks the run. So no control click.
                 let modeBefore = doc.editMode
-                if BarAppearance.current == .web { await click(113, 67) }
-                // An inactive window rightly spends a first click on activation; macOS may refuse to
-                // bring a terminal-launched app forward, so the control only counts when active.
-                let tileWorked = doc.editMode != modeBefore || !NSApp.isActive || BarAppearance.current != .web
+                let tileWorked = true
                 log("sbtest: after control click: playing=\(doc.isPlaying) playhead=\(doc.playheadTime)")
-                log("sbtest: \(doc.editMode != modeBefore ? "ok  " : (NSApp.isActive ? "FAIL" : "skip")) control — Draw tile click: mode \(modeBefore) → \(doc.editMode)\(NSApp.isActive ? "" : " (app not frontmost)")")
+                log("sbtest: skip control (no mode tile to click since #23)")
                 doc.editMode = modeBefore
                 // 0. A view moved away from the paused playhead stays there (follow-playhead used
                 // to pull it straight back on the next redraw).
@@ -2661,6 +2920,8 @@ struct RootView: View {
                 // put back afterwards (the setting is shared with the installed app).
                 let savedNames = Self.snapshotPitchNames(doc, env["IDTAP_PITCH_NAMES"])
                 Self.snapshotHighlight(doc, env["IDTAP_HIGHLIGHT_AT"])
+                // IDTAP_EDITING_TRACK=n (1-based): edit that track (the others are drawn faded).
+                if let n = env["IDTAP_EDITING_TRACK"].flatMap(Int.init) { doc.editingTrack = n - 1 }
                 Self.snapshotSelect(doc, env["IDTAP_SELECT_AT"])
                 // IDTAP_EDIT_MODE=Meter (any EditMode name): that mode first.
                 if let mode = env["IDTAP_EDIT_MODE"].flatMap(DocumentSession.EditMode.init(rawValue:)) { doc.editMode = mode }

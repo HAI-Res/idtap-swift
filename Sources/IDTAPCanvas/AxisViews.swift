@@ -154,8 +154,9 @@ public final class TimeAxisView: TimelinePlatformView {
     private var regionDragStart: CGPoint?
     private var pendingRegion: (Double, Double)?
     /// Either edge of the region can be dragged from the axis, with the same
-    /// ghost-until-release rule as the timeline.
-    public var regionEdgeGrabWidth: CGFloat = 8
+    /// ghost-until-release rule as the timeline. 12 pt each side, so the cycle bar's ends are
+    /// easy to catch; the pointer turns into the resize arrows there.
+    public var regionEdgeGrabWidth: CGFloat = 12
     public var touchRegionEdgeGrabWidth: CGFloat = 22
     private var draggingEdge: TimelineView.RegionEdge?
     private var edgeGhost: Double?
@@ -205,6 +206,9 @@ public final class TimeAxisView: TimelinePlatformView {
         #if canImport(AppKit)
         wantsLayer = true
         layer?.actions = noImplicitActions
+        // Since macOS 14 a view draws past its edges unless told not to; the keyboard's top
+        // black key spilled over the zoom corner and the editor bar.
+        clipsToBounds = true
         #else
         // Touch: a drag along the axis selects a region, a tap scrubs.
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleAxisPan(_:)))
@@ -319,6 +323,33 @@ public final class TimeAxisView: TimelinePlatformView {
     }
     #endif
 
+    // The resize arrows over a region edge, so you can see where to grab.
+    private var edgeTracking: NSTrackingArea?
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let edgeTracking { removeTrackingArea(edgeTracking) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        edgeTracking = t
+    }
+
+    private var showingResizeCursor = false
+    private func updateEdgeCursor(at p: CGPoint?) {
+        let onEdge = draggingEdge != nil || (p.map { regionEdge(at: $0) != nil && !(phraseRowRect?.contains($0) ?? false) } ?? false)
+        if onEdge { NSCursor.resizeLeftRight.set() }
+        else if showingResizeCursor { NSCursor.arrow.set() }
+        showingResizeCursor = onEdge
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        updateEdgeCursor(at: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        if draggingEdge == nil { updateEdgeCursor(at: nil) }
+    }
+
     public override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if let onPhraseRowClick, let row = phraseRowRect, row.contains(p) {
@@ -332,6 +363,7 @@ public final class TimeAxisView: TimelinePlatformView {
         if let edge = regionEdge(at: p) {
             draggingEdge = edge
             edgeGhost = viewport.time(forX: p.x, in: bounds)
+            updateEdgeCursor(at: p)
             redraw()
             return
         }
@@ -360,6 +392,7 @@ public final class TimeAxisView: TimelinePlatformView {
             draggingEdge = nil
             edgeGhost = nil
             finishEdgeDrag(edge, toX: point.x)
+            updateEdgeCursor(at: point)
             return
         }
         guard let start = regionDragStart else { return }
@@ -547,8 +580,8 @@ public final class TimeAxisView: TimelinePlatformView {
             ctx.fillPath()
             if onRegionChange != nil {
                 // Grips: the bar's ends are what you drag.
-                for x in [x0 + 2, x1 - 2] where x > r.minX && x < r.maxX {
-                    line(x.rounded() + 0.5, bar.minY + 2, bar.maxY - 2, cycleOn ? 0.35 : 0.6, width: 1.5)
+                for x in [x0 + 3, x1 - 3] where x > r.minX && x < r.maxX {
+                    line(x.rounded(), bar.minY + 2, bar.maxY - 2, cycleOn ? 0.3 : 0.62, width: 2)
                 }
             }
         }
@@ -688,6 +721,9 @@ public final class PitchAxisView: TimelinePlatformView {
         #if canImport(AppKit)
         wantsLayer = true
         layer?.actions = noImplicitActions
+        // Since macOS 14 a view draws past its edges unless told not to; the keyboard's top
+        // black key spilled over the zoom corner and the editor bar.
+        clipsToBounds = true
         #endif
     }
 
@@ -710,6 +746,8 @@ public final class PitchAxisView: TimelinePlatformView {
         ctx.setFillColor(white)
         ctx.fill(r)
         let blackW = (r.width - 1) * 0.6
+        ctx.saveGState(); defer { ctx.restoreGState() }
+        ctx.clip(to: r)
         ctx.setLineWidth(1)
         for m in lo...hi {
             let pc = ((m % 12) + 12) % 12

@@ -35,6 +35,9 @@ struct LibraryView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if model.libraryKind == .recordings {
+                RecordingLibraryView()
+            } else {
             recentStrip
             HStack(spacing: 10) {
                 Picker("", selection: $model.librarySource) {
@@ -67,9 +70,11 @@ struct LibraryView: View {
             } else {
                 table
             }
+            }
         }
         #if os(macOS)
         .dropDestination(for: URL.self) { urls, _ in
+            guard model.libraryKind == .transcriptions else { return false }
             importFiles(urls.filter { $0.pathExtension.lowercased() == "json" })
             return true
         }
@@ -147,6 +152,7 @@ struct LibraryView: View {
             Text("Close it first, or delete it from that window with File ▸ Move to Trash… (or Delete… for a piece on swara.studio).")
         }
         .onChange(of: model.librarySource) { selection = nil }
+        .onChange(of: model.libraryKind) { selection = nil }
         .sheet(isPresented: Binding(get: { window.showNewTranscription }, set: { window.showNewTranscription = $0 })) {
             NewTranscriptionSheet()
         }
@@ -157,6 +163,14 @@ struct LibraryView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Text("IDTAP").font(.title2.weight(.semibold))
+            Picker("", selection: Binding(get: { model.libraryKind }, set: { model.libraryKind = $0 })) {
+                Text("Transcriptions").tag(LibraryKind.transcriptions)
+                Text("Recordings").tag(LibraryKind.recordings)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Transcriptions (⇧⌘L) or the recordings they are made from (⇧⌘R)")
             Button { window.showNewTranscription = true } label: { Label("New Transcription…", systemImage: "plus") }
                 .help("Start a new, empty transcription on this Mac, with a recording from this Mac if you have one (⌥⌘N)")
             Spacer()

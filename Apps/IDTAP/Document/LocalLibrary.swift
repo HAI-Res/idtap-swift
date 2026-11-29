@@ -22,6 +22,9 @@ final class LocalLibrary {
     }
 
     private(set) var items: [Item] = []
+    /// Counts reloads, so the Recordings library re-reads the Recordings folder after any change
+    /// (a recording can change while the transcription list stays the same).
+    private(set) var reloads = 0
 
     /// The folder the local transcriptions live in (created on first use).
     nonisolated static var folder: URL {
@@ -118,6 +121,7 @@ final class LocalLibrary {
     }
 
     func reload() {
+        reloads += 1
         let index = Self.readIndex()
         let recs = Self.readRecordingsIndex(), places = Self.readLocations()
         items = Self.summaries.all(in: Self.folder).map { url, s in
@@ -230,6 +234,26 @@ final class LocalLibrary {
         return item
     }
 
+    /// A copy of `piece` as a new transcription on this Mac, with no swara.studio id (Edit
+    /// Tradition's "Keep a Copy, Then Switch"). The recording isn't copied.
+    @discardableResult
+    nonisolated static func saveCopy(of piece: Piece, title: String) throws -> URL {
+        var copy = piece
+        copy.id = nil
+        copy.title = title
+        let url = freeName(for: title)
+        try copy.toJSON().serializedData().write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Sets a transcription file's tradition, clearing phonemes the tradition can't use (a
+    /// model transcription made for another tradition: the model writes Hindi vowels).
+    nonisolated static func setTradition(_ tradition: Tradition, file: URL) throws {
+        var piece = Piece.fromJSON(try JSONValue.parse(Data(contentsOf: file)))
+        try piece.setTradition(tradition, clearingPhonemes: true)
+        try piece.toJSON().serializedData().write(to: file, options: .atomic)
+    }
+
     // MARK: Recordings
 
     /// Where the recordings of local transcriptions are kept (a folder beside them; the
@@ -260,6 +284,82 @@ final class LocalLibrary {
               let name = index[file.lastPathComponent] else { return nil }
         let url = recordingsFolder.appendingPathComponent(name)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    // MARK: Recording files (the Recordings library, #21)
+
+    /// One audio file in the Recordings folder, with the transcriptions on this Mac that use it.
+    struct RecordingFile: Identifiable, Equatable, Sendable {
+        var id: String { url.lastPathComponent }
+        let url: URL
+        /// The transcription files (names) this recording is attached to; empty for one no
+        /// transcription uses (left by a file deleted in the Finder, or before trashing cleaned up).
+        let transcriptionFiles: [String]
+        let bytes: Int
+        let seconds: Double?
+        let hasVoicePreset: Bool
+        /// The label this Mac kept for the recording (room, mic, source), if any.
+        let locationLabel: String?
+        var isUnused: Bool { transcriptionFiles.isEmpty }
+    }
+
+    /// Every audio file in the Recordings folder (not the hidden indexes, not voice presets).
+    nonisolated static func recordingAudioFiles() -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: recordingsFolder, includingPropertiesForKeys: nil,
+                                                       options: [.skipsHiddenFiles])) ?? [])
+            .filter { !$0.lastPathComponent.hasSuffix(".voice.json") && !$0.hasDirectoryPath }
+    }
+
+    /// Every recording on this Mac, used or not. Reads each file's length, so call it off the
+    /// main thread for a big folder.
+    nonisolated static func recordingFiles() -> [RecordingFile] {
+        var users: [String: [String]] = [:]
+        for (file, rec) in readRecordingsIndex() { users[rec, default: []].append(file) }
+        let places = readLocations()
+        let fm = FileManager.default
+        return recordingAudioFiles().map { url in
+            let name = url.lastPathComponent
+            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return RecordingFile(url: url,
+                                 transcriptionFiles: (users[name] ?? []).filter { fm.fileExists(atPath: folder.appendingPathComponent($0).path) }.sorted(),
+                                 bytes: bytes, seconds: MediaLoaders.recordingDuration(of: url),
+                                 hasVoicePreset: fm.fileExists(atPath: voicePresetURL(for: url).path),
+                                 locationLabel: places[name])
+        }
+    }
+
+    enum RecordingTrashError: Error, LocalizedError {
+        case inUse([String])
+        var errorDescription: String? {
+            switch self {
+            case .inUse(let files):
+                return "It is the recording of \(files.joined(separator: ", ")). Move that transcription to the Trash instead; its recording goes with it."
+            }
+        }
+    }
+
+    /// Move a recording that no transcription uses to the Trash, with its voice preset and
+    /// location label. A recording a transcription uses is refused: it goes with that
+    /// transcription (`moveToTrash`), so a transcription never loses its audio.
+    func trashUnusedRecording(_ url: URL) throws {
+        let name = url.lastPathComponent
+        let index = Self.readRecordingsIndex()
+        let fm = FileManager.default
+        let users = index.filter { $0.value == name && fm.fileExists(atPath: Self.folder.appendingPathComponent($0.key).path) }.map(\.key)
+        guard users.isEmpty else { throw RecordingTrashError.inUse(users.sorted()) }
+        try fm.trashItem(at: url, resultingItemURL: nil)
+        let preset = Self.voicePresetURL(for: url)
+        if fm.fileExists(atPath: preset.path) { try? fm.trashItem(at: preset, resultingItemURL: nil) }
+        var locations = Self.readLocations()
+        if locations.removeValue(forKey: name) != nil, let data = try? JSONEncoder().encode(locations) {
+            try? data.write(to: Self.locationsIndexURL, options: .atomic)
+        }
+        // Index entries of transcription files that are gone stop pointing at it.
+        let stale = index.filter { $0.value == name }
+        if !stale.isEmpty, let data = try? JSONEncoder().encode(index.filter { $0.value != name }) {
+            try? data.write(to: Self.recordingsIndexURL, options: .atomic)
+        }
+        reload()
     }
 
     // MARK: Singers

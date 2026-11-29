@@ -182,8 +182,18 @@ final class DocumentSession {
         // changes, so the bar and the shape card keep showing its shape.
         didSet { if editMode == .draw, oldValue != .draw { drawSelectionPicked = selection.count == 1 } }
     }
-    /// Track that background clicks and insertions apply to.
-    var editingTrack = 0
+    /// Track that background clicks and insertions apply to. The other tracks are drawn faded
+    /// and can't be clicked (#17 step 5), so switching drops whatever was selected on them.
+    var editingTrack = 0 {
+        didSet {
+            guard editingTrack != oldValue, !selection.isEmpty, let d = piece?.display else { return }
+            let mine = Set(d.trajectories.lazy.filter { $0.track == self.editingTrack }.map(\.id))
+            let kept = selection.intersection(mine)
+            if kept != selection { selection = kept }
+        }
+    }
+    /// The track whose trajectories take clicks and drags, when there's more than one track.
+    var activeTrackForCanvas: Int? { (piece?.model?.instrumentation.count ?? 1) > 1 ? editingTrack : nil }
     /// String that drawing and pasting target (0 main, 1 jor/second).
     var editingString = 0
     /// dateModified of the document as loaded, for the save conflict check.
@@ -1442,12 +1452,10 @@ final class DocumentSession {
             }
             let isVocal = model.instrumentation.indices.contains(loc.track) &&
                 (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)
-            // The legacy phoneme editors are shown only on pieces with no `system` (Jon,
-            // 2026-11-13); with one set, phonemes live in the syllable tier, whose editor is not
-            // built yet.
+            // The vowel and consonant editors are shown on Hindi pieces, named or not (they edit
+            // through the syllable tier where there is one); other traditions have no syllable
+            // editor in this app yet (Raymond, 2026-11-15).
             if isVocal && !model.legacyPhonemeEditorsShown {
-                // A piece that names its tradition keeps its phonemes in the syllable tier;
-                // there is no syllable editor in this app yet (Jon, 2026-11-13).
                 items.append(ContextMenuItem("Syllables are edited on swara.studio for now", isEnabled: false) {})
             }
             if isVocal && model.legacyPhonemeEditorsShown && model.legacyPhonemeEditorsAvailable {

@@ -8,6 +8,12 @@ enum LibrarySource: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// What the library window lists: transcriptions, or the recordings they are made from (#21).
+enum LibraryKind: String, CaseIterable, Identifiable {
+    case transcriptions, recordings
+    var id: String { rawValue }
+}
+
 /// App-wide state shared by every window: the API client, the session, the library, recently
 /// opened pieces, and the open windows. Each window's own piece and history live in its
 /// `WindowModel` (WindowModel.swift).
@@ -28,6 +34,12 @@ final class AppModel {
     let local = LocalLibrary()
     /// Which part of the library the library windows show.
     var librarySource: LibrarySource = .online
+    /// Transcriptions or recordings (Go ▸ Transcription Library / Recording Library).
+    var libraryKind: LibraryKind = .transcriptions
+    /// The recordings on swara.studio this account can open, as last loaded (the Recordings library).
+    var serverRecordings: [RecordingSummary] = []
+    var isLoadingRecordings = false
+    var recordingsError: String?
 
     /// Every open window, in the order they opened.
     private(set) var windows: [WindowModel] = []
@@ -148,6 +160,21 @@ final class AppModel {
                 $0.title.trimmingCharacters(in: .whitespaces)
                     .localizedCaseInsensitiveCompare($1.title.trimmingCharacters(in: .whitespaces)) == .orderedAscending
             }
+    }
+
+    /// Load (or reload) `serverRecordings` for the Recordings library.
+    func refreshRecordings() async {
+        guard user != nil else { serverRecordings = []; return }
+        isLoadingRecordings = true
+        defer { isLoadingRecordings = false }
+        do { serverRecordings = try await viewableRecordings(); recordingsError = nil }
+        catch { recordingsError = "Could not load the recordings: \(error.localizedDescription)" }
+    }
+
+    /// The transcriptions on swara.studio made from one recording (that this account can see).
+    func transcriptions(ofRecording audioID: String) async throws -> [TranscriptionSummary] {
+        guard let real = realClient else { throw CocoaError(.featureUnsupported) }
+        return try await real.transcriptionsOfRecording(audioID: audioID)
     }
 
     /// The audio of a swara.studio recording, downloaded into the media cache (once).
