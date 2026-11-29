@@ -49,6 +49,12 @@ struct EditorCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     private var document: DocumentSession? { window?.document }
 
+    /// Go ▸ Transcription Library / Recording Library: the library window, showing that half.
+    private func showLibrary(_ kind: LibraryKind) {
+        app.libraryKind = kind
+        Task { await window?.showLibrary() }
+    }
+
     var body: some Commands {
         // What the web-style nav strip used to hold: the web app and the account. Moving
         // between pages is in the Go menu.
@@ -116,9 +122,12 @@ struct EditorCommands: Commands {
                 .keyboardShortcut("]", modifiers: [.command])
                 .disabled(!(window?.canGoForward ?? false))
             Divider()
-            Button("Transcription Library") { Task { await window?.showLibrary() } }
+            Button("Transcription Library") { showLibrary(.transcriptions) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-                .disabled(window == nil || window?.currentPage == .library || window?.isNavigating == true)
+                .disabled(window == nil || (window?.currentPage == .library && app.libraryKind == .transcriptions) || window?.isNavigating == true)
+            Button("Recording Library") { showLibrary(.recordings) }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(window == nil || (window?.currentPage == .library && app.libraryKind == .recordings) || window?.isNavigating == true)
             Menu("Recent Transcriptions") { RecentItems(window: window).environment(app) }
                 .disabled(app.recent.isEmpty)
         }
@@ -1541,11 +1550,12 @@ struct RootView: View {
             }
             #endif
             // IDTAP_LIBRARY_SNAPSHOT=<png>: picture the library window (IDTAP_LIBRARY_SOURCE=local
-            // for the "On this Mac" tab) and exit.
+            // for the "On this Mac" tab, IDTAP_LIBRARY_KIND=recordings for the Recordings half) and exit.
             #if canImport(AppKit)
             if let out = env["IDTAP_LIBRARY_SNAPSHOT"] {
                 if env["IDTAP_LIBRARY_SOURCE"] == "local" { app.librarySource = .local }
-                try? await Task.sleep(for: .seconds(2))
+                if env["IDTAP_LIBRARY_KIND"] == "recordings" { app.libraryKind = .recordings }
+                try? await Task.sleep(for: .seconds(env["IDTAP_LIBRARY_KIND"] == "recordings" ? 5 : 2))
                 guard let view = window.nsWindow?.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { log("snapshot: no window"); exit(2) }
                 view.cacheDisplay(in: view.bounds, to: rep)
