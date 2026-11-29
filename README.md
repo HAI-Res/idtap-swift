@@ -42,8 +42,9 @@ the app from this repository once, and a script installs it as an ordinary app i
 ```bash
 git clone git@github.com:HAI-Res/idtap-swift.git ~/idtap-swift
 cd ~/idtap-swift
-git checkout raymond8        # the branch with the newest app features, including the model
 ```
+
+This gets `main`, which has the app and the model setup.
 
 ### 3. Build and install
 
