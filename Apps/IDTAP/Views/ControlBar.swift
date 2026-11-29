@@ -223,7 +223,7 @@ struct LCDDisplay: View {
                 .onTapGesture { editingSa = true }
                 .popover(isPresented: $editingSa, arrowEdge: .bottom) { pitchEditor }
                 .task { if await ControlBar.snapshotOpens("sa") { editingSa = true } }
-                .tip("Raga and Sa. Click to shift the pitch\(document.barEditable ? " or change Sa" : "")")
+                .tip("\(pitchNames.set) and \(pitchNames.tonic). Click to shift the pitch\(document.barEditable ? " or change \(pitchNames.tonic)" : "")")
                 separator
                 field(width: 52, caption: "SPEED") {
                     Text(String(format: "%.2f×", document.speed)).font(.system(size: 13, weight: .medium, design: .monospaced))
@@ -274,8 +274,14 @@ struct LCDDisplay: View {
     // MARK: Values
 
     private var saCaption: String {
-        guard let sa = document.pieceInfo.fundamental, sa > 0 else { return "RAGA" }
-        return String(format: "Sa %.0f Hz", sa).uppercased()
+        guard let sa = document.pieceInfo.fundamental, sa > 0 else { return pitchNames.set.uppercased() }
+        return String(format: "%@ %.0f Hz", pitchNames.tonic, sa).uppercased()
+    }
+
+    /// The piece's tradition's names for the raga and Sa ("Scale" and "Tonic" for Cantonese).
+    private var pitchNames: (set: String, tonic: String) {
+        let t = document.piece?.model?.tradition ?? .hindustani
+        return (t.pitchSetLabel, t.tonicLabel)
     }
 
     private var tempo: Double? { document.meter(at: document.playheadTime)?.tempo }
@@ -331,7 +337,7 @@ struct LCDDisplay: View {
             if document.barEditable {
                 Divider()
                 HStack(spacing: 8) {
-                    Text("Sa")
+                    Text(pitchNames.tonic)
                     NumberField(value: document.pieceInfo.fundamental ?? 220, range: 60...1000, step: 1, format: "%.2f") { document.setSaFrequency($0) }
                         .frame(width: 80)
                     Text("Hz").foregroundStyle(.secondary)

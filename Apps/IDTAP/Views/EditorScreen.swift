@@ -288,10 +288,12 @@ struct SharePanel: View {
 /// The tuning part of the web's tuning-fork panel: Sa frequency, cents per degree, drone levels.
 struct TuningPanel: View {
     @Bindable var document: DocumentSession
+    /// "Sa", or the piece's tradition's word for it ("Tonic").
+    private var tonic: String { (document.piece?.model?.tradition ?? .hindustani).tonicLabel }
 
     var body: some View {
         PanelCards {
-            PanelCard(title: "Sa", symbol: "tuningfork", width: 200) {
+            PanelCard(title: tonic, symbol: "tuningfork", width: 200) {
                 PanelRow(label: "Frequency") {
                     TextField("Hz", value: Binding(get: { document.piece?.fundamental ?? 0 }, set: { document.setSaFrequency($0) }),
                               format: .number.precision(.fractionLength(2)))
@@ -303,7 +305,7 @@ struct TuningPanel: View {
                     .controlSize(.small)
                     .disabled(!document.isEditable)
                 PanelNote(document.isEditable
-                          ? "Sa and each note's cents are part of the transcription (⌘Z undoes them)."
+                          ? "\(tonic) and each note's cents are part of the transcription (⌘Z undoes them)."
                           : "This transcription is read-only; the drones still play.")
             }
             // One column per note, all visible at once (#24): name and Hz above, the drone's

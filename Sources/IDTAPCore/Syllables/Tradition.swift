@@ -26,6 +26,24 @@ public enum Tradition: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// What the tradition calls the pitch set the piece is in. Underneath it is still a raga
+    /// (the app's only pitch system so far); only the name shown changes.
+    public var pitchSetLabel: String {
+        switch self {
+        case .hindustani: return "Raga"
+        case .cantonese: return "Scale"
+        case .kurmanji: return "Maqam"
+        }
+    }
+
+    /// What the tradition calls the reference pitch the tuning is built on (`fundamental`).
+    public var tonicLabel: String {
+        switch self {
+        case .hindustani: return "Sa"
+        case .cantonese, .kurmanji: return "Tonic"
+        }
+    }
+
     public init?(phonology: String) {
         guard let t = Tradition.allCases.first(where: { $0.phonology == phonology }) else { return nil }
         self = t

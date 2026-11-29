@@ -77,7 +77,7 @@ struct NewTranscriptionSheet: View {
                 }
                 .accessibilityIdentifier("tradition")
                 HStack {
-                    TextField(tradition == .hindustani ? "Raga" : "Tuning (raga)", text: $raga)
+                    TextField(tradition.pitchSetLabel, text: $raga)
                     if !ragaNames.isEmpty {
                         Menu("Choose") {
                             ForEach(ragaNames, id: \.self) { name in Button(name) { raga = name } }
@@ -86,7 +86,7 @@ struct NewTranscriptionSheet: View {
                     }
                 }
                 if tradition != .hindustani {
-                    Text("Pitch is still described with a raga for now; other pitch systems come later. "
+                    Text("The \(tradition.pitchSetLabel.lowercased()) list is the raga list for now; \(tradition.label) pitch systems come later. "
                          + "Syllables are edited on swara.studio for now.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -94,7 +94,7 @@ struct NewTranscriptionSheet: View {
                     ForEach(Instrument.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 #if os(macOS)
-                LabeledContent("Sa (Hz)") {
+                LabeledContent("\(tradition.tonicLabel) (Hz)") {
                     HStack {
                         if canEstimateSa {
                             Toggle("Estimate from the recording", isOn: $estimateSa).fixedSize()

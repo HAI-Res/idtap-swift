@@ -107,4 +107,14 @@ final class TraditionTests: XCTestCase {
         let p = piece([T.silence("s1")], system: .object(["phonology": .string("x-unknown")]))
         XCTAssertNil(p.tradition)
     }
+
+    /// The raga and Sa fields take each tradition's own words.
+    func testPitchLabelsFollowTradition() {
+        XCTAssertEqual(Tradition.hindustani.pitchSetLabel, "Raga")
+        XCTAssertEqual(Tradition.hindustani.tonicLabel, "Sa")
+        XCTAssertEqual(Tradition.cantonese.pitchSetLabel, "Scale")
+        XCTAssertEqual(Tradition.cantonese.tonicLabel, "Tonic")
+        XCTAssertEqual(Tradition.kurmanji.pitchSetLabel, "Maqam")
+        XCTAssertEqual(Tradition.kurmanji.tonicLabel, "Tonic")
+    }
 }
