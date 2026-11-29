@@ -65,6 +65,8 @@ public struct TimelineConfiguration {
     /// Draw: free trajectory ends a drag can pull the next trajectory from.
     public var strokeAnchors: [SIMDPoint] = []
     public var onAnchoredStroke: ((SIMDPoint, [(time: Double, logFreq: Double)]) -> Void)? = nil
+    /// Escape with the canvas focused.
+    public var onEscape: (() -> Void)? = nil
     /// A double-click on a trajectory's line: (trajectory, time, log2 frequency).
     public var onTrajectoryDoubleClick: ((DisplayTrajectory, Double, Double) -> Void)? = nil
     /// Highlight Trajs: ids of the trajectories being played, drawn in the playing colour.
@@ -215,6 +217,7 @@ public struct TimelineRepresentable {
         view.onFreehandStroke = c.onFreehandStroke
         if view.strokeAnchors != c.strokeAnchors { view.strokeAnchors = c.strokeAnchors }
         view.onAnchoredStroke = c.onAnchoredStroke
+        view.onEscape = c.onEscape
         view.onTrajectoryDoubleClick = c.onTrajectoryDoubleClick
         view.timeGuideSnap = c.timeGuideSnap
         view.onHandleDragEnd = onHandleDragEnd

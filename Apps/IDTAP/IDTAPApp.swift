@@ -224,7 +224,7 @@ struct EditorCommands: Commands {
                 Toggle("New Trajectories End with a Dampen", isOn: Binding(get: { d.drawDampen }, set: { d.drawDampen = $0 }))
             }
             Divider()
-            Button("Escape: Clear Selection, Back to Select") { TextFocus.route(text: { $0.cancelOperation(nil) }) { document?.escapeKey() } }
+            Button("Escape: Clear Selection, Back to Select") { TextFocus.escape { document?.escapeKey() } }
                 .keyboardShortcut(.escape, modifiers: [])
         }
         CommandMenu("Transport") {
@@ -1173,6 +1173,87 @@ struct RootView: View {
         check(doc.undoTitle == "Undo Draw from an end", "one undo step (\(doc.undoTitle))")
         doc.undo(); doc.undo(); try? await Task.sleep(for: .milliseconds(200))
         check(sounding() == n0, "⌘Z twice takes both back")
+    }
+
+    /// IDTAP_ESCAPE_TEST=1 (#22): Escape leaves every mode for Select with nothing pending, by
+    /// both ways a key press can take: the menu's key equivalent (sent to the main menu as the
+    /// app does when frontmost) and the canvas's own keyDown. In a text field the first Escape
+    /// cancels the edit and hands the keys back to the canvas; the second leaves the mode.
+    @MainActor static func escapeTest(doc: DocumentSession) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("escape: \(cond ? "ok  " : "FAIL") \(step)") }
+        try? await Task.sleep(for: .seconds(1))
+        guard let nsw = NSApplication.shared.windows.first(where: { $0.contentView != nil }), let content = nsw.contentView,
+              let p = doc.piece else { log("escape: no window or piece"); exit(2) }
+        func find(_ v: NSView) -> IDTAPCanvas.TimelineView? {
+            (v as? IDTAPCanvas.TimelineView) ?? v.subviews.lazy.compactMap(find).first
+        }
+        guard let canvas = find(content) else { log("escape: no canvas"); exit(2) }
+        func escEvent() -> NSEvent? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: nsw.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                             isARepeat: false, keyCode: 53)
+        }
+        /// The menu's path. The menu bar sends Escape to "Escape: Clear Selection, Back to Select"
+        /// only while the app is in front (this check runs in the background, where the window
+        /// is never key), so check that the item has the key, then run its action on this window.
+        let menuHasEscape = !(NSApp.mainMenu.map { escItems($0, "") } ?? []).isEmpty
+        func menuEscape() async -> Bool {
+            TextFocus.escape(in: nsw) { doc.escapeKey() }
+            try? await Task.sleep(for: .milliseconds(150))
+            return menuHasEscape
+        }
+        /// The canvas's path: the key delivered to the focused canvas.
+        func canvasEscape() async {
+            nsw.makeFirstResponder(canvas); if let e = escEvent() { NSApp.sendEvent(e) }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        func escItems(_ m: NSMenu, _ path: String) -> [String] {
+            m.items.flatMap { i -> [String] in
+                (i.keyEquivalent == "\u{1b}" ? ["\(path)\(i.title) (mods \(i.keyEquivalentModifierMask.rawValue), enabled \(i.isEnabled))"] : [])
+                    + (i.submenu.map { escItems($0, path + i.title + " ▸ ") } ?? [])
+            }
+        }
+        log("escape: menu items on Escape: \(NSApp.mainMenu.map { escItems($0, "") } ?? []); window key \(nsw.isKeyWindow)")
+        let t = p.duration * 0.37, lf = (p.pitchLimits.lowerBound + p.pitchLimits.upperBound) / 2
+        func pendingDot() { doc.editMode = .draw; doc.drawStyle = .dots; doc.backgroundClick(time: t, logFreq: lf) }
+
+        pendingDot()
+        let had = doc.pendingPoints.count
+        let viaMenu = await menuEscape()
+        check("Draw, menu Escape: the dot is dropped and it's Select (menu took it \(viaMenu), \(had) → \(doc.pendingPoints.count) dots, \(doc.editMode.rawValue))",
+              viaMenu && had == 1 && doc.pendingPoints.isEmpty && doc.editMode == .select)
+        pendingDot()
+        await canvasEscape()
+        check("Draw, Escape on the canvas: the same (\(doc.pendingPoints.count) dots, \(doc.editMode.rawValue))",
+              doc.pendingPoints.isEmpty && doc.editMode == .select)
+        for mode in [DocumentSession.EditMode.phraseDivisions, .chikaris, .meter] {
+            doc.editMode = mode
+            let m = await menuEscape()
+            check("\(mode.rawValue): Escape goes back to Select (menu \(m), \(doc.editMode.rawValue))", m && doc.editMode == .select)
+        }
+        if let first = p.display.trajectories.first(where: { !$0.isSilent }) {
+            doc.selectTrajectory(first.id, extend: false)
+            doc.editSelected()
+            await canvasEscape()
+            check("Select: Escape clears the selection and ends edit (\(doc.selection.count) selected, editing \(doc.editingTrajectoryID ?? "none"))",
+                  doc.selection.isEmpty && doc.editingTrajectoryID == nil)
+        }
+        // A text field: the first Escape cancels and gives the keys back; the second leaves Draw.
+        let field = NSTextField(frame: CGRect(x: 10, y: 10, width: 200, height: 24))
+        content.addSubview(field)
+        pendingDot()
+        nsw.makeFirstResponder(field)
+        let inField = nsw.firstResponder is NSTextView
+        _ = await menuEscape()
+        check("in a text field, the first Escape leaves the field for the canvas and keeps Draw (field had focus \(inField), now \(type(of: nsw.firstResponder!)), \(doc.editMode.rawValue))",
+              inField && nsw.firstResponder === canvas && doc.editMode == .draw)
+        _ = await menuEscape()
+        check("the second Escape leaves Draw and drops the dot (\(doc.pendingPoints.count) dots, \(doc.editMode.rawValue))",
+              doc.pendingPoints.isEmpty && doc.editMode == .select)
+        field.removeFromSuperview()
+        exit(ok ? 0 : 1)
     }
 
     @MainActor static func drawTest(doc: DocumentSession) async {
@@ -2407,6 +2488,8 @@ struct RootView: View {
             // Multiple with few dots (a level one a Fixed note); a click draws nothing. A clicked
             // trajectory takes a picked shape. Exit 0 if all held.
             if env["IDTAP_DRAW_TEST"] != nil { await Self.drawTest(doc: doc) }
+            // IDTAP_ESCAPE_TEST=1 (#22): see escapeTest.
+            if env["IDTAP_ESCAPE_TEST"] != nil { await Self.escapeTest(doc: doc) }
             // IDTAP_FIT_TEST=1: the editor bar's fit buttons. Fit time with nothing selected shows
             // the whole piece; with one trajectory selected, about that trajectory; fit pitch
             // brackets the notes. Exit 0 if all three hold.

@@ -96,6 +96,7 @@ struct TimelineHost: View {
         // Draw: drag from a free end dot to draw the next trajectory from it.
         c.strokeAnchors = document.drawAnchors
         if !c.strokeAnchors.isEmpty { c.onAnchoredStroke = { [document] a, pts in document.commitStroke(from: a, pts) } }
+        c.onEscape = { [document] in document.escapeKey() }
         // Select: a double-click on a line cuts it in two there and edits the new dot.
         if document.isEditable && document.editMode == .select {
             c.onTrajectoryDoubleClick = { [document] traj, t, _ in document.splitTrajectory(traj.id, at: t) }
