@@ -2,8 +2,8 @@ import SwiftUI
 import IDTAPCanvas
 import IDTAPCore
 
-/// The editor: an upper row with the renderer on the left and the 240-pt control box on the
-/// right; the 200-pt controls panel above the 100-pt player bar at the bottom. Navigation
+/// The editor: the control bar (transport, position, panels) across the top, the editor bar and
+/// the timeline below it, and the controls panel at the bottom when one is open. Navigation
 /// (library, web app, account) lives in the Mac menu bar, and the window title names the piece,
 /// so there is no in-window nav strip.
 struct EditorScreen: View {
@@ -13,8 +13,6 @@ struct EditorScreen: View {
     @State private var controlsShown = false
     @Environment(AppModel.self) private var app
     @State private var newTrackTitle = ""
-    @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
-
     @AppStorage(ChromeMode.storageKey) private var chromeMode = ChromeMode.defaultValue
     /// The window's own scheme (the Mac's Appearance), read outside the override below so
     /// Match System follows it.
@@ -22,25 +20,20 @@ struct EditorScreen: View {
 
     var body: some View {
         let _ = PerfBodies.hit("EditorScreen")
-        // Keyed on the look and mode: WebTheme's colours are read when views are built, so a
-        // change rebuilds the editor's chrome (the timeline keeps its state in the document).
-        _ = (appearance, chromeMode)
+        // Keyed on the mode: WebTheme's colours are read when views are built, so a change
+        // rebuilds the editor's chrome (the timeline keeps its state in the document).
+        _ = chromeMode
         // Match System: the Mac's appearance is cached; a change of scheme refreshes it.
         if (systemScheme == .light) != SettingsCache.shared.systemIsLight { SettingsCache.shared.refresh() }
         return content
-            .environment(\.colorScheme, WebTheme.isMac ? WebTheme.colorScheme : .dark)
-            .id("\(BarAppearance.current.rawValue)-\(WebTheme.isLight)")
+            .environment(\.colorScheme, WebTheme.colorScheme)
+            .id("chrome-\(WebTheme.isLight)")
     }
-
-    private var isMac: Bool { _ = appearance; return BarAppearance.current == .mac }
 
     private var content: some View {
         VStack(spacing: 0) {
-            // Mac look: Logic's control bar at the top (transport, position display, panels)
-            // instead of the web's player at the bottom.
-            if isMac {
-                ControlBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
-            }
+            // Logic's control bar at the top: transport, position display, panels.
+            ControlBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
             rendererArea
                 .frame(maxHeight: .infinity)
             if controlsShown {
@@ -53,10 +46,6 @@ struct EditorScreen: View {
                 if let mode = ProcessInfo.processInfo.environment["IDTAP_PANEL"] { controlsMode = mode; controlsShown = true }
             }
             #endif
-            if !isMac {
-                PlayerBar(document: document, controlsMode: $controlsMode, controlsShown: $controlsShown)
-                    .frame(height: WebTheme.playerHeight)
-            }
         }
         .background(WebTheme.black)
         .font(WebTheme.font())

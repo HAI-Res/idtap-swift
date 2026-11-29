@@ -2,49 +2,34 @@ import SwiftUI
 import IDTAPCanvas
 import IDTAPCore
 
-/// How the editor looks: the web editor's (dark green tiles, Avenir, the player at the bottom)
-/// or a Mac / Logic Pro style (grey, system font, blue for what is on, the control bar at the
-/// top). Settings ▸ Look, or the editor bar's View menu, switch it.
-enum BarAppearance: String, CaseIterable, Identifiable {
-    case web, mac
-    static let storageKey = "studio.swara.idtap.barAppearance"
-    /// The Mac look is the default.
-    static let defaultValue = BarAppearance.mac
-    /// The current look (IDTAP_BAR_APPEARANCE=web|mac overrides it for scripted snapshots).
-    /// Cached (SettingsCache): it is read on every colour lookup.
-    static var current: BarAppearance { SettingsCache.shared.barAppearance }
-    var id: String { rawValue }
-    var title: String { self == .web ? "swara.studio" : "Mac (Logic-style)" }
-}
-
-/// Colours, fonts and shapes for one appearance.
+/// Colours, fonts and shapes for the editor's bars (a Logic Pro style: grey, the system font,
+/// blue for what is on), in dark or light mode.
 struct BarTheme {
-    let mac: Bool
-    init(_ a: BarAppearance) { mac = a == .mac }
+    static let current = BarTheme()
 
     /// Logic's "on" blue.
     static let logicBlue = Color(red: 0.04, green: 0.52, blue: 1.0)
 
-    private var light: Bool { mac && WebTheme.isLight }
+    private var light: Bool { WebTheme.isLight }
     private func g(_ dark: Double, _ lightValue: Double) -> Color { Color(white: light ? lightValue : dark) }
 
-    var background: Color { mac ? g(0.16, 0.90) : WebTheme.panel }
-    var control: Color { mac ? g(0.26, 0.99) : WebTheme.panel }
-    var controlHover: Color { mac ? g(0.32, 0.93) : Color(red: 0x30 / 255, green: 0x3a / 255, blue: 0x32 / 255) }
-    var active: Color { mac ? Self.logicBlue : WebTheme.tileSelected }
-    var border: Color { mac ? (light ? Color(white: 0.76) : Color.clear) : Color(white: 0.55) }
-    var activeBorder: Color { mac ? Color.clear : Color(white: 0.9) }
-    var text: Color { mac ? g(0.92, 0.12) : .white }
-    var secondary: Color { mac ? g(0.62, 0.42) : WebTheme.secondaryText }
-    var divider: Color { mac ? g(0.30, 0.72) : Color(white: 0.35) }
+    var background: Color { g(0.16, 0.90) }
+    var control: Color { g(0.26, 0.99) }
+    var controlHover: Color { g(0.32, 0.93) }
+    var active: Color { Self.logicBlue }
+    var border: Color { light ? Color(white: 0.76) : Color.clear }
+    var activeBorder: Color { Color.clear }
+    var text: Color { g(0.92, 0.12) }
+    var secondary: Color { g(0.62, 0.42) }
+    var divider: Color { g(0.30, 0.72) }
     /// The zoom sliders' track and fill.
-    var sliderTrack: Color { mac ? g(0.09, 0.80) : Color(white: 0.1) }
-    var sliderFill: Color { mac ? g(0.55, 0.45) : Color(white: 0.7) }
-    var corner: CGFloat { mac ? 5 : 0 }
-    var height: CGFloat { mac ? 36 : WebTheme.modeTileSize + 4 }
-    var controlHeight: CGFloat { mac ? 22 : WebTheme.modeTileSize - 4 }
+    var sliderTrack: Color { g(0.09, 0.80) }
+    var sliderFill: Color { g(0.55, 0.45) }
+    var corner: CGFloat { 5 }
+    var height: CGFloat { 36 }
+    var controlHeight: CGFloat { 22 }
     func font(_ size: CGFloat = 12, weight: Font.Weight = .regular) -> Font {
-        mac ? .system(size: size, weight: weight) : WebTheme.font(size + 0.5, weight: weight)
+        .system(size: size, weight: weight)
     }
 }
 
@@ -58,17 +43,17 @@ struct EditorBar: View, Equatable {
     /// something it shows changes. Without this, every re-render of the editor screen (one
     /// per dot-drag frame) re-rendered the whole bar, ~40 buttons (issue #9).
     nonisolated static func == (a: EditorBar, b: EditorBar) -> Bool { a.document === b.document }
-    @AppStorage(BarAppearance.storageKey) private var appearance = BarAppearance.defaultValue
+    @AppStorage(ChromeMode.storageKey) private var chromeMode = ChromeMode.defaultValue
     @State private var renamingTrack = false
     @State private var trackTitle = ""
     /// What Snap turns back on after it was switched off.
     @AppStorage("studio.swara.idtap.snapChoice") private var lastSnap = SnapChoice.sargam.rawValue
 
-    /// IDTAP_BAR_APPEARANCE=web|mac overrides the setting for scripted snapshots.
-    private var theme: BarTheme { _ = appearance; return BarTheme(BarAppearance.current) }
+    private var theme: BarTheme { _ = chromeMode; return BarTheme.current }
 
-    /// Narrow windows drop words before controls: 0 = everything; 1 = tools by icon (the
-    /// current one still named in the Mac look) and no status text; 2 = also no "Drag:"
+    /// Narrow windows drop words before controls: 0 = everything; then the status text goes,
+    /// keeping the tool names; 1 = tools by icon (the
+    /// current one still named) and no status text; 2 = also no "Drag:"
     /// caption and shorter sliders ("Snap" always keeps its name); 3 = also no zoom sliders (pinch and the corner
     /// boxes still zoom) and the selection without its "Trajectory:" caption.
     var body: some View {
@@ -76,7 +61,7 @@ struct EditorBar: View, Equatable {
         // Not ViewThatFits: it re-created all four rows on every layout pass, which ran on
         // every hover, drag frame and zoom step (issue #9). FirstFit keeps them alive.
         FirstFit {
-            row(0); row(1); row(2); row(3)
+            row(0); row(1); row(2); row(3); row(4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .clipped()
@@ -87,18 +72,21 @@ struct EditorBar: View, Equatable {
         .font(theme.font())
     }
 
-    private func row(_ level: Int) -> some View {
-        HStack(spacing: 8) {
+    private func row(_ step: Int) -> some View {
+        // Step 1 drops the status text but keeps the tool names (#23); from step 2 on, the
+        // levels described above (level 1 = step 2 …).
+        let level = max(0, step - 1)
+        return HStack(spacing: 8) {
             selectionMenu(captioned: level < 3)
             divider
             HStack(spacing: 4) { editMenu; functionsMenu; viewMenu }
             divider
-            tools(named: level == 0)
+            tools(named: step <= 1)
             ShapeControl(document: document, theme: theme, named: level < 2, shapes: drawableShapes)
             if document.editMode == .draw { drawControls }
             trackAndString
             Spacer(minLength: 6)
-            if level == 0 { status } else { unsavedDot }
+            if step == 0 { status } else { unsavedDot }
             divider
             snap(captioned: true)
             dragMode(captioned: level < 2)
@@ -209,25 +197,22 @@ struct EditorBar: View, Equatable {
             Toggle("Meter", isOn: $document.showMeter)
             Divider()
             Toggle("Follow Playhead", isOn: $document.followPlayhead)
-            Divider()
-            Picker("Look", selection: $appearance) {
-                ForEach(BarAppearance.allCases) { Text($0.title).tag($0) }
-            }
         } label: { Text("View") }
-        .tip("What the timeline shows, and this bar's look")
+        .tip("What the timeline shows")
     }
 
     // MARK: Tools (the mode tiles)
 
     private func tools(named: Bool) -> some View {
-        HStack(spacing: theme.mac ? 2 : 0) {
+        HStack(spacing: 2) {
             ForEach(Array(ModeRow.modes.enumerated()), id: \.offset) { i, info in
                 let on = document.editMode == info.mode
                 BarButton(theme: theme, on: on, action: { document.editMode = info.mode }) {
                     HStack(spacing: 4) {
                         Image(systemName: info.symbol).font(.system(size: 11, weight: .medium))
-                        // The web look names every tool; the Mac look names only the current one.
-                        if (named && !theme.mac) || on { Text(info.name).lineLimit(1) }
+                        // Every tool named when the bar has room (from the swara.studio look, #23);
+                        // otherwise only the current one.
+                        if named || on { Text(info.name).lineLimit(1) }
                     }
                 }
                 .tip("\(info.name): \(info.help)  (⌘\(i + 1))")
