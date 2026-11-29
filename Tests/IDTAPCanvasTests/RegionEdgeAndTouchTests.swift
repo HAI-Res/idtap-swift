@@ -26,6 +26,9 @@ final class RegionEdgeAndTouchTests: XCTestCase {
         XCTAssertEqual(view.regionEdge(at: CGPoint(x: 200, y: 100)), .lower)
         XCTAssertEqual(view.regionEdge(at: CGPoint(x: 205, y: 100)), .lower)
         XCTAssertEqual(view.regionEdge(at: CGPoint(x: 598, y: 100)), .upper)
+        XCTAssertEqual(view.regionEdge(at: CGPoint(x: 611, y: 100)), .upper, "12 pt either side")
+        XCTAssertEqual(view.regionEdge(at: CGPoint(x: 189, y: 100)), .lower)
+        XCTAssertNil(view.regionEdge(at: CGPoint(x: 614, y: 100)))
         XCTAssertNil(view.regionEdge(at: CGPoint(x: 400, y: 100)), "the middle is not an edge")
         XCTAssertNil(view.regionEdge(at: CGPoint(x: 900, y: 100)))
         // With no region, or no callback, nothing is grabbable.
