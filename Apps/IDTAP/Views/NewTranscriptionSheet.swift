@@ -228,6 +228,14 @@ struct NewTranscriptionSheet: View {
         .task { ragaNames = await model.ragaNames() }
         #if os(macOS)
         .onAppear {
+            // New Transcription from the Recordings library: that recording, chosen.
+            if let preset = window.newTranscriptionRecording {
+                window.newTranscriptionRecording = nil
+                switch preset {
+                case .file(let url): useRecording(url)
+                case .server(let r): chooseServer(r)
+                }
+            }
             // File ▸ Transcribe Recording…: the model box ticked, a vocal instrument, and the file panel up.
             if window.newTranscriptionWithModel {
                 window.newTranscriptionWithModel = false
@@ -374,6 +382,13 @@ struct NewTranscriptionSheet: View {
     private func chooseRecording() {
         #if os(macOS)
         guard let url = RecordingPicker.choose() else { return }
+        useRecording(url)
+        #endif
+    }
+
+    /// A recording file from this Mac (the file panel, or the Recordings library).
+    private func useRecording(_ url: URL) {
+        #if os(macOS)
         // The title follows the recording while it is still the previous one's name (or empty), so
         // changing the file can't leave a transcription named after a different recording.
         let previous = recording?.deletingPathExtension().lastPathComponent ?? serverRecording?.title
