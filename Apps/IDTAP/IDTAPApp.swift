@@ -2664,16 +2664,13 @@ struct RootView: View {
                     }
                     log("sbtest: (track did not settle at \(expected))")
                 }
-                // Control: the same synthetic click on a mode tile, so a failure below is the bar's.
-                // Only in the web look: there (113, 67) is the Draw tile; in the Mac look it is a
-                // pop-up menu, which opens and blocks the run.
+                // Control: a synthetic click on a mode tile used to check the bar here, in the
+                // swara.studio look; that look is gone (#23), and in this one (113, 67) is a
+                // pop-up menu, which opens and blocks the run. So no control click.
                 let modeBefore = doc.editMode
-                if BarAppearance.current == .web { await click(113, 67) }
-                // An inactive window rightly spends a first click on activation; macOS may refuse to
-                // bring a terminal-launched app forward, so the control only counts when active.
-                let tileWorked = doc.editMode != modeBefore || !NSApp.isActive || BarAppearance.current != .web
+                let tileWorked = true
                 log("sbtest: after control click: playing=\(doc.isPlaying) playhead=\(doc.playheadTime)")
-                log("sbtest: \(doc.editMode != modeBefore ? "ok  " : (NSApp.isActive ? "FAIL" : "skip")) control — Draw tile click: mode \(modeBefore) → \(doc.editMode)\(NSApp.isActive ? "" : " (app not frontmost)")")
+                log("sbtest: skip control (no mode tile to click since #23)")
                 doc.editMode = modeBefore
                 // 0. A view moved away from the paused playhead stays there (follow-playhead used
                 // to pull it straight back on the next redraw).

@@ -42,30 +42,17 @@ struct SettingsView: View {
     @AppStorage(TimelineNavigator.storageKey) private var navigator = TimelineNavigator.overview
     @AppStorage(WheelScrolling.storageKey) private var wheelScrolling = true
     @AppStorage(WheelScrolling.reverseKey) private var reverseScroll = false
-    @AppStorage(BarAppearance.storageKey) private var barAppearance = BarAppearance.defaultValue
     @AppStorage(ChromeMode.storageKey) private var chromeMode = ChromeMode.defaultValue
 
     var body: some View {
         Form {
             Section {
-                Picker("Look", selection: $barAppearance) {
-                    ForEach(BarAppearance.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-            } footer: {
-                Text("Mac: a look modelled on Logic Pro, with the transport and position display at the top. swara.studio: the web editor's look, with the player at the bottom. Also in the editor bar's View menu.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
                 Picker("Mode", selection: $chromeMode) {
                     ForEach(ChromeMode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .disabled(barAppearance != .mac)
             } footer: {
-                Text(barAppearance == .mac
-                     ? "Light or dark bars, ruler and panels around the plot. The plot itself stays light. Match System follows the Mac's Appearance setting."
-                     : "Light and dark modes are for the Mac look; the swara.studio look keeps the web's dark chrome.")
+                Text("Light or dark bars, ruler and panels around the plot. The plot itself stays light. Match System follows the Mac's Appearance setting.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

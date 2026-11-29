@@ -1,50 +1,48 @@
 import SwiftUI
 import IDTAPCanvas
 
-/// The editor's chrome in one of two looks (Settings ▸ Look): the web app's, taken from its
-/// stylesheets (black chrome, the #202621 panels with white text, lightgrey-bordered tiles,
-/// Avenir), or the Mac look modelled on Logic Pro (neutral greys, the system font, blue for
-/// what is on). The plot itself (aliceblue, tan axes) is the same in both. Views that use
-/// these are rebuilt when the look changes (EditorScreen keys its content on it).
+/// The editor's chrome: one look, modelled on Logic Pro (neutral greys, the system font, blue
+/// for what is on), in dark or light mode (Settings ▸ Mode). Until #23 there was also a
+/// swara.studio look (the web editor's green panels and Avenir); it was merged into this one.
+/// The plot itself (aliceblue) is the web editor's. Views that use these are rebuilt when the
+/// mode changes (EditorScreen keys its content on it).
 enum WebTheme {
-    static var isMac: Bool { BarAppearance.current == .mac }
-    /// The Mac look in its light mode (Settings ▸ Mode). The web look is always dark.
-    static var isLight: Bool { isMac && ChromeMode.current.isLight }
+    /// Light mode (Settings ▸ Mode).
+    static var isLight: Bool { ChromeMode.current.isLight }
 
-    /// A grey for the Mac look: `dark` in dark mode, `light` in light mode.
+    /// A grey: `dark` in dark mode, `light` in light mode.
     static func g(_ dark: Double, _ light: Double) -> Color { Color(white: isLight ? light : dark) }
 
-    static var black: Color { isMac ? g(0.12, 0.84) : .black }
-    static var panel: Color { isMac ? g(0.17, 0.93) : Color(red: 0x20 / 255, green: 0x26 / 255, blue: 0x21 / 255) } // #202621
-    /// The editor accent (playhead, drag handles, selection): #E06C00 in both looks, so the
-    /// plot's "where you are / what you hold" colour does not change.
+    static var black: Color { g(0.12, 0.84) }
+    static var panel: Color { g(0.17, 0.93) }
+    /// The editor accent (playhead, drag handles, selection): #E06C00, the web editor's.
     static let accent = Color(red: 0xe0 / 255, green: 0x6c / 255, blue: 0x00 / 255)
-    static var tileSelected: Color { isMac ? g(0.30, 0.78) : Color(red: 0x40 / 255, green: 0x4d / 255, blue: 0x43 / 255) } // #404d43
-    static var progressTrack: Color { isMac ? g(0.22, 0.80) : Color(red: 0x24 / 255, green: 0x24 / 255, blue: 0x24 / 255) } // #242424
-    static var button: Color { isMac ? g(0.30, 0.99) : Color(red: 0x9c / 255, green: 0x9c / 255, blue: 0x9c / 255) } // scrollDragColor
-    static var buttonHover: Color { isMac ? g(0.36, 0.90) : Color(red: 0xaa / 255, green: 0xaa / 255, blue: 0xaa / 255) }
-    static var buttonText: Color { isMac ? g(0.92, 0.12) : .black }
+    static var tileSelected: Color { g(0.30, 0.78) }
+    static var progressTrack: Color { g(0.22, 0.80) }
+    static var button: Color { g(0.30, 0.99) }
+    static var buttonHover: Color { g(0.36, 0.90) }
+    static var buttonText: Color { g(0.92, 0.12) }
     static let axisBackground = Color(red: 0xf0 / 255, green: 0xf0 / 255, blue: 0xf0 / 255) // #f0f0f0
     static let cornerBox = Color(red: 0.83, green: 0.83, blue: 0.83)                        // lightgray
-    static var text: Color { isMac ? g(0.92, 0.10) : .white }
-    static var secondaryText: Color { isMac ? g(0.62, 0.40) : Color(white: 0.75) }
+    static var text: Color { g(0.92, 0.10) }
+    static var secondaryText: Color { g(0.62, 0.40) }
     /// Thin lines between panels.
-    static var hairline: Color { isMac ? g(0.28, 0.74) : Color(white: 0.3) }
+    static var hairline: Color { g(0.28, 0.74) }
 
-    // The Mac look's chrome around the plot.
+    // The chrome around the plot.
     /// The control bar across the top.
     static var controlBar: Color { g(0.13, 0.86) }
-    /// The ruler's +/− corner boxes (the web: lightgrey).
-    static var corner: Color { isMac ? g(0.19, 0.86) : cornerBox }
-    static var cornerText: Color { isMac ? g(0.80, 0.25) : .black }
+    /// The ruler's +/− corner boxes.
+    static var corner: Color { g(0.19, 0.86) }
+    static var cornerText: Color { g(0.80, 0.25) }
     /// The scroll bars beside the plot.
-    static var scrollTrack: Color { isMac ? g(0.20, 0.86) : Color(white: 0.86) }
-    static var scrollArrow: Color { isMac ? g(0.75, 0.25) : Color(white: 0.25) }
-    static var scrollThumb: Double { isMac && !isLight ? 0.45 : 0.55 }
-    static var scrollThumbHeld: Double { isMac && !isLight ? 0.58 : 0.42 }
+    static var scrollTrack: Color { g(0.20, 0.86) }
+    static var scrollArrow: Color { g(0.75, 0.25) }
+    static var scrollThumb: Double { isLight ? 0.55 : 0.45 }
+    static var scrollThumbHeld: Double { isLight ? 0.42 : 0.58 }
     /// Checkbox outline and fill, and the tick on the fill.
-    static var checkStroke: Color { isMac ? g(0.83, 0.45) : Color(white: 0.83) }
-    static var checkFill: Color { isMac ? g(0.85, 0.22) : Color(white: 0.85) }
+    static var checkStroke: Color { g(0.83, 0.45) }
+    static var checkFill: Color { g(0.85, 0.22) }
     static var checkMark: Color { isLight ? .white : .black }
     /// Tint for SwiftUI controls on the panels.
     static var controlTint: Color { isLight ? Color(white: 0.3) : Color(white: 0.85) }
@@ -52,24 +50,22 @@ enum WebTheme {
     static var colorScheme: ColorScheme { isLight ? .light : .dark }
 
     static let modeTileSize: CGFloat = 30
-    static let playerHeight: CGFloat = 100
     static let controlsHeight: CGFloat = 200
     /// The Mix panel is taller: its channel strips need room for a fader.
     static let mixerHeight: CGFloat = 340
     static let axisThickness: CGFloat = 20
     static let scrollBar: CGFloat = 20
 
-    /// The pitch axis's style: the web's tan with black labels, or the Mac look's grey.
+    /// The pitch axis's style: grey (the web editor's is tan with black labels).
     static func pitchAxisStyle() -> CanvasStyle {
         var s = canvasStyle()
-        guard isMac else { return s }
         s.pitchAxisBackground = CGColor(gray: isLight ? 0.88 : 0.15, alpha: 1)
         s.axisColor = CGColor(gray: isLight ? 0.2 : 0.82, alpha: 1)
         return s
     }
 
     static func font(_ size: CGFloat = 13, weight: Font.Weight = .regular) -> Font {
-        isMac ? .system(size: size - 1, weight: weight) : .custom("Avenir", size: size).weight(weight)
+        .system(size: size - 1, weight: weight)
     }
 
     /// Canvas colours as the web editor's defaults (EditorComponent data()).
@@ -89,8 +85,8 @@ enum WebTheme {
         s.phraseDivisionColor = CGColor(gray: 0.2, alpha: 1)
         s.sectionStartColor = CGColor(gray: 0, alpha: 1)
         s.pitchAxisBackground = CGColor(red: 0xc4 / 255, green: 0xb1 / 255, blue: 0x8b / 255, alpha: 1)  // tan
-        // The Mac look: divisions as soft bands, not solid rules that look like trajectories.
-        s.softPhraseDivisions = isMac
+        // Divisions as soft bands, not solid rules that look like trajectories.
+        s.softPhraseDivisions = true
         s.trackColors = trackPalette.map { CGColor.idtapHex($0) }
         s.selectedTrackColors = selectedTrackPalette.map { CGColor.idtapHex($0) }
         return s
@@ -165,7 +161,7 @@ struct WebButtonStyle: ButtonStyle {
     }
 }
 
-/// Light or dark, for the Mac look's chrome (the plot stays light either way). Settings ▸ Mode.
+/// Light or dark, for the editor's chrome (the plot stays light either way). Settings ▸ Mode.
 enum ChromeMode: String, CaseIterable, Identifiable {
     case dark, light, system
     static let storageKey = "studio.swara.idtap.chromeMode"
@@ -191,11 +187,10 @@ enum ChromeMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// The look, the mode and the Mac's appearance, read once and refreshed when they change,
+/// The mode and the Mac's appearance, read once and refreshed when they change,
 /// instead of on every colour lookup.
 final class SettingsCache: @unchecked Sendable {
     static let shared = SettingsCache()
-    private(set) var barAppearance = BarAppearance.defaultValue
     private(set) var chromeMode = ChromeMode.defaultValue
     private(set) var systemIsLight = false
     private let env = ProcessInfo.processInfo.environment
@@ -216,8 +211,6 @@ final class SettingsCache: @unchecked Sendable {
 
     func refresh() {
         let d = UserDefaults.standard
-        barAppearance = env["IDTAP_BAR_APPEARANCE"].flatMap(BarAppearance.init)
-            ?? d.string(forKey: BarAppearance.storageKey).flatMap(BarAppearance.init) ?? BarAppearance.defaultValue
         chromeMode = env["IDTAP_CHROME"].flatMap(ChromeMode.init)
             ?? d.string(forKey: ChromeMode.storageKey).flatMap(ChromeMode.init) ?? ChromeMode.defaultValue
         #if os(macOS)

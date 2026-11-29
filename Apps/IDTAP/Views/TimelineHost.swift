@@ -133,15 +133,15 @@ struct TimelineHost: View {
                 TimeAxisRepresentable(viewport: document.viewport, style: style,
                                       labels: document.piece?.display.markers.filter { $0.kind == .phraseDivision } ?? [],
                                       timeOffset: document.showRealTime ? (document.piece?.excerpt?.start ?? 0) : 0,
-                                      // The Mac ruler keeps a switched-off loop as a grey cycle bar.
-                                      region: WebTheme.isMac && document.loopEnd > document.loopStart
+                                      // The ruler keeps a switched-off loop as a grey cycle bar.
+                                      region: document.loopEnd > document.loopStart
                                           ? (document.loopStart, document.loopEnd) : document.loopRegion,
                                       phraseStarts: phraseStarts,
                                       phrasesEnd: document.piece?.duration ?? 0,
                                       phraseDivisionColor: style.trackColors[document.editingTrack % style.trackColors.count],
-                                      macRuler: WebTheme.isMac,
+                                      macRuler: true,
                                       rulerLight: WebTheme.isLight,
-                                      playheadTime: WebTheme.isMac ? document.playheadTime : nil,
+                                      playheadTime: document.playheadTime,
                                       regionActive: document.loopEnabled,
                                       onScrub: { t in document.seek(to: t) },
                                       onRegionChange: { r in document.regionChanged(r) },

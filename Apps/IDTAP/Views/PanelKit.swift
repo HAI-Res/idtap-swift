@@ -6,9 +6,9 @@ import SwiftUI
 
 /// The card colours: a step lighter than the panel in dark mode, white on light.
 enum PanelTheme {
-    static var card: Color { WebTheme.isMac ? WebTheme.g(0.215, 0.985) : Color(white: 0.17) }
-    static var cardBorder: Color { WebTheme.isMac ? WebTheme.g(0.30, 0.80) : Color(white: 0.32) }
-    static var header: Color { WebTheme.isMac ? WebTheme.g(0.75, 0.30) : Color(white: 0.8) }
+    static var card: Color { WebTheme.g(0.215, 0.985) }
+    static var cardBorder: Color { WebTheme.g(0.30, 0.80) }
+    static var header: Color { WebTheme.g(0.75, 0.30) }
     /// The height a card may use inside the panel.
     static var cardHeight: CGFloat { WebTheme.controlsHeight - 20 }
 }

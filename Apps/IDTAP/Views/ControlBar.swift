@@ -2,8 +2,7 @@ import SwiftUI
 import IDTAPCore
 import IDTAPCanvas
 
-/// Band 1 of the Logic-inspired layout (the Mac look): the control bar across the top of the
-/// editor, in place of the web's player at the bottom.
+/// Band 1 of the Logic-inspired layout: the control bar across the top of the editor.
 ///
 ///     [Mix][Display][Tuning][Labels][Meter][Stack][…]   ⏪ ⏩ ■ ▶ 🔁
 ///     ┌ 0:12.3 │ 3 · 5 │ 120 │ Yaman ┐   🎵 metronome  ━━ volume   Save
@@ -13,7 +12,7 @@ struct ControlBar: View {
     @Bindable var document: DocumentSession
     @Binding var controlsMode: String
     @Binding var controlsShown: Bool
-    private let theme = BarTheme(.mac)
+    private let theme = BarTheme.current
     @Environment(\.openWindow) private var openWindow
     @State private var metronomeOpen = false
 

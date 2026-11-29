@@ -236,7 +236,7 @@ struct ShapeTile: View {
             ctx.stroke(path, with: .color(WebTheme.text), lineWidth: 1.5)
         }
         .background(selected ? WebTheme.accent.opacity(0.45) : WebTheme.panel)
-        .overlay(Rectangle().stroke(WebTheme.isMac ? WebTheme.hairline : Color(white: 0.83), lineWidth: 1))
+        .overlay(Rectangle().stroke(WebTheme.hairline, lineWidth: 1))
         .overlay(Rectangle().strokeBorder(selected ? WebTheme.accent : .clear, lineWidth: 2.5))
     }
 
