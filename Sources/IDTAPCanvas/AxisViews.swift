@@ -205,6 +205,9 @@ public final class TimeAxisView: TimelinePlatformView {
         #if canImport(AppKit)
         wantsLayer = true
         layer?.actions = noImplicitActions
+        // Since macOS 14 a view draws past its edges unless told not to; the keyboard's top
+        // black key spilled over the zoom corner and the editor bar.
+        clipsToBounds = true
         #else
         // Touch: a drag along the axis selects a region, a tap scrubs.
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleAxisPan(_:)))
@@ -688,6 +691,9 @@ public final class PitchAxisView: TimelinePlatformView {
         #if canImport(AppKit)
         wantsLayer = true
         layer?.actions = noImplicitActions
+        // Since macOS 14 a view draws past its edges unless told not to; the keyboard's top
+        // black key spilled over the zoom corner and the editor bar.
+        clipsToBounds = true
         #endif
     }
 
@@ -710,6 +716,8 @@ public final class PitchAxisView: TimelinePlatformView {
         ctx.setFillColor(white)
         ctx.fill(r)
         let blackW = (r.width - 1) * 0.6
+        ctx.saveGState(); defer { ctx.restoreGState() }
+        ctx.clip(to: r)
         ctx.setLineWidth(1)
         for m in lo...hi {
             let pc = ((m % 12) + 12) % 12
