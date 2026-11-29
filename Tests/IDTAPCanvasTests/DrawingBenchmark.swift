@@ -163,3 +163,32 @@ final class DrawingBenchmark: XCTestCase {
         }
     }
 }
+
+/// #12: zooming with the whole piece on screen, layer by layer.
+/// Run with: IDTAP_BENCH=1 swift test -c release --filter WholePieceBenchmark
+final class WholePieceBenchmark: XCTestCase {
+    func testWholePieceLayers() throws {
+        guard ProcessInfo.processInfo.environment["IDTAP_BENCH"] != nil else { throw XCTSkip("bench") }
+        let piece = makeSyntheticPiece(count: 3000, pointsPer: 200, duration: 1800)
+        let cache = DisplayCache(piece: piece)
+        let rect = CGRect(x: 0, y: 0, width: 1600, height: 900)
+        let ctx = makeBitmapContext(width: 1600, height: 900)
+        let r = TimelineRenderer(flipped: false)
+        for span in [1800.0, 900, 300] {
+            let vp = Viewport(timeStart: 0, timeEnd: span, logFreqMin: log2(120), logFreqMax: log2(1200))
+            func time(_ label: String, _ body: () -> Void) {
+                var best = Double.infinity
+                for _ in 0..<5 { let t0 = Date(); body(); best = min(best, Date().timeIntervalSince(t0) * 1000) }
+                print("[bench] span \(Int(span)) s \(label): \(String(format: "%.2f", best)) ms")
+            }
+            time("sargam") { r.drawSargamLines(in: ctx, rect: rect, viewport: vp, cache: cache) }
+            time("trajectories") { r.drawTrajectories(in: ctx, rect: rect, viewport: vp, cache: cache, selection: []) }
+            time("markers") { r.drawMarkers(in: ctx, rect: rect, viewport: vp, cache: cache) }
+            var buf: [CGPoint] = []
+            let idx = cache.entryIndices(from: vp.timeStart, to: vp.timeEnd)
+            time("screenPoints only") {
+                for i in idx { r.testScreenPoints(cache.entries[i].trajectory.points, into: &buf, rect: rect, viewport: vp) }
+            }
+        }
+    }
+}
