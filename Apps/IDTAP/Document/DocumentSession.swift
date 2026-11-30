@@ -1425,6 +1425,12 @@ final class DocumentSession {
             else { deletePhraseDivision(near: marker.time) }
         } else if marker.kind == .chikari, editMode == .chikaris {
             removeChikari(track: marker.layer, near: marker.time)
+        } else if marker.kind == .syllable, let anchor = marker.trajectoryID {
+            // A syllable is selected by clicking it (its diamond, or its box in the line along
+            // the bottom): all the notes it holds are selected, and the Syllables panel edits it.
+            if editingTrack != marker.layer { editingTrack = marker.layer }
+            selectSyllable(anchor: anchor)
+            if isEditable, piece?.model?.syllableEditingRefusal(track: marker.layer) == nil { showSyllablePanel = true }
         } else {
             seek(to: marker.time)
         }

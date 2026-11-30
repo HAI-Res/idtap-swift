@@ -423,26 +423,21 @@ public struct TimelineRenderer {
                          size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
                          strokeColor: stroke, strokeWidth: strokeWidth)
             case .syllable:
-                // A syllable start: a short bar across the curve, light with a dark edge so it reads on
-                // the curve, the spectrogram and a plain background alike, and the syllable's text
-                // under it when it has any.
+                // A syllable start: the web app's diamond on the curve (the consonant symbol,
+                // d3.symbolDiamond at area 40) in the track's colour, the selection colour when its
+                // syllable is selected, and the syllable's text under it when it has any.
                 guard options.syllables, let lf = m.logFreq else { continue }
                 let p = viewport.point(time: m.time, logFreq: lf, in: rect)
                 let isSelected = m.isSelected(in: selection)
                 ctx.saveGState()
-                ctx.setLineCap(.round)
-                let half: CGFloat = isSelected ? 12 : 10
-                for (color, width) in [(CGColor(gray: 0, alpha: 0.85), CGFloat(isSelected ? 5.5 : 4.5)),
-                                       (CGColor(gray: 1, alpha: 1), CGFloat(isSelected ? 2.5 : 2))] {
-                    ctx.setStrokeColor(color)
-                    ctx.setLineWidth(width)
-                    ctx.move(to: CGPoint(x: p.x, y: p.y - half))
-                    ctx.addLine(to: CGPoint(x: p.x, y: p.y + half))
-                    ctx.strokePath()
-                }
+                ctx.setAlpha(options.isFaded(track: m.layer) ? style.inactiveTrackAlpha : 1)
+                ctx.setFillColor(style.color(track: m.layer, string: m.string, selected: isSelected))
+                ctx.beginPath()
+                Self.addDiamond(to: ctx, at: p, area: isSelected ? 64 : 40)
+                ctx.fillPath()
                 ctx.restoreGState()
                 if options.syllableTextOnCurve, let text = m.text, !text.isEmpty {
-                    drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y + 26),
+                    drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y + 18),
                              size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
                              strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
                 }
@@ -481,13 +476,27 @@ public struct TimelineRenderer {
         drawSyllableLane(lane, in: ctx, rect: rect)
     }
 
+    /// d3.symbolDiamond of the given area (in points squared), centred on `p`.
+    static func addDiamond(to ctx: CGContext, at p: CGPoint, area: CGFloat) {
+        let tan30 = tan(CGFloat.pi / 6)
+        let hy = sqrt(area / (2 * tan30)), hx = hy * tan30
+        ctx.move(to: CGPoint(x: p.x, y: p.y - hy))
+        ctx.addLine(to: CGPoint(x: p.x + hx, y: p.y))
+        ctx.addLine(to: CGPoint(x: p.x, y: p.y + hy))
+        ctx.addLine(to: CGPoint(x: p.x - hx, y: p.y))
+        ctx.closePath()
+    }
+
+    /// Height of the syllable line along the bottom of the plot.
+    var syllableLaneHeight: CGFloat { style.phonemeFontSize + 12 }
+
     /// The syllables' text in one line along the bottom: a box per syllable from its start to the next
     /// syllable's start, so the words read left to right without sitting on the curve or on each other.
     /// The bars on the curve mark where each one starts.
     private func drawSyllableLane(_ items: [(x: CGFloat, text: String, selected: Bool)], in ctx: CGContext, rect: CGRect) {
         guard !items.isEmpty else { return }
         let items = items.sorted { $0.x < $1.x }
-        let height: CGFloat = style.phonemeFontSize + 12
+        let height = syllableLaneHeight
         let band = CGRect(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height)
         ctx.saveGState()
         ctx.setFillColor(CGColor(gray: 0.08, alpha: 0.78))
@@ -583,14 +592,8 @@ public struct TimelineRenderer {
             ctx.fillPath()
         case .consonant:
             // renderConsonantSymbols: d3.symbolDiamond at area 40, filled in the track colour.
-            let tan30 = tan(CGFloat.pi / 6)
-            let hy = sqrt(40 / (2 * tan30)), hx = hy * tan30
             ctx.beginPath()
-            ctx.move(to: CGPoint(x: p.x, y: p.y - hy))
-            ctx.addLine(to: CGPoint(x: p.x + hx, y: p.y))
-            ctx.addLine(to: CGPoint(x: p.x, y: p.y + hy))
-            ctx.addLine(to: CGPoint(x: p.x - hx, y: p.y))
-            ctx.closePath()
+            Self.addDiamond(to: ctx, at: p, area: 40)
             ctx.fillPath()
         case .chikari:
             // renderChikari: d3.symbolX at area 80, 3 pt stroke, round caps. d3 v7's X spans
