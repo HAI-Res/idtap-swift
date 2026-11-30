@@ -114,6 +114,7 @@ library with `IDTAP_LOCAL_LIBRARY_DIR` given as a resolved path (`/private/tmp/.
 | `IDTAP_DRAG_TEST`, `IDTAP_DOT_SWEEP`, `IDTAP_NUMBER_TEST` | dot drags against the model; every shape's dots; number boxes |
 | `IDTAP_NAV_TEST`, `IDTAP_MULTIWINDOW_TEST` | history and prompts; one window per piece |
 | `IDTAP_EDIT_TEST`, `IDTAP_SNAPSHOT`, `IDTAP_PERF_TEST` | edits, screenshots, scroll timing |
+| `IDTAP_SNAPSHOT` + `IDTAP_PANEL=Syllables` + `IDTAP_SELECT_AT=<s>` + `IDTAP_SYLLABLE_TEXT="xwe dê"` | writes each typed syllable as the Syllables panel does on Return (logged as `syllable:` lines), then the screenshot |
 
 ## Useful commands
 

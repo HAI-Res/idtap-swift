@@ -33,6 +33,7 @@ struct ControlBar: View {
         ("Synthesis", "slider.vertical.3", "Mix"),
         ("Display", "eye", "Display"),
         ("Tuning", "tuningfork", "Tuning"),
+        ("Syllables", "character.bubble", "Syllables"),
         ("Tag", "tag", "Labels"),
         ("Meter", "metronome", "Meter"),
         ("Assemblage", "square.stack.3d.up", "Assemblages"),

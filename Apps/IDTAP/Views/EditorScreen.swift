@@ -71,6 +71,13 @@ struct EditorScreen: View {
         }
         .sheet(isPresented: $document.showInfo) { TranscriptionInfoSheet(document: document) }
         .sheet(isPresented: $document.showTradition) { TraditionSheet(document: document) }
+        // "Edit Syllable…" in a trajectory's menu opens the Syllables panel.
+        .onChange(of: document.showSyllablePanel) { _, wanted in
+            guard wanted else { return }
+            controlsMode = "Syllables"
+            controlsShown = true
+            document.showSyllablePanel = false
+        }
         // The transcription's labels (#18): its title, then raga · singer · location.
         .navigationTitle(document.displayTitle)
         #if os(macOS)
@@ -243,6 +250,7 @@ struct ControlsPanelView: View {
                 case "Download": DownloadPanel(document: document)
                 case "Share": SharePanel(document: document)
                 case "Tuning": TuningPanel(document: document)
+                case "Syllables": SyllablePanel(document: document)
                 case "Assemblage": AssemblagePanel(document: document)
                 default: MixPanel(document: document)
                 }

@@ -74,7 +74,8 @@ public extension Piece {
 
     /// Whether the vowel and consonant editors are shown: on every Hindi (hindi-urdu) piece,
     /// whether or not it names its tradition. On a piece with a syllable tier they edit through
-    /// the tier (Piece.setVowel). Other traditions have no editor in this app yet.
+    /// the tier (Piece.setVowel). Every tradition, Hindi included, also has the syllable editor
+    /// (Edit/SyllableEditing.swift, the app's Syllables panel).
     var legacyPhonemeEditorsShown: Bool { legacyPhonemeEditorsAvailable }
 
     /// What switching to `tradition` (nil: back to not set, i.e. the Hindustani default)

@@ -87,7 +87,7 @@ struct NewTranscriptionSheet: View {
                 }
                 if tradition != .hindustani {
                     Text("Pitch is still described with a raga for now; other pitch systems come later. "
-                         + "Syllables are edited on swara.studio for now.")
+                         + "Syllables are edited in the Syllables panel.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("Instrument", selection: $instrument) {
