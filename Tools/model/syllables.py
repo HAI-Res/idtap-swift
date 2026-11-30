@@ -24,10 +24,15 @@ VIRAMA = "्"
 @lru_cache(maxsize=None)
 def pack(pack_id: str) -> dict:
     here = Path(__file__).parent
-    for d in (here / "packs", here.parent / "packs", here.parent.parent / "Sources" / "IDTAPCore" / "Packs"):
-        if (d / f"{pack_id}.json").exists():           # the package's copy, or the app's own packs (Resources/packs)
+    dirs = [here / "packs", here.parent / "packs", here.parent.parent / "Sources" / "IDTAPCore" / "Packs"]
+    # In a built app this file is Resources/model/syllables.py and the packs ship inside IDTAPCore's SwiftPM
+    # resource bundle: Resources/idtap-swift_IDTAPCore.bundle/Contents/Resources/Packs (macOS), .../Packs (iOS).
+    for b in sorted(here.parent.glob("*IDTAPCore.bundle")):
+        dirs += [b / "Contents" / "Resources" / "Packs", b / "Packs"]
+    for d in dirs:
+        if (d / f"{pack_id}.json").exists():
             return json.loads((d / f"{pack_id}.json").read_text())
-    raise FileNotFoundError(f"phoneme pack {pack_id}")
+    raise FileNotFoundError(f"phoneme pack {pack_id} (looked in {', '.join(str(d) for d in dirs)})")
 
 
 def _cluster(ks):
