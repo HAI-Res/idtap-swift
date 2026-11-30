@@ -140,10 +140,16 @@ macOS may ask whether Terminal may control IDTAP.)
 - **Look**: one look, modelled on Logic Pro, in Dark, Light or Match System (Settings ▸ Mode).
   (The separate swara.studio look was merged into it, #23.)
 - **Control bar** (across the top): inspector and panel buttons (Mix, Display,
-  Tuning, Labels, Meter, Assemblages; … for Analyze, Share, Download), the transport (back /
+  Tuning, Syllables, Labels, Meter, Assemblages; … for Analyze, Share, Download), the transport (back /
   forward 15 s, stop, play, loop), the **position display** (time, cycle · beat and tempo inside
   a meter, raga and Sa, speed; click the time to jump to one, Sa to change it, the speed for a
   menu, the thin line under it to seek), metronome, volume and Save.
+- **Syllables panel** (the speech-bubble button, or **Edit Syllable…** in a note's menu): sung
+  text on a vocal track, in the piece's tradition (Hindustani, Cantonese or Kurmanji; set it in
+  Edit Transcription ▸ Edit Tradition…). Click the first note of a syllable, shift-click its
+  last, then type the syllable and press Return (`xwe`; `bā` or `बा`; `sik6`), or pick its onset,
+  vowel and ending (and tone). Return also selects the next notes. **Start ◂ / ▸** moves where a
+  syllable starts, **Merge** joins it to the one before. Every change undoes with ⌘Z.
 - **Editor bar** (above the timeline, modelled on Logic Pro's): what is selected, **Edit /
   Functions / View** menus, the tools (⌘1–⌘5; named when the window is wide enough), the draw shape while drawing, **Snap** (Sargam,
   Meter Pulse, both, or off), **Drag** (Joined: a dot where two trajectories meet moves both;

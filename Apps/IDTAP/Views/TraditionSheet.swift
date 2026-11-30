@@ -49,7 +49,7 @@ struct TraditionSheet: View {
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.1)))
                 }
-                Text("Pitch is still described with a raga in every tradition for now. Hindi vowels and consonants are edited from a trajectory's menu; other traditions' syllables are edited on swara.studio for now.")
+                Text("Pitch is still described with a raga in every tradition for now. Syllables are edited in the Syllables panel (the speech-bubble button in the control bar, or Edit Syllable… in a note's menu), in every tradition.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }

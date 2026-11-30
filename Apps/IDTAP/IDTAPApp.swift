@@ -2923,6 +2923,19 @@ struct RootView: View {
                 // IDTAP_EDITING_TRACK=n (1-based): edit that track (the others are drawn faded).
                 if let n = env["IDTAP_EDITING_TRACK"].flatMap(Int.init) { doc.editingTrack = n - 1 }
                 Self.snapshotSelect(doc, env["IDTAP_SELECT_AT"])
+                // IDTAP_SYLLABLE_TEXT="xwe dê": with a note selected, write each syllable as the
+                // Syllables panel does on Return (commit, then the next notes), logging each step.
+                if let text = env["IDTAP_SYLLABLE_TEXT"], let pack = doc.piece?.model?.pack {
+                    func say(_ s: String) { FileHandle.standardError.write(Data(("syllable: " + s + "\n").utf8)) }
+                    say("start \(doc.syllableTarget)")
+                    for parsed in pack.parseSyllableText(text) {
+                        guard parsed.errors.isEmpty else { say("not written: \(parsed.errors)"); continue }
+                        let wrote = doc.commitSyllable(parsed.parts)
+                        say("wrote \(pack.romanization(of: parsed.parts) ?? "?"): \(wrote) \(doc.lastEditMessage ?? "")")
+                        doc.advanceAfterSyllable()
+                    }
+                    say("end \(doc.syllableTarget)")
+                }
                 // IDTAP_EDIT_MODE=Meter (any EditMode name): that mode first.
                 if let mode = env["IDTAP_EDIT_MODE"].flatMap(DocumentSession.EditMode.init(rawValue:)) { doc.editMode = mode }
                 // IDTAP_WINDOW_SIZE=WxH: resize the window first (layouts at other widths).

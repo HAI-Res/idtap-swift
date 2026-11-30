@@ -1159,7 +1159,20 @@ public final class TimelineView: TimelinePlatformView {
         }
     }
 
+    /// The syllable under a point: its diamond on the curve, or its box in the line along the
+    /// bottom. Syllables are their own things to click, ahead of the trajectory they start on.
+    public func syllableMarker(at point: CGPoint) -> DisplayMarker? {
+        guard options.syllables, let cache else { return nil }
+        var tester = TimelineHitTester(hitWidth: effectiveTrajectoryHitWidth,
+                                       markerRadius: usesTouchTargets ? touchHandleRadius : 8)
+        tester.hiddenTracks = options.hiddenTracks
+        tester.activeTrack = options.activeTrack
+        return tester.syllable(at: point, in: bounds, viewport: viewport, cache: cache,
+                               laneHeight: options.syllableLane ? style.phonemeFontSize + 12 : 0)
+    }
+
     private func handleClick(at point: CGPoint) {
+        if !placesTimes, let syllable = syllableMarker(at: point) { onMarkerClick?(syllable); return }
         if placesTimes {
             if let marker = marker(at: point) { onMarkerClick?(marker); return }
         } else if let traj = trajectory(at: point) { onTrajectoryClick?(traj); return }

@@ -69,6 +69,31 @@ public struct TimelineHitTester {
         return best?.0
     }
 
+    /// The syllable under a point: its diamond on the curve (within `markerRadius`), or, in the
+    /// line `laneHeight` tall along the bottom of `rect`, its box: from its start to the next
+    /// syllable's start, at most 400 pt, as the lane is drawn.
+    public func syllable(at point: CGPoint, in rect: CGRect, viewport: Viewport, cache: DisplayCache,
+                         laneHeight: CGFloat) -> DisplayMarker? {
+        func clickable(_ m: DisplayMarker) -> Bool {
+            m.kind == .syllable && !hiddenTracks.contains(m.layer) && (activeTrack.map { $0 == m.layer } ?? true)
+        }
+        let perPoint = viewport.secondsPerPoint(in: rect)
+        let time = viewport.time(forX: point.x, in: rect)
+        if laneHeight > 0, point.y >= rect.maxY - laneHeight {
+            let indices = cache.markerIndices(from: time - 400 * perPoint, to: time)
+            return indices.map { cache.markers[$0] }.filter { clickable($0) && $0.time <= time }.max { $0.time < $1.time }
+        }
+        let slop = Double(markerRadius) * perPoint
+        var best: (DisplayMarker, CGFloat)?
+        for i in cache.markerIndices(from: time - slop, to: time + slop) {
+            let m = cache.markers[i]
+            guard clickable(m), let lf = m.logFreq else { continue }
+            let d = hypot(viewport.x(forTime: m.time, in: rect) - point.x, viewport.y(forLogFreq: lf, in: rect) - point.y)
+            if d <= markerRadius, best == nil || d < best!.1 { best = (m, d) }
+        }
+        return best?.0
+    }
+
     /// Trajectory first (it is what the eye is on), then a nearby marker.
     public func hit(at point: CGPoint, in rect: CGRect, viewport: Viewport,
                     cache: DisplayCache) -> TimelineHit? {

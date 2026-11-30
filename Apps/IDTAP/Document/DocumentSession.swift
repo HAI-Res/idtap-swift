@@ -280,6 +280,8 @@ final class DocumentSession {
     var showInfo = false
     /// "Edit Tradition…" (editors only: a piece this user can save).
     var showTradition = false
+    /// Set to open the Syllables panel (the editor screen opens it and clears this).
+    var showSyllablePanel = false
     var canEditTradition: Bool { canSave && piece?.model != nil }
     private(set) var undoStack: [HistoryStep] = []
     private(set) var redoStack: [HistoryStep] = []
@@ -1423,6 +1425,12 @@ final class DocumentSession {
             else { deletePhraseDivision(near: marker.time) }
         } else if marker.kind == .chikari, editMode == .chikaris {
             removeChikari(track: marker.layer, near: marker.time)
+        } else if marker.kind == .syllable, let anchor = marker.trajectoryID {
+            // A syllable is selected by clicking it (its diamond, or its box in the line along
+            // the bottom): all the notes it holds are selected, and the Syllables panel edits it.
+            if editingTrack != marker.layer { editingTrack = marker.layer }
+            selectSyllable(anchor: anchor)
+            if isEditable, piece?.model?.syllableEditingRefusal(track: marker.layer) == nil { showSyllablePanel = true }
         } else {
             seek(to: marker.time)
         }
@@ -1452,11 +1460,11 @@ final class DocumentSession {
             }
             let isVocal = model.instrumentation.indices.contains(loc.track) &&
                 (model.instrumentation[loc.track] == .vocalM || model.instrumentation[loc.track] == .vocalF)
-            // The vowel and consonant editors are shown on Hindi pieces, named or not (they edit
-            // through the syllable tier where there is one); other traditions have no syllable
-            // editor in this app yet (Raymond, 2026-11-15).
-            if isVocal && !model.legacyPhonemeEditorsShown {
-                items.append(ContextMenuItem("Syllables are edited on swara.studio for now", isEnabled: false) {})
+            // Every tradition's syllables are edited in the Syllables panel, once the piece names
+            // its tradition. The vowel and consonant menus below stay on Hindi pieces, named or
+            // not (they edit through the syllable tier where there is one).
+            if isVocal && model.syllableEditingRefusal(track: loc.track) == nil {
+                items.append(ContextMenuItem("Edit Syllable…") { [weak self] in sel(); self?.showSyllablePanel = true })
             }
             if isVocal && model.legacyPhonemeEditorsShown && model.legacyPhonemeEditorsAvailable {
                 items.append(.submenu("Vowel", Trajectory.vIsos.map { v in
