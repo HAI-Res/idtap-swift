@@ -74,4 +74,30 @@ final class SitarTests: XCTestCase {
         XCTAssertTrue(allFinite(out))
         XCTAssertGreaterThan(rms(out[60_000..<84_000]), 0.0005, "the string went silent after the NaN")
     }
+
+    /// Core puts a note's pluck at the trajectory's start, which lies on the engine's 32-frame grid only by
+    /// luck. A note that starts between two grid lines is entered a sub-block late, and its pluck used to be
+    /// skipped as already past: the sitar track of a real piece was silent.
+    func testANoteIsPluckedWhereverItStarts() throws {
+        func score(noteAt at: Double) -> Score {
+            let rest = ScoreSegment(start: 0, duration: at, silent: true, logFreq: [])
+            let note = ScoreSegment(start: at, duration: 1, logFreq: [lg(220), lg(220)],
+                                    articulations: [ScoreArticulation(time: at, kind: .pluck, amplitude: 0.5)],
+                                    fromSilence: true, toSilence: true)
+            return Score(duration: at + 1, tracks: [ScoreTrack(instrument: .sitar, instrumentationName: "Sitar",
+                                                               strings: [ScoreString(segments: [rest, note])])])
+        }
+        for at in [0.5, 0.5 + 1.0 / 48_000, 0.50001, 0.5005, 0.5 + 31.0 / 48_000] {
+            let e = try AudioEngine(sampleRate: 48_000)
+            e.load(score: score(noteAt: at))
+            let out = e.renderOffline(duration: 1.5)
+            XCTAssertGreaterThan(rms(out[28_800..<67_200]), 0.01, "a note starting at \(at) s was not plucked")
+            let onset = try XCTUnwrap(firstOnsetSeconds(out, sampleRate: 48_000))
+            XCTAssertEqual(onset, at, accuracy: 0.002, "plucked at \(onset) s, the note starts at \(at)")
+            // and only then: a seek into the note does not pluck it again
+            e.seek(to: at + 0.3)
+            e.play()
+            XCTAssertEqual(peakLevel(e.renderOffline(duration: 0.5, restart: false)), 0, accuracy: 1e-9)
+        }
+    }
 }

@@ -699,9 +699,17 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 const bool inSegment = (t0 >= seg.start && t0 < seg.end());
                 const bool sounding = inSegment && !seg.silent;
 
+                // A segment is entered in the first sub-block that starts inside it, so one that
+                // starts between two grid lines is entered up to a cell after its start. Its
+                // articulations from that last cell are still due (the pluck at the start of a
+                // note, most of all): without this they were skipped as past, and a plucked note
+                // sounded only when its start fell exactly on a 32-frame line.
+                double artFrom = t0;
                 if (sounding && sv.startedSegment != sv.segCursor) {
                     sv.startedSegment = sv.segCursor;
                     sv.artCursor = 0;
+                    artFrom = t0 - static_cast<double>(kMusicalSubBlock) / sampleRate;
+                    if (artFrom < seg.start) artFrom = seg.start;
                 }
 
                 // Articulations landing in this sub-block, at their exact sample offsets.
@@ -712,7 +720,7 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 int evCount = 0;
                 if (sounding) {
                     while (sv.artCursor < seg.articulations.size() &&
-                           seg.articulations[sv.artCursor].time < t0)
+                           seg.articulations[sv.artCursor].time < artFrom)
                         ++sv.artCursor;
                     while (evCount < kMaxEventsPerSubBlock &&
                            sv.artCursor < seg.articulations.size() &&
