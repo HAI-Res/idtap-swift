@@ -178,6 +178,7 @@ Metal/CoreGraphics timeline.
 - `Apps/` — the SwiftUI app (xcodegen `project.yml`; run `xcodegen generate` in `Apps/`).
 
 ```bash
+scripts/build-klatt.sh                                                 # once: the Klatt voice (Rust, HAI-Res/idtap-klatt) into vendor/
 swift build && swift test                                              # 600+ tests
 IDTAP_CONTRACT_DIR=../idtap-contract REQUIRE_CONTRACT=1 swift test     # with golden fixtures
 cd Apps && xcodegen generate && xcodebuild -scheme IDTAP-macOS build   # the app (Debug)

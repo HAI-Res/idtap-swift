@@ -30,14 +30,6 @@ enum ScoreMarshal {
     static func withCScore<R>(_ score: Score, _ body: (UnsafePointer<idtap_score>) -> R) -> R {
         let arena = Arena()
 
-        func marshal(_ c: ScoreConsonant?) -> idtap_consonant {
-            guard let c else { return idtap_consonant() }
-            let l = c.locus + [Float](repeating: 0, count: max(0, 3 - c.locus.count))
-            return idtap_consonant(kind: c.kind.rawValue, voiced: c.voiced ? 1 : 0, locus: (l[0], l[1], l[2]),
-                                   noise_hz: c.noiseHz, noise_bw: c.noiseBw, noise_gain: c.noiseGain,
-                                   hold: c.hold, vot: c.vot, transition: c.transition)
-        }
-
         func marshal(_ seg: ScoreSegment) -> idtap_segment {
             let arts = seg.articulations.map {
                 idtap_articulation(time: $0.time, kind: $0.kind.rawValue, amplitude: $0.amplitude)
@@ -47,13 +39,8 @@ enum ScoreMarshal {
                 log_freq: arena.array(seg.logFreq), log_freq_count: Int32(seg.logFreq.count),
                 gain: seg.gain.flatMap { arena.array($0) }, gain_count: Int32(seg.gain?.count ?? 0),
                 articulations: arena.array(arts), articulation_count: Int32(arts.count),
-                vowel: seg.vowel ?? -1,
                 from_silence: seg.fromSilence ? 1 : 0, to_silence: seg.toSilence ? 1 : 0,
-                trajectory_id: seg.trajectoryID,
-                formants: seg.formants.flatMap { arena.array($0) }, formant_count: Int32((seg.formants?.count ?? 0) / 3),
-                onset: marshal(seg.onset), coda: marshal(seg.coda),
-                syllable_before: Float(seg.syllableBefore), syllable_after: Float(seg.syllableAfter),
-                onset_anticipated: seg.onsetAnticipated ? 1 : 0, next_onset: marshal(seg.nextOnset))
+                trajectory_id: seg.trajectoryID)
         }
 
         func marshal(_ ch: ChikariPart) -> idtap_chikari {

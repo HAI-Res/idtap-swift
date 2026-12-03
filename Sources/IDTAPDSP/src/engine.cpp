@@ -33,11 +33,10 @@
 #include "ring.h"
 #include "score.h"
 #include "stretch/signalsmith-stretch.h"
-#include "vowels.h"
 #include "voices/chikari.h"
-#include "voices/klatt.h"
 #include "voices/ks.h"
 #include "voices/sarangi.h"
+#include "vocal_ring.h"
 #include "voices/sine.h"
 #include "voices/woodblock.h"
 
@@ -59,7 +58,12 @@ constexpr int kMaxEventsPerSubBlock = 16;
 constexpr float kSitarTrim = 0.40f;
 constexpr float kChikariTrim = 0.24f;
 constexpr float kSarangiTrim = 0.55f;
-constexpr float kVocalTrim = 1.0f;        // KlattVoice::kTrim already carries the calibration
+// The Klatt voice (idtap-klatt) at full gain is about 0.7 rms; this puts it where the engine's own
+// voice used to sit: equal rms on two real pieces (Babul Mora 0.038, a Cantonese song 0.021). The web
+// app's vocal chain is 7 dB hotter (its trim is 0.12), as it was before the voices were shared.
+constexpr float kVocalTrim = 0.052f;
+/// After the voice's stream has been missing (a jump it has not caught up with), fade back in over this.
+constexpr double kVocalFadeIn = 0.005;
 constexpr float kTuningMaster = 0.25f;
 // The woodblock sums two oscillators under one envelope, so a vibhag click reaches 2 x 0.6
 // before anything else touches it — enough to clip on its own at unity gains. The web app's
@@ -79,7 +83,6 @@ struct PendingStrike {
 struct StringVoice {
     KSVoice ks;
     SarangiVoice sarangi;
-    KlattVoice klatt;
     size_t segCursor = 0;
     size_t artCursor = 0;
     size_t startedSegment = static_cast<size_t>(-1);
@@ -103,6 +106,11 @@ struct TrackVoice {
 struct Program {
     ScoreData score;
     std::vector<TrackVoice> tracks;
+};
+
+/// A rendered audition (the vocal voice): played once, then handed back to the control thread.
+struct AuditionClip {
+    std::vector<float> samples;
 };
 
 inline double log2ToHz(float logFreq) { return std::exp2(static_cast<double>(logFreq)); }
@@ -135,8 +143,6 @@ struct idtap_engine {
 
     // Mix, written by the control thread and read by the audio thread.
     std::atomic<float> trackGain[kMaxTracks];
-    // Voice preset per track (KlattVoice::setVoice): open phase, tilt dB, tract and bandwidth scale.
-    std::atomic<float> voiceOpenPhase[kMaxTracks], voiceTiltDb[kMaxTracks], voiceTract[kMaxTracks], voiceBandwidth[kMaxTracks];
     std::atomic<float> stringGain[kMaxTracks][kMaxStrings];
     std::atomic<float> chikariGain[kMaxTracks];
     std::atomic<float> recordingGain{1.0f};
@@ -169,7 +175,8 @@ struct idtap_engine {
 
     KSVoice auditionKs;
     SarangiVoice auditionSarangi;
-    KlattVoice auditionKlatt;
+    AuditionClip* auditionClip = nullptr;    // audio thread only
+    size_t auditionClipPos = 0;
     int32_t auditionInstrument = -1;
     double auditionFreq = 220;
     int32_t auditionRemaining = 0;
@@ -192,6 +199,21 @@ struct idtap_engine {
     std::vector<float> stretchInL, stretchInR, stretchOutL, stretchOutR;
     int32_t readRecordingInto(int64_t first, float* l, float* r, int32_t n);
     void recordingJump(int64_t position);
+
+    // Vocal tracks: the Klatt voice, rendered ahead by the Swift side into one ring a track (see
+    // idtap_dsp.h "Vocal tracks"). `vocalGen`/`vocalPass`/`vocalOffset` say which stretch of
+    // playback the audio thread is in and how many output frames of it have gone by; the state the
+    // writer needs is published under a sequence count it can read consistently.
+    VocalRing vocalRing[kMaxTracks];
+    uint32_t vocalGen = 0, vocalPass = 0, vocalSerial = 0;
+    int64_t vocalOffset = 0;
+    double vocalSpeed = 1.0, vocalRatio = 1.0;     // the rate the current generation was announced with
+    float vocalFade[kMaxTracks] = {};              // 0 = the stream was missing, 1 = fully in
+    std::atomic<uint32_t> vocalSeq{0};
+    idtap_vocal_state vocalPub{};
+    std::vector<float> vocalScratch;
+    void vocalJump();
+    void vocalSyncRate();
 
     // Sub-block scratch.
     std::vector<float> subL, subR;
@@ -236,7 +258,6 @@ void carryVoices(Program& from, Program& to) {
         for (size_t s = 0; s < dst.strings.size(); ++s) {
             std::swap(src.strings[s].ks, dst.strings[s].ks);
             std::swap(src.strings[s].sarangi, dst.strings[s].sarangi);
-            std::swap(src.strings[s].klatt, dst.strings[s].klatt);
             dst.strings[s].sarangiHoldHz = src.strings[s].sarangiHoldHz;
             dst.strings[s].sarangiHoldGain = src.strings[s].sarangiHoldGain;
         }
@@ -252,7 +273,6 @@ void resetTrackVoices(TrackVoice& tv, double sr) {
     for (auto& s : tv.strings) {
         s.ks.reset();
         s.sarangi.reset();
-        s.klatt.reset();
         s.startedSegment = static_cast<size_t>(-1);
         s.sarangiHoldHz = 0;
         s.sarangiHoldGain = 0;
@@ -288,7 +308,6 @@ void idtap_engine::resetVoices() {
     metronome.reset();
     auditionKs.reset();
     auditionSarangi.reset();
-    auditionKlatt.reset();
     auditionRemaining = 0;
     auditionInstrument = -1;
 }
@@ -325,6 +344,36 @@ void idtap_engine::applySeek(double seconds) {
     resetVoices();
     resetCursors();
     recordingJump(static_cast<int64_t>(musicalFrames));
+    vocalJump();
+}
+
+/// The vocal stream has to start again from the playhead: the transport jumped or changed rate, or
+/// the writer has new material. A new generation; what the rings hold of the old one is released as
+/// it is read. Audio thread.
+void idtap_engine::vocalJump() {
+    ++vocalGen;
+    vocalPass = 0;
+    vocalOffset = 0;
+    vocalSpeed = speed.load(std::memory_order_relaxed);
+    vocalRatio = transposeRatio.load(std::memory_order_relaxed);
+    const uint32_t seq = vocalSeq.load(std::memory_order_relaxed);
+    vocalSeq.store(seq + 1, std::memory_order_release);          // odd: being written
+    vocalPub.generation = vocalGen;
+    vocalPub.serial = vocalSerial;
+    vocalPub.start = musicalFrames / sampleRate;
+    vocalPub.speed = vocalSpeed;
+    vocalPub.ratio = vocalRatio;
+    vocalPub.loop_enabled = loopEnabled ? 1 : 0;
+    vocalPub.loop_start = loopStartFrames / sampleRate;
+    vocalPub.loop_end = loopEndFrames / sampleRate;
+    vocalSeq.store(seq + 2, std::memory_order_release);
+}
+
+/// The voice was rendered ahead at a speed and a transposition: a change to either restarts it.
+void idtap_engine::vocalSyncRate() {
+    if (speed.load(std::memory_order_relaxed) != vocalSpeed ||
+        transposeRatio.load(std::memory_order_relaxed) != vocalRatio || vocalGen == 0)
+        vocalJump();
 }
 
 /// The recording reader's position is about to change discontinuously — a seek, a loop wrap,
@@ -406,6 +455,7 @@ void idtap_engine::processCommands() {
                 if (loopStartFrames < 0) loopStartFrames = 0;   // -1 is the "none" sentinel
                 loopEndFrames = std::round(c.b * sampleRate);
                 if (loopEndFrames <= loopStartFrames) loopEnabled = false;
+                vocalJump();   // the voice is rendered ahead across the loop's wrap: it has to know the loop
                 break;
             case CommandType::Audition:
                 auditionInstrument = c.i;
@@ -423,10 +473,25 @@ void idtap_engine::processCommands() {
                         auditionSarangi.reset();
                         break;
                     default:
-                        auditionKlatt.reset();
-                        auditionKlatt.startNote(0);
+                        auditionRemaining = 0;   // the vocal voice is auditioned as a clip (AuditionPcm)
                         break;
                 }
+                break;
+            case CommandType::AuditionPcm: {
+                if (auditionClip) {
+                    Command back;
+                    back.type = CommandType::AuditionPcm;
+                    back.ptr = auditionClip;
+                    retired.push(back);
+                }
+                auditionClip = static_cast<AuditionClip*>(c.ptr);
+                auditionClipPos = 0;
+                auditionRemaining = 0;
+                break;
+            }
+            case CommandType::VocalRestart:
+                vocalSerial = static_cast<uint32_t>(c.i);
+                vocalJump();
                 break;
             case CommandType::RecordingReset:
                 // A new recording is behind the ring. What it holds was decoded from the old
@@ -443,7 +508,10 @@ void idtap_engine::processCommands() {
 
 void idtap_engine::reclaim() {
     Command c;
-    while (retired.pop(c)) delete static_cast<Program*>(c.ptr);
+    while (retired.pop(c)) {
+        if (c.type == CommandType::AuditionPcm) delete static_cast<AuditionClip*>(c.ptr);
+        else delete static_cast<Program*>(c.ptr);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -583,6 +651,35 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
             const float pL = pan > 0 ? 1.0f - pan : 1.0f, pR = pan < 0 ? 1.0f + pan : 1.0f;
             float& tp = trackPeakAcc[ti];
 
+            if (tv.instrument == IDTAP_INSTRUMENT_VOCAL_MALE || tv.instrument == IDTAP_INSTRUMENT_VOCAL_FEMALE) {
+                // The voice was rendered ahead for exactly this stretch of playback; what is not
+                // there yet (the first few milliseconds after a jump) is silence, and the stream
+                // fades back in when it arrives.
+                float sG0 = tGain, sDg = 0;
+                stringGlide[ti][0].advance(tGain * stringGain[ti][0].load(std::memory_order_relaxed),
+                                           frames, sampleRate, sG0, sDg);
+                float* v = vocalScratch.data();
+                std::memset(v, 0, sizeof(float) * static_cast<size_t>(frames));
+                const uint64_t tag = (static_cast<uint64_t>(vocalGen) << 32) | vocalPass;
+                const int32_t got = vocalRing[ti].read(tag, vocalOffset, v, frames);
+                float fade = vocalFade[ti];
+                if (got < frames) {
+                    fade = 0;
+                    std::memset(v, 0, sizeof(float) * static_cast<size_t>(frames));
+                } else {
+                    const float dFade = static_cast<float>(1.0 / (kVocalFadeIn * sampleRate));
+                    for (int32_t i = 0; i < frames; ++i) {
+                        if (fade < 1.0f) { fade += dFade; if (fade > 1.0f) fade = 1.0f; }
+                        const float y = v[i] * fade * kVocalTrim * (sG0 + sDg * static_cast<float>(i));
+                        outL[i] += y * pL;
+                        outR[i] += y * pR;
+                        if (std::fabs(y) > tp) tp = std::fabs(y);
+                    }
+                }
+                vocalFade[ti] = fade;
+                continue;
+            }
+
             for (size_t si = 0; si < tv.strings.size(); ++si) {
                 StringVoice& sv = tv.strings[si];
                 const StringPart& part = track.strings[si];
@@ -605,9 +702,6 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 if (sounding && sv.startedSegment != sv.segCursor) {
                     sv.startedSegment = sv.segCursor;
                     sv.artCursor = 0;
-                    if (tv.instrument == IDTAP_INSTRUMENT_VOCAL_MALE ||
-                        tv.instrument == IDTAP_INSTRUMENT_VOCAL_FEMALE)
-                        sv.klatt.startNote(seg.vowel, &seg.onset, &seg.coda, seg.syllableBefore, &seg.nextOnset, seg.onsetAnticipated);
                 }
 
                 // Articulations landing in this sub-block, at their exact sample offsets.
@@ -692,30 +786,8 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                         }
                         break;
                     }
-                    default: {
-                        const double tm = tCellMid;
-                        const double f = sounding ? log2ToHz(seg.logFreqAt(tm)) * ratio : 0.0;
-                        const float gain = sounding ? seg.gainAt(tm) * edgeEnvelope(seg, tm) : 0.0f;
-                        sv.klatt.setVoice(voiceOpenPhase[ti].load(std::memory_order_relaxed),
-                                          voiceTiltDb[ti].load(std::memory_order_relaxed),
-                                          voiceTract[ti].load(std::memory_order_relaxed),
-                                          voiceBandwidth[ti].load(std::memory_order_relaxed));
-                        if (sounding) {
-                            double track[3];
-                            const bool has = seg.formantsAt(tm, track);
-                            sv.klatt.setSyllable(t0 - seg.start + seg.syllableBefore, seg.end() - t0 + seg.syllableAfter,
-                                                 tm - seg.start + seg.syllableBefore, seg.end() - tm + seg.syllableAfter,
-                                                 sp / sampleRate, has ? track : nullptr);
-                        }
-                        sv.klatt.beginSubBlock(f, gain, frames);
-                        for (int32_t i = 0; i < frames; ++i) {
-                            const float y = sv.klatt.process(noiseBase + i) * kVocalTrim * (sG0 + sDg * static_cast<float>(i));
-                            outL[i] += y * pL;
-                            outR[i] += y * pR;
-                            if (std::fabs(y) > tp) tp = std::fabs(y);
-                        }
+                    default:
                         break;
-                    }
                 }
             }
 
@@ -872,36 +944,30 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 }
                 break;
             }
-            default: {
-                const int32_t done = auditionTotal - auditionRemaining;
-                float env = 1.0f;
-                if (done < fadeSamples) env = static_cast<float>(done / fadeSamples);
-                if (auditionRemaining < fadeSamples)
-                    env = std::min(env, static_cast<float>(auditionRemaining / fadeSamples));
-                // In the voice of the first track of this instrument (its Make Voice preset, if
-                // it has one), so the audition sounds like playback; neutral without one.
-                float op = 0.7f, tilt = 0.0f, tract = 1.0f, bw = 1.0f;
-                if (program) {
-                    for (size_t ti = 0; ti < program->tracks.size() && ti < kMaxTracks; ++ti) {
-                        if (program->tracks[ti].instrument != auditionInstrument) continue;
-                        op = voiceOpenPhase[ti].load(std::memory_order_relaxed);
-                        tilt = voiceTiltDb[ti].load(std::memory_order_relaxed);
-                        tract = voiceTract[ti].load(std::memory_order_relaxed);
-                        bw = voiceBandwidth[ti].load(std::memory_order_relaxed);
-                        break;
-                    }
-                }
-                auditionKlatt.setVoice(op, tilt, tract, bw);
-                auditionKlatt.beginSubBlock(auditionFreq * ratio, env, n);
-                for (int32_t i = 0; i < n; ++i) {
-                    const float y = auditionKlatt.process(noiseBase + i) * kVocalTrim;
-                    outL[i] += y;
-                    outR[i] += y;
-                }
+            default:
                 break;
-            }
         }
         auditionRemaining -= n;
+    }
+
+    // ---- vocal audition (a clip the Swift side rendered with the voice) ----
+    if (auditionClip) {
+        const size_t left = auditionClip->samples.size() - auditionClipPos;
+        const size_t n = left < static_cast<size_t>(frames) ? left : static_cast<size_t>(frames);
+        const float* src = auditionClip->samples.data() + auditionClipPos;
+        for (size_t i = 0; i < n; ++i) {
+            const float y = src[i] * kVocalTrim;
+            outL[i] += y;
+            outR[i] += y;
+        }
+        auditionClipPos += n;
+        if (auditionClipPos >= auditionClip->samples.size()) {
+            Command back;
+            back.type = CommandType::AuditionPcm;
+            back.ptr = auditionClip;
+            if (retired.push(back)) auditionClip = nullptr;
+            else auditionClipPos = auditionClip->samples.size();   // try again next block
+        }
     }
 
     // ---- recording ----
@@ -921,10 +987,7 @@ idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames) 
     e->maxBlock = max_block_frames;
     for (int i = 0; i < kMaxTracks; ++i) {
         e->trackGain[i].store(1.0f, std::memory_order_relaxed);
-        e->voiceOpenPhase[i].store(0.7f, std::memory_order_relaxed);
-        e->voiceTiltDb[i].store(0.0f, std::memory_order_relaxed);
-        e->voiceTract[i].store(1.0f, std::memory_order_relaxed);
-        e->voiceBandwidth[i].store(1.0f, std::memory_order_relaxed);
+        e->vocalRing[i].allocate();
         e->chikariGain[i].store(1.0f, std::memory_order_relaxed);
         e->trackPan[i].store(0.0f, std::memory_order_relaxed);
         e->trackPeak[i].store(0.0f, std::memory_order_relaxed);
@@ -938,13 +1001,13 @@ idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames) 
     e->metronome.init(sample_rate);
     e->auditionKs.init(sample_rate, e->lowPassHz);
     e->auditionSarangi.init(sample_rate);
-    e->auditionKlatt.init(sample_rate);
     e->recording.allocate();
     // Speed is capped at 2.0, so a sub-block never needs more than 2 input frames per output
     // frame; +8 covers the interpolator's lookahead.
     const size_t scratch = static_cast<size_t>(kMaxSubBlockFrames) * 2 + 8;
     e->recScratchL.assign(scratch, 0.0f);
     e->recScratchR.assign(scratch, 0.0f);
+    e->vocalScratch.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
     e->subL.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
     e->subR.assign(static_cast<size_t>(kMaxSubBlockFrames), 0.0f);
     // Stretcher: the "cheaper" preset (100 ms block, 40 ms interval) with split computation so
@@ -962,6 +1025,7 @@ void idtap_engine_destroy(idtap_engine* e) {
     if (!e) return;
     e->reclaim();
     delete e->program;
+    delete e->auditionClip;
     delete e;
 }
 
@@ -982,7 +1046,6 @@ void idtap_engine_set_score(idtap_engine* e, const idtap_score* score) {
         for (auto& s : tv.strings) {
             s.ks.init(e->sampleRate, lp);
             s.sarangi.init(e->sampleRate);
-            s.klatt.init(e->sampleRate);
         }
         tv.hasChikari = t.hasChikari;
         if (tv.hasChikari) {
@@ -1085,18 +1148,6 @@ void idtap_engine_set_track_gain(idtap_engine* e, int32_t track, int32_t string_
     else if (string_index < kMaxStrings) e->stringGain[track][string_index].store(gain, std::memory_order_relaxed);
 }
 
-void idtap_engine_set_voice(idtap_engine* e, int32_t track, float open_phase, float tilt_db,
-                            float tract_scale, float bandwidth_scale) {
-    if (!e || track < 0 || track >= kMaxTracks) return;
-    // A NaN or infinite parameter (a damaged preset) would silence the track: keep the voice it has.
-    if (!std::isfinite(open_phase) || !std::isfinite(tilt_db) || !std::isfinite(tract_scale) ||
-        !std::isfinite(bandwidth_scale)) return;
-    e->voiceOpenPhase[track].store(open_phase, std::memory_order_relaxed);
-    e->voiceTiltDb[track].store(tilt_db, std::memory_order_relaxed);
-    e->voiceTract[track].store(tract_scale, std::memory_order_relaxed);
-    e->voiceBandwidth[track].store(bandwidth_scale, std::memory_order_relaxed);
-}
-
 void idtap_engine_set_chikari_gain(idtap_engine* e, int32_t track, float gain) {
     if (!e || track < 0 || track >= kMaxTracks) return;
     e->chikariGain[track].store(gain, std::memory_order_relaxed);
@@ -1151,6 +1202,55 @@ void idtap_engine_audition(idtap_engine* e, int32_t instrument, double frequency
     e->reclaim();
 }
 
+void idtap_engine_audition_pcm(idtap_engine* e, const float* mono, int32_t frame_count) {
+    if (!e || !mono || frame_count <= 0) return;
+    e->reclaim();
+    auto* clip = new (std::nothrow) AuditionClip();
+    if (!clip) return;
+    clip->samples.assign(mono, mono + frame_count);
+    Command c;
+    c.type = CommandType::AuditionPcm;
+    c.ptr = clip;
+    if (!e->commands.push(c)) delete clip;
+}
+
+void idtap_engine_vocal_state(const idtap_engine* e, idtap_vocal_state* out) {
+    if (!e || !out) return;
+    // Read between two equal, even sequence counts: the audio thread was not writing.
+    for (int tries = 0; tries < 1000; ++tries) {
+        const uint32_t a = e->vocalSeq.load(std::memory_order_acquire);
+        if (a & 1u) continue;
+        const idtap_vocal_state copy = e->vocalPub;
+        if (e->vocalSeq.load(std::memory_order_acquire) == a) { *out = copy; return; }
+    }
+    *out = e->vocalPub;
+}
+
+void idtap_engine_vocal_restart(idtap_engine* e, uint32_t serial) {
+    if (!e) return;
+    Command c; c.type = CommandType::VocalRestart; c.i = static_cast<int32_t>(serial);
+    e->commands.push(c);
+    e->reclaim();
+}
+
+int32_t idtap_engine_vocal_writable(const idtap_engine* e, int32_t track) {
+    if (!e || track < 0 || track >= kMaxTracks) return 0;
+    return e->vocalRing[track].writableFrames();
+}
+
+int32_t idtap_engine_vocal_push(idtap_engine* e, int32_t track, const float* mono, int32_t frame_count,
+                                uint32_t generation, uint32_t pass, int64_t position_frames) {
+    if (!e || track < 0 || track >= kMaxTracks || !mono || frame_count <= 0) return 0;
+    return e->vocalRing[track].push(mono, frame_count, (static_cast<uint64_t>(generation) << 32) | pass,
+                                    position_frames);
+}
+
+void idtap_engine_process_commands(idtap_engine* e) {
+    if (!e) return;
+    e->processCommands();
+    e->vocalSyncRate();
+}
+
 void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int32_t frame_count) {
     if (!e || !out_left || !out_right || frame_count <= 0) return;
     e->processCommands();
@@ -1158,6 +1258,7 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
     std::memset(out_right, 0, sizeof(float) * static_cast<size_t>(frame_count));
 
     const double sp = e->speed.load(std::memory_order_relaxed);
+    e->vocalSyncRate();
     int32_t done = 0;
     while (done < frame_count) {
         int32_t sub = frame_count - done;
@@ -1191,12 +1292,16 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
 
         if (e->playing) {
             e->musicalFrames += static_cast<double>(sub) * sp;
+            e->vocalOffset += sub;
             if (wrap) {
                 const double over = e->musicalFrames - e->loopEndFrames;
                 e->musicalFrames = e->loopStartFrames + (over > 0 ? over : 0);
                 e->resetVoices();
                 e->resetCursors();
                 e->recordingJump(static_cast<int64_t>(e->musicalFrames));
+                // the next pass of the loop: the voice's writer rendered it before we got here
+                ++e->vocalPass;
+                e->vocalOffset = 0;
             } else if (e->loopEnabled && e->musicalFrames > e->loopEndFrames) {
                 // The loop was enabled or moved with the playhead already past its end: a jump
                 // back to the start, which the recording has to be told about like a wrap.
@@ -1204,6 +1309,7 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
                 e->resetVoices();
                 e->resetCursors();
                 e->recordingJump(static_cast<int64_t>(e->musicalFrames));
+                e->vocalJump();
             }
         }
         done += sub;
@@ -1240,13 +1346,6 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
 
 float idtap_engine_peak_level(const idtap_engine* e) {
     return e ? e->peak.load(std::memory_order_relaxed) : 0.0f;
-}
-
-int32_t idtap_vowel_index(const char* v) {
-    if (!v) return -1;
-    for (int32_t i = 0; i < kVowelCount; ++i)
-        if (std::strcmp(v, kVowelNames[i]) == 0) return i;
-    return -1;
 }
 
 int32_t idtap_dsp_abi_version(void) { return IDTAP_DSP_ABI_VERSION; }

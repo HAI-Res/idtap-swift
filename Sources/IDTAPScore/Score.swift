@@ -57,16 +57,23 @@ public struct ScoreTrack: Sendable, Equatable {
     public var strings: [ScoreString]
     /// Drone strings, sitar only.
     public var chikari: ChikariPart?
+    /// Vocal tracks: the track as the Klatt voice sings it (VocalPart.swift). nil on a vocal track means
+    /// "derive it from strings[0]" (`VocalPart(segments:)`): pitch, gain and vowel, no consonants.
+    public var vocal: VocalPart?
 
     public init(instrument: ScoreInstrument,
                 instrumentationName: String,
                 strings: [ScoreString],
-                chikari: ChikariPart? = nil) {
+                chikari: ChikariPart? = nil,
+                vocal: VocalPart? = nil) {
         self.instrument = instrument
         self.instrumentationName = instrumentationName
         self.strings = strings
         self.chikari = chikari
+        self.vocal = vocal
     }
+
+    public var isVocal: Bool { instrument == .vocalMale || instrument == .vocalFemale }
 }
 
 public struct ScoreString: Sendable, Equatable {
@@ -74,33 +81,6 @@ public struct ScoreString: Sendable, Equatable {
     /// so the engine can shape envelopes at boundaries without looking ahead.
     public var segments: [ScoreSegment]
     public init(segments: [ScoreSegment]) { self.segments = segments }
-}
-
-/// A consonant sung at the start (onset) or end (coda) of a vocal segment: the engine's
-/// `idtap_consonant`. Times are seconds, frequencies Hz.
-public struct ScoreConsonant: Sendable, Equatable {
-    public enum Kind: Int32, Sendable { case stop = 1, nasal, fricative, approximant, affricate, aspirate, tap }
-    public var kind: Kind
-    public var voiced: Bool
-    /// F1…F3 the vowel's formants move from (onset) or to (coda). 0 leaves that formant alone.
-    public var locus: [Float]
-    public var noiseHz: Float
-    public var noiseBw: Float
-    /// 1 = a full sibilant.
-    public var noiseGain: Float
-    /// Closure, murmur or frication length.
-    public var hold: Float
-    /// Aspiration after the release.
-    public var vot: Float
-    /// Locus → vowel.
-    public var transition: Float
-
-    public init(kind: Kind, voiced: Bool, locus: [Float], noiseHz: Float = 0, noiseBw: Float = 0, noiseGain: Float = 0,
-                hold: Float, vot: Float = 0, transition: Float = 0.05) {
-        self.kind = kind; self.voiced = voiced; self.locus = locus
-        self.noiseHz = noiseHz; self.noiseBw = noiseBw; self.noiseGain = noiseGain
-        self.hold = hold; self.vot = vot; self.transition = transition
-    }
 }
 
 public struct ScoreSegment: Sendable, Equatable {
@@ -115,8 +95,8 @@ public struct ScoreSegment: Sendable, Equatable {
     public var gain: [Float]?
     /// Sorted by time.
     public var articulations: [ScoreArticulation]
-    /// Vocal only: index into the engine's vowel formant table (see VowelTable in IDTAPDSP).
-    /// nil means the neutral vowel.
+    /// Vocal only: the vowel, as an index into `VocalPart.allVowelNames`. The voice sings from the
+    /// track's `vocal` part; this is what a score without one (a fixture) is sung from. nil sings `a`.
     public var vowel: Int32?
     /// True when the previous / next segment on this string is silent (or absent). The engine
     /// uses these to fade in / out instead of clicking.
@@ -125,20 +105,6 @@ public struct ScoreSegment: Sendable, Equatable {
     /// Trajectory id from the model (0…13), for debugging and for engine heuristics such as
     /// the krintin family (7…10) which are stepwise, not glides.
     public var trajectoryID: Int32
-    /// Vocal only: F1, F2, F3 (Hz) at uniformly spaced points across the segment, three floats per
-    /// point, replacing the vowel table's frequencies. nil = the table (`vowel`).
-    public var formants: [Float]? = nil
-    /// Vocal only: the consonant sung at the start of the segment, and the one sung into its end.
-    public var onset: ScoreConsonant? = nil
-    public var coda: ScoreConsonant? = nil
-    /// A syllable may run over several segments: seconds of it before this segment's start and after
-    /// its end. Every segment of the syllable carries the onset and the coda.
-    public var syllableBefore: Double = 0
-    public var syllableAfter: Double = 0
-    /// Legato: this syllable's onset began inside the note before, which carries it as `nextOnset`.
-    public var onsetAnticipated = false
-    public var nextOnset: ScoreConsonant? = nil
-
     public init(start: Double,
                 duration: Double,
                 silent: Bool = false,

@@ -202,8 +202,8 @@ pauses and no stray notes.
 
 ## The voice of the recording (Klatt voice presets)
 
-The vocal synth is IDTAP's Klatt voice (`Sources/IDTAPDSP/src/voices/klatt.cpp`, a port of
-klatt-syn). One generic voice sings every piece. A **voice preset** from Jon Myers' two-pass Klatt
+The vocal synth is IDTAP's Klatt voice (the Rust crate HAI-Res/idtap-klatt, shared with the web app and the
+Python client; see `Sources/IDTAPAudio/HANDOFF.md`, Voice). One generic voice sings every piece. A **voice preset** from Jon Myers' two-pass Klatt
 predictor (HAI-Res/autotranscribe-synth-loss, `docs/VOICE_PRESET.md`) moves it toward the singer
 on a recording, with four numbers:
 
@@ -212,11 +212,10 @@ on a recording, with four numbers:
 - **tract scale:** multiplies F1–F6;
 - **bandwidth scale:** multiplies B1–B3.
 
-- **Engine.** `KlattVoice::setVoice`, `idtap_engine_set_voice`, `AudioEngine.setVoice(track:_:)`
-  and `VocalVoice`.
-  - The neutral voice renders sample for sample as before.
-  - Each parameter's effect matches atsl's own render (`klatt_kernel_v4`) to within the test
-    tolerances (`VocalVoiceTests`).
+- **Engine.** `AudioEngine.setVoice(track:_:)` and `VocalVoice`; the preset goes to the voice as the track's
+  `voice` and the track's rows are rebuilt.
+  - Each parameter's effect matches atsl's own render (`klatt_kernel_v4`, the kernel the voice now is) to
+    within the test tolerances (`VocalVoiceTests`).
 - **Making a preset.** Recording ▸ **Make Voice** in the inspector. It runs
   `Tools/model/idtap_voice_preset.py` with the pinned atsl copy in `<home>/atsl`:
   - the code is `git archive` of `e8c1f59`, its environment comes from atsl's `uv.lock`, and the
@@ -340,11 +339,10 @@ Mix panel's Show/Sonify already handle it.
   them. A failure keeps the student's tier and is reported in the `done` event (`lyrics`).
 - **Display.** Syllable starts are bars on the curve; text under the bar, in a line along the bottom, or both.
   A phrase with a tier does not also draw the older per-trajectory vowel and consonant labels.
-- **Voice.** `SungSyllables.tier` (IDTAPCore) gives each trajectory its vowel, onset and coda consonants and,
-  where `Recipes/<pack>.recipes.json` exists (Cantonese), the final's measured formant track. The engine's
-  `KlattVoice` sings them (`idtap_consonant`, `idtap_segment.formants`); in legato an onset begins inside the
-  note before. `swift build -c release --product IDTAPRender` and `Tools/synth-compare` score a render against
-  the separated recording.
+- **Voice.** `VocalTrackBuilder` (IDTAPCore) gives each sung trajectory its vowel, onset and coda consonants and
+  the syllable it belongs to (pack keys and timing); the Klatt voice's front end (idtap-klatt `src/sing`) sings
+  them, with the measured finals where the pack has recipes (Cantonese). `swift build -c release --product
+  IDTAPRender` and `Tools/synth-compare` score a render against the separated recording.
 
 ## Set Up Models (2026-11-24)
 

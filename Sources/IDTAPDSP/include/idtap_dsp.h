@@ -50,30 +50,6 @@ typedef struct idtap_articulation {
     float amplitude;      // 0..1
 } idtap_articulation;
 
-// A consonant gesture on a sung syllable (vocal tracks). `kind` 0 = none. Times are seconds.
-typedef enum idtap_consonant_kind {
-    IDTAP_CONSONANT_NONE = 0,
-    IDTAP_CONSONANT_STOP = 1,          // closure, burst, then `vot` of aspiration
-    IDTAP_CONSONANT_NASAL = 2,         // voiced murmur
-    IDTAP_CONSONANT_FRICATIVE = 3,     // noise through the place filter for `hold`
-    IDTAP_CONSONANT_APPROXIMANT = 4,   // voiced, formants held at the locus
-    IDTAP_CONSONANT_AFFRICATE = 5,     // closure, then frication, then `vot`
-    IDTAP_CONSONANT_ASPIRATE = 6,      // h: aspiration through the vowel's own formants
-    IDTAP_CONSONANT_TAP = 7            // a short dip in voicing at the locus
-} idtap_consonant_kind;
-
-typedef struct idtap_consonant {
-    int32_t kind;
-    int32_t voiced;
-    float locus[3];       // F1..F3 the vowel's formants start from (onset) or end on (coda), Hz
-    float noise_hz;       // centre of the burst / frication noise
-    float noise_bw;
-    float noise_gain;     // 1 = a full sibilant
-    float hold;           // closure, murmur or frication length
-    float vot;            // aspiration after the release
-    float transition;     // locus -> vowel
-} idtap_consonant;
-
 typedef struct idtap_segment {
     double start;
     double duration;
@@ -84,26 +60,9 @@ typedef struct idtap_segment {
     int32_t gain_count;
     const idtap_articulation* articulations;
     int32_t articulation_count;
-    int32_t vowel;              // -1 = neutral
     int32_t from_silence;
     int32_t to_silence;
     int32_t trajectory_id;
-    // Vocal only. `formants`: F1,F2,F3 (Hz) at `formant_count` uniformly spaced points across the
-    // segment, replacing the vowel table's frequencies (its bandwidths stay); NULL = the table.
-    const float* formants;
-    int32_t formant_count;
-    idtap_consonant onset;      // sung at the start of the syllable
-    idtap_consonant coda;       // sung into the end of the syllable
-    // A syllable may run over several segments: how much of it lies before this segment's start
-    // and after its end (seconds). Every segment of the syllable carries its onset and coda.
-    float syllable_before;
-    float syllable_after;
-    // Singers close for a consonant before the syllable's note starts. When the note before is
-    // sung too (legato), the syllable's `onset` begins inside it: that earlier segment carries the
-    // consonant as `next_onset`, and this one says `onset_anticipated` so it picks the gesture up
-    // where the other left it.
-    int32_t onset_anticipated;
-    idtap_consonant next_onset;
 } idtap_segment;
 
 typedef struct idtap_string {
@@ -127,7 +86,8 @@ typedef struct idtap_chikari {
 
 typedef struct idtap_track {
     int32_t instrument;              // idtap_instrument
-    const idtap_string* strings;     // [0] main, [1] second/jor
+    const idtap_string* strings;     // [0] main, [1] second/jor. A vocal track's segments are not
+                                     // played: its voice arrives through idtap_engine_vocal_push.
     int32_t string_count;
     const idtap_chikari* chikari;    // NULL if none
 } idtap_track;
@@ -190,12 +150,6 @@ double idtap_engine_musical_time(const idtap_engine* e);              // atomic 
 // string_index -1 addresses the whole track. Gains are linear 0..1 (may exceed 1).
 void idtap_engine_set_track_gain(idtap_engine* e, int32_t track, int32_t string_index, float gain);
 void idtap_engine_set_chikari_gain(idtap_engine* e, int32_t track, float gain);
-// The vocal voice of a track, as a voice preset from the two-pass Klatt predictor
-// (autotranscribe-synth-loss atsl.preset): open phase (0.7 neutral), spectral tilt in dB at
-// 3 kHz (0 = off), tract scale (×F1–F6, 1 neutral), bandwidth scale (×B1–B3, 1 neutral).
-// Ignored (the track keeps its voice) if any parameter is NaN or infinite.
-void idtap_engine_set_voice(idtap_engine* e, int32_t track, float open_phase, float tilt_db,
-                            float tract_scale, float bandwidth_scale);
 void idtap_engine_set_recording_gain(idtap_engine* e, float gain);
 // Pan, -1 (left) .. 0 .. 1 (right): the far side is turned down, the centre is unity.
 void idtap_engine_set_track_pan(idtap_engine* e, int32_t track, float pan);
@@ -209,21 +163,56 @@ void idtap_engine_set_tuning_gain(idtap_engine* e, int32_t degree, float gain);
 void idtap_engine_set_master_gain(idtap_engine* e, float gain);
 
 // Audition: play one pitch on one instrument's spare voice for `duration` seconds, independent
-// of the transport. Used for hover / selection sonification and the tuning panel.
+// of the transport. Used for hover / selection sonification and the tuning panel. Sitar and sarangi
+// only: a vocal audition is rendered by the caller and played with idtap_engine_audition_pcm.
 void idtap_engine_audition(idtap_engine* e, int32_t instrument, double frequency_hz, double duration);
+// Plays `frame_count` mono frames (engine sample rate) once, from now, independent of the transport,
+// through the vocal trim. Copies. Replaces an audition still sounding.
+void idtap_engine_audition_pcm(idtap_engine* e, const float* mono, int32_t frame_count);
+
+// ---- Vocal tracks ----------------------------------------------------------------------------
+// The vocal voice is IDTAP's Klatt voice (HAI-Res/idtap-klatt), a library outside this engine. The
+// caller renders each vocal track ahead of the playhead on a thread of its own, at the transport's
+// speed and transposition, and pushes the samples here; the engine mixes them in time.
+//
+// Playback is a sequence of stretches. A stretch starts when the transport jumps or changes rate (a
+// seek, a speed or transposition change, a loop set or cleared, idtap_engine_vocal_restart): that is
+// a new `generation`, with `pass` 0. Each wrap of the loop starts the next `pass` of the same
+// generation, at the loop's start; the caller knows the loop, so it renders the next pass before
+// the wrap happens. Frames are pushed with their generation, pass and position (output frames from
+// the first frame of that pass); the engine plays the ones for where it is and drops the rest.
+typedef struct idtap_vocal_state {
+    uint32_t generation;
+    uint32_t serial;        // the value given to the last idtap_engine_vocal_restart (0 before any)
+    double start;           // musical seconds where pass 0 of this generation starts
+    double speed;           // musical seconds per output second
+    double ratio;           // transposition, a frequency ratio
+    int32_t loop_enabled;
+    double loop_start;      // musical seconds
+    double loop_end;
+} idtap_vocal_state;
+// A consistent copy of the current state. Any thread.
+void idtap_engine_vocal_state(const idtap_engine* e, idtap_vocal_state* out);
+// Starts a new generation at the playhead, tagged `serial`: the caller has new material for the
+// vocal tracks (an edit, a voice preset, a new piece) and whatever was pushed before is stale.
+void idtap_engine_vocal_restart(idtap_engine* e, uint32_t serial);
+int32_t idtap_engine_vocal_writable(const idtap_engine* e, int32_t track);
+// Mono frames at the engine's sample rate. Returns the frames accepted.
+int32_t idtap_engine_vocal_push(idtap_engine* e, int32_t track, const float* mono, int32_t frame_count,
+                                uint32_t generation, uint32_t pass, int64_t position_frames);
 
 // ---- Render ----------------------------------------------------------------------------------
 // Audio thread. Writes `frame_count` frames of non-interleaved stereo (out_left/out_right).
 // Never allocates, never blocks.
 void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int32_t frame_count);
 
+// Applies the control calls made so far (seek, play, loop, restart…) without rendering, so that
+// idtap_engine_vocal_state already reflects them. For an offline render loop, which has no audio
+// thread: call it, feed the vocal rings, then render. Never call it while a device is rendering.
+void idtap_engine_process_commands(idtap_engine* e);
+
 // Peak level of the last rendered block, linear, for meters.
 float idtap_engine_peak_level(const idtap_engine* e);
-
-// ---- Vowel table -----------------------------------------------------------------------------
-// The engine owns the Klatt vowel formant table (ported from Synths.vue vowelParams). Core maps
-// the transcription's vowel string (a, ā, i, ī, u, ū, ē, ai, ō, au, _) to an index via this.
-int32_t idtap_vowel_index(const char* vowel_utf8);   // -1 if unknown
 
 // ---- Debug --------------------------------------------------------------------------------
 // Counts allocation activity on the calling thread between the two calls, so a test can assert
@@ -239,7 +228,7 @@ int64_t idtap_debug_render_blocks(idtap_engine* e, float* left, float* right,
 
 // Version, for the Swift side to assert against.
 int32_t idtap_dsp_abi_version(void);
-#define IDTAP_DSP_ABI_VERSION 1
+#define IDTAP_DSP_ABI_VERSION 2
 
 #ifdef __cplusplus
 }

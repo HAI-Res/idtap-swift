@@ -134,6 +134,9 @@ echo "Building IDTAP $marketing ($build_number, $short; contract ${contract:-?})
 # uv goes inside the app (Resources/bin/uv), so "Set Up Models" needs nothing installed.
 "$root/scripts/fetch-uv.sh" || die "could not fetch the pinned uv (scripts/fetch-uv.sh)"
 
+# The vocal voice (HAI-Res/idtap-klatt, Rust) at the commit in KLATT_COMMIT.
+"$root/scripts/build-klatt.sh" || die "could not build the Klatt voice (scripts/build-klatt.sh)"
+
 cd "$root/Apps"
 xcodegen generate >/dev/null
 sign_settings=(ENABLE_HARDENED_RUNTIME=YES CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)

@@ -24,6 +24,14 @@ public final class AudioEngine {
     private var restartGeneration = 0
     /// Duration of the loaded recording in seconds, nil when none is loaded.
     public private(set) var recordingDuration: Double?
+    /// The vocal tracks' voice (VocalStreamer): what each sings, in whose voice, and which build of
+    /// the Singers the engine was last told to play.
+    let vocal: VocalStreamer
+    private var vocalParts: [Int: VocalPart] = [:]
+    private var vocalVoices: [Int: VocalVoice] = [:]
+    private var vocalInstruments: [ScoreInstrument] = []
+    private var vocalSerial: UInt32 = 0
+    private let vocalQueue = DispatchQueue(label: "idtap.vocal.build", qos: .userInitiated)
 
     public init(sampleRate: Double = 48_000, maxBlockFrames: Int32 = 1024) throws {
         precondition(idtap_dsp_abi_version() == IDTAP_DSP_ABI_VERSION, "IDTAPDSP ABI mismatch")
@@ -32,10 +40,12 @@ public final class AudioEngine {
         }
         self.sampleRate = sampleRate
         self.handle = h
+        self.vocal = VocalStreamer(handle: h, sampleRate: sampleRate)
     }
 
     deinit {
         stopOutput()
+        vocal.stop()
         streamer?.stop()
         idtap_engine_destroy(handle)
     }
@@ -46,6 +56,48 @@ public final class AudioEngine {
     public func load(score: Score) {
         ScoreMarshal.withCScore(score) { cScore in
             idtap_engine_set_score(handle, cScore)
+        }
+        // The vocal tracks are sung by the Klatt voice from the whole track, not from the segments.
+        var parts: [Int: VocalPart] = [:]
+        for (i, track) in score.tracks.enumerated() where track.isVocal {
+            parts[i] = track.vocal ?? VocalPart(segments: track.strings.first?.segments ?? [], duration: score.duration,
+                                                female: track.instrument == .vocalFemale, seed: i)
+        }
+        let instruments = score.tracks.map(\.instrument)
+        let reshaped = instruments != vocalInstruments
+        vocalInstruments = instruments
+        if parts != vocalParts || reshaped {
+            vocalParts = parts
+            rebuildVocal(silenceFirst: reshaped)
+        }
+    }
+
+    /// Build the Singers for the vocal tracks as they are now and have the engine switch to them. While
+    /// a device is playing this happens in the background (a long piece takes a few hundred
+    /// milliseconds) and the voice sings the previous version until it is ready; offline it is done
+    /// before returning.
+    private func rebuildVocal(silenceFirst: Bool = false) {
+        if silenceFirst {
+            // a different piece or track layout: nothing of the old voice may sing over the new score
+            vocalSerial += 1
+            vocal.install(serial: vocalSerial, parts: [:], voices: [:])
+            idtap_engine_vocal_restart(handle, vocalSerial)
+        }
+        vocalSerial += 1
+        let serial = vocalSerial, parts = vocalParts, voices = vocalVoices, handle = self.handle
+        if isOutputRunning {
+            vocalQueue.async { [weak self] in
+                guard let self else { return }
+                self.vocal.install(serial: serial, parts: parts, voices: voices)
+                DispatchQueue.main.async { [weak self] in
+                    // the engine takes control calls from one thread; a newer build supersedes this one
+                    guard let self, serial == self.vocalSerial else { return }
+                    idtap_engine_vocal_restart(handle, serial)
+                }
+            }
+        } else {
+            vocal.install(serial: serial, parts: parts, voices: voices)
+            idtap_engine_vocal_restart(handle, serial)
         }
     }
 
@@ -103,7 +155,11 @@ public final class AudioEngine {
     public func setChikariGain(track: Int, gain: Float) { idtap_engine_set_chikari_gain(handle, Int32(track), gain) }
     /// The vocal voice of a track (a voice preset; `.neutral` is the default voice).
     public func setVoice(track: Int, _ v: VocalVoice) {
-        idtap_engine_set_voice(handle, Int32(track), Float(v.openPhase), Float(v.tiltDb), Float(v.tractScale), Float(v.bandwidthScale))
+        // A NaN or infinite parameter (a damaged preset) would silence the track: keep the voice it has.
+        guard [v.openPhase, v.tiltDb, v.tractScale, v.bandwidthScale].allSatisfy(\.isFinite) else { return }
+        guard (vocalVoices[track] ?? .neutral) != v else { return }
+        vocalVoices[track] = v
+        if vocalParts[track] != nil { rebuildVocal() }
     }
     public func setRecordingGain(_ gain: Float) { idtap_engine_set_recording_gain(handle, gain) }
     /// Pan, -1 (left) … 1 (right).
@@ -122,17 +178,34 @@ public final class AudioEngine {
     public func setTuningGain(degree: Int, gain: Float) { idtap_engine_set_tuning_gain(handle, Int32(degree), gain) }
     public func setMasterGain(_ gain: Float) { idtap_engine_set_master_gain(handle, gain) }
     public func audition(instrument: ScoreInstrument, frequency: Double, duration: Double = 0.5) {
-        idtap_engine_audition(handle, instrument.rawValue, frequency, duration)
+        guard instrument == .vocalMale || instrument == .vocalFemale else {
+            idtap_engine_audition(handle, instrument.rawValue, frequency, duration)
+            return
+        }
+        // The vocal voice: one steady `a` at this pitch, in the voice of the first track of this
+        // instrument (its preset, if it has one), rendered here and played as a clip.
+        let seconds = duration > 0 ? duration : 0.5
+        let n = VocalPart.frameCount(duration: seconds)
+        let hz = frequency * pow(2, transpositionCents / 1200)
+        let part = VocalPart(f0: [Double](repeating: hz, count: n), gain: [Double](repeating: 1, count: n),
+                             spans: [VocalSpan(start: 0, end: seconds, vowel: "a")], female: instrument == .vocalFemale)
+        let track = vocalInstruments.firstIndex(of: instrument)
+        var clip = VocalStreamer.renderClip(part, voice: track.flatMap { vocalVoices[$0] }, sampleRate: sampleRate)
+        let fade = min(Int(0.01 * sampleRate), clip.count / 2)
+        for i in 0..<fade {
+            let g = Float(i) / Float(fade)
+            clip[i] *= g
+            clip[clip.count - 1 - i] *= g
+        }
+        clip.withUnsafeBufferPointer { idtap_engine_audition_pcm(handle, $0.baseAddress, Int32($0.count)) }
     }
     public var peakLevel: Float { idtap_engine_peak_level(handle) }
 
     // MARK: Vowels
 
-    /// Index of a transcription vowel letter in the engine's formant table, or nil if unknown.
-    /// Core uses this to fill `ScoreSegment.vowel`; the table itself lives in IDTAPDSP.
+    /// Index of a vowel label in `VocalPart.allVowelNames` (what `ScoreSegment.vowel` holds), or nil.
     public static func vowelIndex(for vowel: String) -> Int32? {
-        let i = vowel.withCString { idtap_vowel_index($0) }
-        return i < 0 ? nil : i
+        VocalPart.allVowelNames.firstIndex(of: vowel).map(Int32.init)
     }
 
     // MARK: Device output
@@ -175,6 +248,7 @@ public final class AudioEngine {
         avEngine = engine
         sourceNode = node
         outputFormat = format
+        vocal.start()
         // When the output device changes (headphones in or out, a different interface chosen, the
         // device's sample rate changed), AVAudioEngine stops itself and posts this. Without an
         // answer the transport runs on with nothing pulling audio.
@@ -210,6 +284,7 @@ public final class AudioEngine {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
         configurationObserver = nil
         restartGeneration += 1
+        vocal.stop()
         engine.stop()
         if let node = sourceNode { engine.detach(node) }
         avEngine = nil
@@ -259,6 +334,12 @@ public final class AudioEngine {
 
     public func render(left: inout [Float], right: inout [Float], frames: Int) {
         precondition(left.count >= frames && right.count >= frames)
+        // No device, so no vocal thread: apply the control calls made so far and render the voice
+        // ahead for this block here.
+        if avEngine == nil {
+            idtap_engine_process_commands(handle)
+            vocal.pump()
+        }
         left.withUnsafeMutableBufferPointer { lp in
             right.withUnsafeMutableBufferPointer { rp in
                 idtap_engine_render(handle, lp.baseAddress, rp.baseAddress, Int32(frames))

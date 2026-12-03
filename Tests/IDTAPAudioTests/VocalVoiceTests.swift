@@ -72,9 +72,13 @@ final class VocalVoiceTests: XCTestCase {
         let base = formantPeaks(try render(.neutral), sampleRate: 48_000, from: 24_000, count: 65_536, smoothHz: 300, minHz: 200)
         let scaled = formantPeaks(try render(VocalVoice(tractScale: 1.2)), sampleRate: 48_000, from: 24_000, count: 65_536,
                                   smoothHz: 300, minHz: 200, maxHz: 4200)
-        XCTAssertGreaterThanOrEqual(base.count, 3); XCTAssertGreaterThanOrEqual(scaled.count, 3)
-        for i in 0..<3 {
-            XCTAssertEqual(scaled[i] / base[i], 1.2, accuracy: 0.08, "F\(i + 1): \(Int(base[i])) → \(Int(scaled[i]))")
+        XCTAssertGreaterThanOrEqual(base.count, 4); XCTAssertGreaterThanOrEqual(scaled.count, 4)
+        // Each of F1..F4 has a peak at 1.2 times its place. Matched by nearest peak, not by rank: the source has a
+        // small fixed bump near 2.35 kHz that F3 covers in the neutral voice and uncovers once it moves up.
+        for i in 0..<4 {
+            let want = base[i] * 1.2
+            let got = scaled.min { abs($0 - want) < abs($1 - want) }!
+            XCTAssertEqual(got / base[i], 1.2, accuracy: 0.05, "F\(i + 1): \(Int(base[i])) → \(Int(got))")
         }
     }
 
