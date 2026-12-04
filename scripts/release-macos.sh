@@ -1,7 +1,8 @@
 #!/bin/bash
 # Cut a downloadable macOS release of IDTAP: a Developer ID signed, notarized, stapled
-# IDTAP.app, zipped and attached to a DRAFT GitHub release. Nothing is published: a person
-# reviews the draft on GitHub and publishes it by hand. See docs/RELEASING.md.
+# IDTAP.app, zipped and attached to a DRAFT GitHub release with the update feed (appcast.xml) that
+# installed copies read. Nothing is published: a person reviews the draft on GitHub and publishes
+# it by hand, and that is also when installed copies are offered the update. See docs/RELEASING.md.
 #
 #   scripts/release-macos.sh v0.3.0
 #   scripts/release-macos.sh --check-build           # no certificate needed: build + zip only
@@ -34,7 +35,7 @@ for arg in "$@"; do
     case "$arg" in
         --check-build) check_only=1 ;;
         --signed) signed_check=1 ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *)
             if [[ $arg =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then version="$arg"
             else echo "unknown argument: $arg (expected vX.Y.Z or --check-build)" >&2; exit 2; fi ;;
@@ -137,6 +138,11 @@ echo "Building IDTAP $marketing ($build_number, $short; contract ${contract:-?})
 # The vocal voice (HAI-Res/idtap-klatt, Rust) at the commit in KLATT_COMMIT.
 "$root/scripts/build-klatt.sh" || die "could not build the Klatt voice (scripts/build-klatt.sh)"
 
+# In-app updates (Sparkle) are on in a release, and in a check build only when asked for
+# (IDTAP_UPDATES=YES), so a check build left on a Mac does not replace itself with the release.
+updates="${IDTAP_UPDATES:-NO}"
+[ "$check_only" = 1 ] || updates=YES
+
 cd "$root/Apps"
 xcodegen generate >/dev/null
 sign_settings=(ENABLE_HARDENED_RUNTIME=YES CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)
@@ -148,7 +154,7 @@ else
 fi
 log="$work/xcodebuild.log"
 if ! xcodebuild -scheme IDTAP-macOS -configuration Release -derivedDataPath "$work/dd" \
-        "MARKETING_VERSION=$marketing" "CURRENT_PROJECT_VERSION=$build_number" \
+        "MARKETING_VERSION=$marketing" "CURRENT_PROJECT_VERSION=$build_number" "IDTAP_UPDATES=$updates" \
         "${sign_settings[@]}" build >"$log" 2>&1; then
     grep -E "error:" "$log" | sort -u | head -20
     die "build failed; full log: $log"
@@ -158,6 +164,35 @@ fi
 # the signature or the notarization ticket, which are keyed on the code, not the folder name.
 app="$work/IDTAP.app"
 ditto "$work/dd/Build/Products/Release/IDTAP-macOS.app" "$app"
+
+# Sparkle (in-app updates) ships its helpers ad-hoc signed, and Xcode signs only the framework
+# around them. A notarized app may hold no code signed by anyone else, so sign the helpers with the
+# Developer ID, inside out, then the framework and the app again (their seals cover what changed).
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+[ -d "$sparkle" ] || die "the app has no Sparkle.framework"
+sparkle_code=("$sparkle/Versions/B/XPCServices/Installer.xpc" "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+              "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app")
+if [ "$signed" = 1 ]; then
+    for code in "${sparkle_code[@]}"; do
+        [ -e "$code" ] || die "Sparkle has no ${code##*/} (a new layout? check the pinned version)"
+        codesign --force --sign "$identity_hash" --options runtime --timestamp \
+            --preserve-metadata=entitlements "$code" 2>/dev/null || die "could not sign Sparkle's ${code##*/}"
+    done
+    codesign --force --sign "$identity_hash" --options runtime --timestamp "$sparkle" 2>/dev/null \
+        || die "could not sign Sparkle.framework"
+    codesign --force --sign "$identity_hash" --options runtime --timestamp \
+        --preserve-metadata=entitlements,requirements "$app" 2>/dev/null || die "could not sign the app again"
+    for code in "${sparkle_code[@]}" "$sparkle"; do
+        codesig="$(codesign -dvv "$code" 2>&1)"
+        echo "$codesig" | grep -q "Authority=Developer ID Application: .*($team)" || die "Sparkle's ${code##*/} is not signed with the team's Developer ID"
+        echo "$codesig" | grep -q "^Timestamp=" || die "Sparkle's ${code##*/} has no secure timestamp"
+        echo "$codesig" | grep -q "flags=.*runtime" || die "Sparkle's ${code##*/} is not signed with the hardened runtime"
+    done
+fi
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist" 2>/dev/null || true; }
+[ "$(plist IDTAPUpdates)" = "$updates" ] || die "Info.plist IDTAPUpdates is '$(plist IDTAPUpdates)', expected $updates"
+[ -n "$(plist SUPublicEDKey)" ] || die "Info.plist has no SUPublicEDKey"
+[ "$(plist CFBundleVersion)" = "$build_number" ] || die "the app's build number is $(plist CFBundleVersion), expected $build_number"
 
 verify="$(codesign --verify --deep --strict --verbose=2 "$app" 2>&1)" \
     || { echo "$verify" >&2; die "codesign --verify --deep --strict failed"; }
@@ -223,7 +258,45 @@ grep -q "source=Notarized Developer ID" "$work/spctl.txt" || die "Gatekeeper doe
 ditto -c -k --keepParent "$app" "$zip"
 sha="$(shasum -a 256 "$zip" | cut -d' ' -f1)"
 
-# 5. A DRAFT release. Publishing it is a person's decision, made on GitHub.
+# 5. The update feed for copies of the app already installed: one item, this version, with the zip's
+# EdDSA signature (the private key is in the login keychain, account "idtap"; RELEASING.md). The app
+# reads it from releases/latest/download/appcast.xml, so the update goes out when the draft is published.
+sparkle_account="${IDTAP_SPARKLE_ACCOUNT:-idtap}"
+sign_update="$work/dd/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
+[ -x "$sign_update" ] || die "Sparkle's sign_update is not at $sign_update"
+ed_sig="$("$sign_update" --account "$sparkle_account" -p "$zip")" \
+    || die "could not sign the zip for updates: no Sparkle key under the account '$sparkle_account' in the keychain (RELEASING.md)"
+[ -n "$ed_sig" ] || die "sign_update returned no signature"
+"$sign_update" --account "$sparkle_account" --verify "$zip" "$ed_sig" >/dev/null 2>&1 \
+    || die "the update signature does not verify"
+pub_key="$(plist SUPublicEDKey)"
+key_now="$("$(dirname "$sign_update")/generate_keys" --account "$sparkle_account" -p 2>/dev/null || true)"
+[ "$key_now" = "$pub_key" ] || die "the keychain's Sparkle key ($key_now) is not the one in the app ($pub_key); installed copies would refuse this update"
+min_os="$(plist LSMinimumSystemVersion)"
+appcast="$work/appcast.xml"
+cat > "$appcast" <<FEED
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>IDTAP for macOS</title>
+    <link>https://github.com/HAI-Res/idtap-swift/releases</link>
+    <item>
+      <title>IDTAP $marketing</title>
+      <pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
+      <link>https://github.com/HAI-Res/idtap-swift/releases/tag/$version</link>
+      <sparkle:version>$build_number</sparkle:version>
+      <sparkle:shortVersionString>$marketing</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>${min_os:-15.0}</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/HAI-Res/idtap-swift/releases/download/$version/IDTAP-macOS.zip"
+                 length="$(stat -f%z "$zip")" type="application/octet-stream"
+                 sparkle:edSignature="$ed_sig"/>
+    </item>
+  </channel>
+</rss>
+FEED
+xmllint --noout "$appcast" || die "the update feed is not valid XML"
+
+# 6. A DRAFT release. Publishing it is a person's decision, made on GitHub.
 notes="$work/notes.md"
 cat > "$notes" <<EOF
 IDTAP for macOS $marketing (build $build_number).
@@ -234,8 +307,9 @@ IDTAP for macOS $marketing (build $build_number).
 - Requires macOS 15 or later. Developer ID signed (Chaparral Studios LLC, $team) and notarized by Apple.
 - \`IDTAP-macOS.zip\` SHA-256: \`$sha\`
 
-To install: download IDTAP-macOS.zip, open it, and drag IDTAP.app into Applications.
+To install: download IDTAP-macOS.zip, open it, and drag IDTAP.app into Applications. From 0.4.0 on,
+an installed copy updates itself (IDTAP > Check for Updates…); \`appcast.xml\` is the feed it reads.
 EOF
-gh release create "$version" "$zip" -R HAI-Res/idtap-swift --draft --target "$commit" \
+gh release create "$version" "$zip" "$appcast" -R HAI-Res/idtap-swift --draft --target "$commit" \
     --title "IDTAP $marketing for macOS" --notes-file "$notes"
 echo "Draft release $version created. Review and publish it on GitHub: https://github.com/HAI-Res/idtap-swift/releases"

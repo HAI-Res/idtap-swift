@@ -116,6 +116,10 @@ struct EditorCommands: Commands {
                 Button("Sign In…") { Task { await app.signIn() } }
             }
         }
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { Updates.shared.check() }
+                .disabled(!Updates.shared.enabled)
+        }
         CommandGroup(after: .help) {
             Button("Keys & Mouse") { document?.showKeysReference = true }
                 .disabled(document == nil)

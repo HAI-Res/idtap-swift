@@ -31,6 +31,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>IDTAPUpdates</key>
+	<string>$(IDTAP_UPDATES)</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.music</string>
 	<key>NSAppTransportSecurity</key>
@@ -40,5 +42,13 @@
 	</dict>
 	<key>NSHumanReadableCopyright</key>
 	<string>HAI-Res, MIT</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/HAI-Res/idtap-swift/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>vrW6gCgZZNYc0RbySYprljpTXFedOwlcyZvcD+rwmpQ=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 </dict>
 </plist>

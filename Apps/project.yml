@@ -10,6 +10,11 @@ options:
 packages:
   idtap-swift:
     path: ..
+  # In-app updates on macOS (Apps/IDTAP/Updates.swift, docs/RELEASING.md). Pinned: the generated
+  # project keeps no Package.resolved.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 
 settings:
   base:
@@ -19,6 +24,7 @@ settings:
     DEVELOPMENT_TEAM: ""
     ENABLE_HARDENED_RUNTIME: NO
     MARKETING_VERSION: "0.1.0"
+    IDTAP_UPDATES: "NO"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_STRICT_CONCURRENCY: minimal
 
@@ -49,6 +55,7 @@ targets:
         product: IDTAPAPI
       - package: idtap-swift
         product: IDTAPAnalysis
+      - package: Sparkle
     info:
       path: IDTAP/Info-macOS.plist
       properties:
@@ -65,6 +72,15 @@ targets:
             CFBundleURLSchemes: [idtap]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+        # In-app updates (Sparkle; Apps/IDTAP/Updates.swift). The feed is a file on the latest
+        # published GitHub release; scripts/release-macos.sh writes and signs it. The public key's
+        # private half is in Jon's login keychain (docs/RELEASING.md). IDTAPUpdates is YES only in a
+        # build made by the release script, so a local build never offers to replace itself.
+        SUFeedURL: https://github.com/HAI-Res/idtap-swift/releases/latest/download/appcast.xml
+        SUPublicEDKey: vrW6gCgZZNYc0RbySYprljpTXFedOwlcyZvcD+rwmpQ=
+        SUEnableAutomaticChecks: true
+        SUScheduledCheckInterval: 86400
+        IDTAPUpdates: $(IDTAP_UPDATES)
     postBuildScripts:
       # The commit the app was built from, for the model-output provenance (ModelOutputStore).
       - name: App commit
