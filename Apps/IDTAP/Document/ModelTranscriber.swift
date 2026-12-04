@@ -46,10 +46,10 @@ struct TranscriptionSettings: Equatable, Sendable {
     /// "auto": steady hum (mains, fridge…) found in the pauses is notched out first (hum_filter.py).
     var humFilter: String
 
-    /// rg_world_tx, greedy, voicing cutter (50 dB gate, in the pinned code), 0.5 s overlap,
-    /// octave check margin 1.25 (min 0.1 s, skip cosine: fixed in the pinned decode_phrase), CPU,
+    /// rg_world_tx, rerank 4 (greedy + 4 samples at T 0.6 in one batch, best harmonic fit kept), voicing cutter (50 dB gate, in the pinned code), 0.5 s overlap,
+    /// octave check margin 1.25 (min 0.1 s, skip cosine: fixed in the pinned decode_phrase), the Mac's GPU (mps; the helper falls back to CPU),
     /// hum filter auto.
-    static let pinned = TranscriptionSettings(rerank: 0, cutter: "voicing", overlapSeconds: 0.5, octaveMargin: 1.25, device: "cpu",
+    static let pinned = TranscriptionSettings(rerank: 4, cutter: "voicing", overlapSeconds: 0.5, octaveMargin: 1.25, device: "mps",
                                               humFilter: "auto")
 
     var arguments: [String] {

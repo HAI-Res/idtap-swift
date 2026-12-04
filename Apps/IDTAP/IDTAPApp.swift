@@ -871,7 +871,7 @@ struct RootView: View {
         let prov = t.provenance
         let settings = prov["settings"] as? [String: Any] ?? [:]
         check("pinned model and settings (\(prov["model"] ?? "-"), rerank \(settings["rerank"] ?? "-"), \(settings["cutter"] ?? "-"))",
-              prov["model"] as? String == "rg_world_tx" && settings["rerank"] as? Int == 0 && settings["cutter"] as? String == "voicing")
+              prov["model"] as? String == "rg_world_tx" && settings["rerank"] as? Int == TranscriptionSettings.pinned.rerank && settings["cutter"] as? String == "voicing")
         let phrases = (try? ModelTranscriber.dividePhrases(file: out, at: t.phraseDivisions)) ?? 0
         check("divided into a phrase per sung phrase (\(phrases) phrases at \(t.phraseDivisions.count) pauses)",
               t.phraseDivisions.count > 0 && phrases == t.phraseDivisions.count + 1)
