@@ -1072,8 +1072,12 @@ final class MockServer: @unchecked Sendable {
             headers["Content-Length"] = String(slice.count)
             let half = slice.prefix(max(1, slice.count / 2))
             let response = HTTPResponseBuilder.response(status: status, headers: headers, body: Data(half))
+            // Hang up a moment after the half file, not with it. URLSession hands a data task its bytes
+            // in batches, and when the connection is lost it drops what it has not handed over yet. A
+            // half that arrives together with the hang-up can be lost whole, and then the client rightly
+            // starts again from zero. A real connection drops after bytes have been arriving for a while.
             connection.send(content: response, completion: .contentProcessed { _ in
-                connection.forceCancel()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { connection.forceCancel() }
             })
             return
         }

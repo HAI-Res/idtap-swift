@@ -134,16 +134,22 @@ final class VocalStreamTests: XCTestCase {
         var l = [Float](repeating: 0, count: 512), r = l
         var out: [Float] = []
         func pull(_ seconds: Double) {
-            let t0 = Date()
+            // One block per block's worth of time, as a device asks for them. When this thread is held up
+            // (a busy CI machine) the next block is due a full block later: a device never asks for the
+            // blocks it missed in one burst, and a burst would outrun the streaming thread.
+            let block = 512 / sr
+            var due = Date().addingTimeInterval(block)
             let blocks = Int(seconds * sr / 512)
-            for b in 0..<blocks {
+            for _ in 0..<blocks {
                 l.withUnsafeMutableBufferPointer { lp in
                     r.withUnsafeMutableBufferPointer { rp in e.renderRaw(lp.baseAddress!, rp.baseAddress!, 512) }
                 }
                 out.append(contentsOf: l)
-                let due = Double(b + 1) * 512 / sr
-                let wait = due - Date().timeIntervalSince(t0)
+                let wait = due.timeIntervalSinceNow
                 if wait > 0 { usleep(UInt32(wait * 1e6)) }
+                // Keep to the timeline through ordinary jitter; only a stall of more than a block moves it.
+                if Date() > due.addingTimeInterval(block) { due = Date() }
+                due = due.addingTimeInterval(block)
             }
         }
         e.seek(to: 0.2)
