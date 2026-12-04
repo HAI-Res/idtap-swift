@@ -73,7 +73,25 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
     private var shownText = ""
     private var whenActive: NSObjectProtocol?
 
-    private var appName: String { Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "IDTAP" }
+    // What the driver needs from the app around it. The tests (Apps/IDTAPTests) put their own in.
+    /// Ask a question with buttons; the answer is the button's index.
+    var ask: (_ title: String, _ text: String, _ buttons: [String]) -> Int = { title, text, buttons in
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        buttons.forEach { a.addButton(withTitle: $0) }
+        return a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    }
+    var appIsActive: () -> Bool = { NSApplication.shared.isActive }
+    var activate: () -> Void = { NSApplication.shared.activate(ignoringOtherApps: true) }
+    var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    // The panel as the tests see it.
+    var statusText: String? { panel?.isVisible == true ? shownText : nil }
+    var statusButtons: [String] { buttons.filter { !$0.isHidden }.map(\.title) }
+    func pressStatusButton(_ index: Int) { buttonPressed(buttons[index]) }
+
+    var appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "IDTAP"
     private var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
@@ -138,19 +156,15 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
             NSLog("IDTAP update self-test: %@ | %@ -> %@", title, text, buttons[0])
             return 0
         }
-        let a = NSAlert()
-        a.messageText = title
-        a.informativeText = text
-        buttons.forEach { a.addButton(withTitle: $0) }
-        return a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return ask(title, text, buttons)
     }
 
     /// Run `ask` now if the person asked for the check or is in the app; otherwise the next time
     /// they come to the app. A daily check must not pull anyone out of another app.
     private func whenInFront(userInitiated: Bool, _ ask: @escaping () -> Void) {
         if let old = whenActive { NotificationCenter.default.removeObserver(old); whenActive = nil }
-        if userInitiated || NSApp.isActive || Updates.selfTest {
-            if userInitiated { NSApp.activate(ignoringOtherApps: true) }
+        if userInitiated || appIsActive() || Updates.selfTest {
+            if userInitiated { activate() }
             ask()
             return
         }
@@ -177,22 +191,29 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        offer(version: appcastItem.displayVersionString, informationOnly: appcastItem.isInformationOnlyUpdate,
+              critical: appcastItem.isCriticalUpdate, infoURL: appcastItem.infoURL,
+              downloaded: state.stage != .notDownloaded, userInitiated: state.userInitiated, reply: reply)
+    }
+
+    /// `showUpdateFound`, with what it reads from Sparkle's objects (which a test cannot make).
+    func offer(version: String, informationOnly: Bool, critical: Bool, infoURL: URL?, downloaded: Bool,
+               userInitiated: Bool, reply: @escaping (SPUUserUpdateChoice) -> Void) {
         closeStatus()
-        let version = appcastItem.displayVersionString
         let name = appName, current = currentVersion
-        whenInFront(userInitiated: state.userInitiated) { [weak self] in
+        whenInFront(userInitiated: userInitiated) { [weak self] in
             guard let self else { reply(.dismiss); return }
-            if appcastItem.isInformationOnlyUpdate {
+            if informationOnly {
                 let pick = self.alert("\(name) \(version) is available",
                                       "You have \(current). This version is installed by hand.",
                                       buttons: ["Open Download Page", "Later"])
-                if pick == 0, let url = appcastItem.infoURL, url.scheme == "https" { NSWorkspace.shared.open(url) }
+                if pick == 0, let url = infoURL, url.scheme == "https" { self.open(url) }
                 reply(.dismiss)
                 return
             }
-            let install = state.stage == .notDownloaded ? "Download and Install" : "Install and Relaunch"
+            let install = downloaded ? "Install and Relaunch" : "Download and Install"
             // A critical update can be put off but not skipped.
-            let choices = appcastItem.isCriticalUpdate ? [install, "Later"] : [install, "Later", "Skip This Version"]
+            let choices = critical ? [install, "Later"] : [install, "Later", "Skip This Version"]
             let pick = self.alert("\(name) \(version) is available",
                                   "You have \(current). Unsaved changes are asked about before \(name) restarts.",
                                   buttons: choices)
@@ -276,7 +297,7 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
 
     func showUpdateInFocus() {
         panel?.orderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        activate()
     }
 }
 #endif
