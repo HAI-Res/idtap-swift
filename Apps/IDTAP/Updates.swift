@@ -16,27 +16,30 @@ import AppKit
 import Sparkle
 
 @MainActor
-final class Updates {
+final class Updates: NSObject, SPUUpdaterDelegate {
     static let shared = Updates()
 
-    /// Whether this build updates itself: a release build with a feed and a key.
-    let enabled: Bool = {
-        let info = Bundle.main.infoDictionary ?? [:]
-        return info["IDTAPUpdates"] as? String == "YES"
-            && !((info["SUFeedURL"] as? String) ?? "").isEmpty
-            && !((info["SUPublicEDKey"] as? String) ?? "").isEmpty
-    }()
+    private static func info(_ key: String) -> String {
+        (Bundle.main.infoDictionary?[key] as? String) ?? ""
+    }
 
-    /// For the end-to-end update test (docs/RELEASING.md): with IDTAP_UPDATE_SELFTEST=1 in the
-    /// environment the app checks at launch and takes the first button of every update alert.
-    static let selfTest = ProcessInfo.processInfo.environment["IDTAP_UPDATE_SELFTEST"] == "1"
+    /// Whether this build updates itself: a release build with a feed and a key.
+    let enabled = Updates.info("IDTAPUpdates") == "YES"
+        && !Updates.info("SUFeedURL").isEmpty && !Updates.info("SUPublicEDKey").isEmpty
+
+    /// For the end-to-end update test (docs/RELEASING.md), and only in a check build made for it
+    /// (Info.plist `IDTAPUpdateSelfTest` = YES; a release has NO): with IDTAP_UPDATE_SELFTEST=1 in
+    /// the environment the app checks at launch and takes the first button of every update alert,
+    /// and IDTAP_UPDATE_FEED names the feed to read.
+    static let selfTest = Updates.info("IDTAPUpdateSelfTest") == "YES"
+        && ProcessInfo.processInfo.environment["IDTAP_UPDATE_SELFTEST"] == "1"
 
     private var updater: SPUUpdater?
     private let driver = StaticUpdateDriver()
 
     func start() {
         guard enabled, updater == nil else { return }
-        let u = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: nil)
+        let u = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: self)
         do {
             try u.start()
             updater = u
@@ -50,17 +53,25 @@ final class Updates {
         guard let updater, updater.canCheckForUpdates else { return }
         updater.checkForUpdates()
     }
+
+    /// The feed is the one built into the app. Answering here means a `SUFeedURL` left in the app's
+    /// preferences (which Sparkle would otherwise prefer) cannot point a release somewhere else.
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        if Updates.selfTest, let feed = ProcessInfo.processInfo.environment["IDTAP_UPDATE_FEED"] { return feed }
+        return (Bundle.main.infoDictionary?["SUFeedURL"] as? String)
+    }
 }
 
 /// Sparkle's questions and progress as alerts and one text panel. Sparkle calls it on the main thread.
 final class StaticUpdateDriver: NSObject, SPUUserDriver {
     private var panel: NSPanel?
     private var label: NSTextField?
-    private var button: NSButton?
-    private var onCancel: (() -> Void)?
+    private var buttons: [NSButton] = []
+    private var actions: [() -> Void] = []
     private var expected: UInt64 = 0
     private var received: UInt64 = 0
     private var shownText = ""
+    private var whenActive: NSObjectProtocol?
 
     private var appName: String { Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "IDTAP" }
     private var currentVersion: String {
@@ -69,28 +80,37 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
 
     // MARK: the text panel
 
-    private func status(_ text: String, cancel: (() -> Void)? = nil) {
-        onCancel = cancel
+    /// Show the panel with `text` and up to two buttons, right to left. A button's action runs after
+    /// the panel has closed.
+    private func status(_ text: String, _ choices: [(String, () -> Void)] = []) {
         if panel == nil {
-            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 96),
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 96),
                             styleMask: [.titled], backing: .buffered, defer: true)
             p.title = "Software Update"
             p.isReleasedWhenClosed = false
             p.animationBehavior = .none
             p.hidesOnDeactivate = false
             let l = NSTextField(labelWithString: "")
-            l.frame = NSRect(x: 20, y: 52, width: 340, height: 22)
+            l.frame = NSRect(x: 20, y: 52, width: 360, height: 22)
             l.lineBreakMode = .byTruncatingTail
-            let b = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
-            b.frame = NSRect(x: 276, y: 12, width: 90, height: 30)
-            b.bezelStyle = .rounded
             p.contentView?.addSubview(l)
-            p.contentView?.addSubview(b)
+            for i in 0..<2 {
+                let b = NSButton(title: "", target: self, action: #selector(buttonPressed(_:)))
+                b.tag = i
+                b.frame = NSRect(x: 276 - i * 130, y: 12, width: 110, height: 30)
+                b.bezelStyle = .rounded
+                p.contentView?.addSubview(b)
+                buttons.append(b)
+            }
             p.center()
-            panel = p; label = l; button = b
+            panel = p; label = l
+        }
+        actions = choices.map { $0.1 }
+        for (i, b) in buttons.enumerated() {
+            b.isHidden = i >= choices.count
+            if i < choices.count { b.title = choices[i].0 }
         }
         setText(text)
-        button?.isHidden = cancel == nil
         panel?.orderFront(nil)
     }
 
@@ -101,15 +121,16 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
     }
 
     private func closeStatus() {
-        onCancel = nil
+        actions = []
         shownText = ""
         panel?.orderOut(nil)
     }
 
-    @objc private func cancelPressed() {
-        let c = onCancel
+    @objc private func buttonPressed(_ sender: NSButton) {
+        guard sender.tag < actions.count else { return }
+        let action = actions[sender.tag]
         closeStatus()
-        c?()
+        action()
     }
 
     private func alert(_ title: String, _ text: String, buttons: [String] = ["OK"]) -> Int {
@@ -121,8 +142,26 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
         a.messageText = title
         a.informativeText = text
         buttons.forEach { a.addButton(withTitle: $0) }
-        NSApp.activate(ignoringOtherApps: true)
         return a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    }
+
+    /// Run `ask` now if the person asked for the check or is in the app; otherwise the next time
+    /// they come to the app. A daily check must not pull anyone out of another app.
+    private func whenInFront(userInitiated: Bool, _ ask: @escaping () -> Void) {
+        if let old = whenActive { NotificationCenter.default.removeObserver(old); whenActive = nil }
+        if userInitiated || NSApp.isActive || Updates.selfTest {
+            if userInitiated { NSApp.activate(ignoringOtherApps: true) }
+            ask()
+            return
+        }
+        whenActive = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, let token = self.whenActive else { return }
+            NotificationCenter.default.removeObserver(token)
+            self.whenActive = nil
+            ask()
+        }
     }
 
     // MARK: SPUUserDriver
@@ -133,26 +172,32 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
     }
 
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
-        status("Checking for updates…", cancel: cancellation)
+        status("Checking for updates…", [("Cancel", cancellation)])
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
         closeStatus()
         let version = appcastItem.displayVersionString
-        if appcastItem.isInformationOnlyUpdate {
-            let pick = alert("\(appName) \(version) is available",
-                             "You have \(currentVersion). This version is installed by hand.",
-                             buttons: ["Open Download Page", "Later"])
-            if pick == 0, let url = appcastItem.infoURL { NSWorkspace.shared.open(url) }
-            reply(.dismiss)
-            return
+        let name = appName, current = currentVersion
+        whenInFront(userInitiated: state.userInitiated) { [weak self] in
+            guard let self else { reply(.dismiss); return }
+            if appcastItem.isInformationOnlyUpdate {
+                let pick = self.alert("\(name) \(version) is available",
+                                      "You have \(current). This version is installed by hand.",
+                                      buttons: ["Open Download Page", "Later"])
+                if pick == 0, let url = appcastItem.infoURL, url.scheme == "https" { NSWorkspace.shared.open(url) }
+                reply(.dismiss)
+                return
+            }
+            let install = state.stage == .notDownloaded ? "Download and Install" : "Install and Relaunch"
+            // A critical update can be put off but not skipped.
+            let choices = appcastItem.isCriticalUpdate ? [install, "Later"] : [install, "Later", "Skip This Version"]
+            let pick = self.alert("\(name) \(version) is available",
+                                  "You have \(current). Unsaved changes are asked about before \(name) restarts.",
+                                  buttons: choices)
+            reply(pick == 0 ? .install : pick == 2 ? .skip : .dismiss)
         }
-        let install = state.stage == .notDownloaded ? "Download and Install" : "Install and Relaunch"
-        let pick = alert("\(appName) \(version) is available",
-                         "You have \(currentVersion). Unsaved changes are asked about before \(appName) restarts.",
-                         buttons: [install, "Later", "Skip This Version"])
-        reply(pick == 0 ? .install : pick == 2 ? .skip : .dismiss)
     }
 
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
@@ -160,7 +205,9 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
 
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
         closeStatus()
-        _ = alert("\(appName) is up to date", "\(currentVersion) is the newest version.")
+        // Sparkle's own words: "up to date", or why a newer version is not offered (it needs a newer macOS).
+        let e = error as NSError
+        _ = alert(e.localizedDescription, e.localizedRecoverySuggestion ?? "You have \(currentVersion).")
         acknowledgement()
     }
 
@@ -173,7 +220,7 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
     func showDownloadInitiated(cancellation: @escaping () -> Void) {
         expected = 0
         received = 0
-        status("Downloading the update…", cancel: cancellation)
+        status("Downloading the update…", [("Cancel", cancellation)])
     }
 
     func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
@@ -199,16 +246,22 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
         closeStatus()
         let pick = alert("The update is ready to install",
-                         "Unsaved changes are asked about before \(appName) restarts.",
+                         "Unsaved changes are asked about before \(appName) restarts. "
+                         + "With Later, it is installed when you quit \(appName).",
                          buttons: ["Install and Relaunch", "Later"])
         reply(pick == 0 ? .install : .dismiss)
     }
 
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool,
                               retryTerminatingApplication: @escaping () -> Void) {
-        // Not terminated: the quit was held back, by the unsaved-changes prompt.
-        status(applicationTerminated ? "Installing the update…"
-                                     : "The update installs when \(appName) quits.")
+        if applicationTerminated {
+            status("Installing the update…")
+        } else {
+            // The quit was held back (the unsaved-changes prompt). The update installs whenever the
+            // app does quit; Install Now asks it to quit again, Later puts this panel away.
+            status("The update installs when \(appName) quits.",
+                   [("Install Now", retryTerminatingApplication), ("Later", {})])
+        }
     }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
@@ -217,6 +270,7 @@ final class StaticUpdateDriver: NSObject, SPUUserDriver {
     }
 
     func dismissUpdateInstallation() {
+        if let old = whenActive { NotificationCenter.default.removeObserver(old); whenActive = nil }
         closeStatus()
     }
 

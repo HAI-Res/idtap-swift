@@ -107,6 +107,14 @@ if [ "$check_only" = 0 ]; then
     xcrun notarytool history --keychain-profile "$notary_profile" >/dev/null 2>&1 \
         || die "notarytool profile '$notary_profile' is missing or rejected (set IDTAP_NOTARY_PROFILE, or see docs/RELEASING.md, step 2)"
 
+    # The key that signs the update for installed copies, checked here and not after the build and
+    # the notary wait. (Whether it is the key in the app is checked once the app is built.)
+    security find-generic-password -s "https://sparkle-project.org" -a "${IDTAP_SPARKLE_ACCOUNT:-idtap}" >/dev/null 2>&1 \
+        || die "no Sparkle update key under the account '${IDTAP_SPARKLE_ACCOUNT:-idtap}' in the login keychain (docs/RELEASING.md, Updates)"
+    # The build number is the commit count, and installed copies only take a higher one.
+    [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] \
+        || die "this is a shallow clone, so the commit count (the build number) is wrong; release from a full clone"
+
     # 3. A release is built from a clean commit on main, so the notes name what was shipped.
     git -C "$root" diff --quiet HEAD -- || die "the working tree has uncommitted changes; commit or stash them first"
     [ -z "$(git -C "$root" ls-files --others --exclude-standard)" ] || die "untracked files in the working tree; commit or remove them first"
@@ -140,8 +148,10 @@ echo "Building IDTAP $marketing ($build_number, $short; contract ${contract:-?})
 
 # In-app updates (Sparkle) are on in a release, and in a check build only when asked for
 # (IDTAP_UPDATES=YES), so a check build left on a Mac does not replace itself with the release.
+# The self-test switch (Updates.swift) is built in only with such a check build, never in a release.
 updates="${IDTAP_UPDATES:-NO}"
-[ "$check_only" = 1 ] || updates=YES
+selftest="$updates"
+if [ "$check_only" = 0 ]; then updates=YES; selftest=NO; fi
 
 cd "$root/Apps"
 xcodegen generate >/dev/null
@@ -154,7 +164,7 @@ else
 fi
 log="$work/xcodebuild.log"
 if ! xcodebuild -scheme IDTAP-macOS -configuration Release -derivedDataPath "$work/dd" \
-        "MARKETING_VERSION=$marketing" "CURRENT_PROJECT_VERSION=$build_number" "IDTAP_UPDATES=$updates" \
+        "MARKETING_VERSION=$marketing" "CURRENT_PROJECT_VERSION=$build_number" "IDTAP_UPDATES=$updates" "IDTAP_UPDATE_SELFTEST=$selftest" \
         "${sign_settings[@]}" build >"$log" 2>&1; then
     grep -E "error:" "$log" | sort -u | head -20
     die "build failed; full log: $log"
@@ -176,12 +186,12 @@ if [ "$signed" = 1 ]; then
     for code in "${sparkle_code[@]}"; do
         [ -e "$code" ] || die "Sparkle has no ${code##*/} (a new layout? check the pinned version)"
         codesign --force --sign "$identity_hash" --options runtime --timestamp \
-            --preserve-metadata=entitlements "$code" 2>/dev/null || die "could not sign Sparkle's ${code##*/}"
+            --preserve-metadata=entitlements "$code" || die "could not sign Sparkle's ${code##*/}"
     done
-    codesign --force --sign "$identity_hash" --options runtime --timestamp "$sparkle" 2>/dev/null \
+    codesign --force --sign "$identity_hash" --options runtime --timestamp "$sparkle" \
         || die "could not sign Sparkle.framework"
     codesign --force --sign "$identity_hash" --options runtime --timestamp \
-        --preserve-metadata=entitlements,requirements "$app" 2>/dev/null || die "could not sign the app again"
+        --preserve-metadata=entitlements,requirements "$app" || die "could not sign the app again"
     for code in "${sparkle_code[@]}" "$sparkle"; do
         codesig="$(codesign -dvv "$code" 2>&1)"
         echo "$codesig" | grep -q "Authority=Developer ID Application: .*($team)" || die "Sparkle's ${code##*/} is not signed with the team's Developer ID"
@@ -192,6 +202,7 @@ fi
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist" 2>/dev/null || true; }
 [ "$(plist IDTAPUpdates)" = "$updates" ] || die "Info.plist IDTAPUpdates is '$(plist IDTAPUpdates)', expected $updates"
 [ -n "$(plist SUPublicEDKey)" ] || die "Info.plist has no SUPublicEDKey"
+[ "$(plist IDTAPUpdateSelfTest)" = "$selftest" ] || die "Info.plist IDTAPUpdateSelfTest is '$(plist IDTAPUpdateSelfTest)', expected $selftest"
 [ "$(plist CFBundleVersion)" = "$build_number" ] || die "the app's build number is $(plist CFBundleVersion), expected $build_number"
 
 verify="$(codesign --verify --deep --strict --verbose=2 "$app" 2>&1)" \

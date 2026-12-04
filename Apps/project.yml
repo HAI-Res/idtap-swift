@@ -25,6 +25,7 @@ settings:
     ENABLE_HARDENED_RUNTIME: NO
     MARKETING_VERSION: "0.1.0"
     IDTAP_UPDATES: "NO"
+    IDTAP_UPDATE_SELFTEST: "NO"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_STRICT_CONCURRENCY: minimal
 
@@ -81,6 +82,8 @@ targets:
         SUEnableAutomaticChecks: true
         SUScheduledCheckInterval: 86400
         IDTAPUpdates: $(IDTAP_UPDATES)
+        # YES only in a check build made for the end-to-end update test (docs/RELEASING.md).
+        IDTAPUpdateSelfTest: $(IDTAP_UPDATE_SELFTEST)
     postBuildScripts:
       # The commit the app was built from, for the model-output provenance (ModelOutputStore).
       - name: App commit

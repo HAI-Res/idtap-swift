@@ -130,12 +130,20 @@ the app and restarts it. Unsaved changes are asked about first, as on any quit.
   Jon's login keychain, made on 2026-12-04 with Sparkle's `generate_keys --account idtap`. The
   release script signs with it and refuses to go on if the keychain's key is not the app's.
 - **Back the key up.** If it is lost, installed copies can never be updated again: they accept
-  only zips signed with it, so everyone would have to install by hand once more. Export it,
-  put the file's contents in 1Password, and delete the file:
+  only zips signed with it, so everyone would have to install by hand once more. Export it to a
+  temporary file (not the Desktop or Documents, which may sync to iCloud), put the file's contents
+  in 1Password, and delete the file:
   ```bash
-  .build-xcode/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account idtap -x ~/Desktop/idtap-sparkle-key.txt
+  f="$(mktemp)"
+  .build-xcode/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account idtap -x "$f"
+  pbcopy < "$f" && rm -P "$f"     # now paste into 1Password, then copy something else
   ```
   (any derived-data folder of the app has the tool; `scripts/install-app.sh` makes that one).
+- **Every published release must carry `appcast.xml`.** GitHub's "latest" is the newest published
+  release that is not a pre-release. If that release has no `appcast.xml`, installed copies get an
+  error when they check. The release script always attaches one; do not publish a release made
+  another way without it, and mark anything that is not a Mac release as a pre-release.
+- **The feed address is fixed in the app.** A `SUFeedURL` in the app's preferences is ignored.
 - **The interface** is the app's own (`Apps/IDTAP/Updates.swift`): alerts and one panel of plain
   text. Sparkle's windows have progress bars and a web view, and this app shows nothing that moves.
 - **Build numbers** must go up from one release to the next, because that is what Sparkle
@@ -147,8 +155,9 @@ the app and restarts it. Unsaved changes are asked about first, as on any quit.
 ### Testing an update end to end
 
 Two check builds from two commits (so two build numbers), a feed on this Mac, and the older build
-updating itself. `IDTAP_UPDATE_SELFTEST=1` makes the app check at launch and take the first button
-of every update alert; `-SUFeedURL` points it at the local feed.
+updating itself. A check build made with `IDTAP_UPDATES=YES` has the self-test switch built in (a
+release never does): with `IDTAP_UPDATE_SELFTEST=1` in the environment the app checks at launch and
+takes the first button of every update alert, and `IDTAP_UPDATE_FEED` names the feed.
 
 ```bash
 IDTAP_UPDATES=YES scripts/release-macos.sh --check-build --signed   # at the older commit: the app to update
@@ -156,7 +165,7 @@ IDTAP_UPDATES=YES scripts/release-macos.sh --check-build --signed   # at the new
 # in a folder with the newer zip as IDTAP-macOS.zip: sign it (sign_update --account idtap -p), write an
 # appcast.xml like the release script's with url http://127.0.0.1:8123/IDTAP-macOS.zip, then
 python3 -m http.server 8123 --bind 127.0.0.1 &
-IDTAP_UPDATE_SELFTEST=1 <copy of the older>/IDTAP.app/Contents/MacOS/IDTAP-macOS -SUFeedURL http://127.0.0.1:8123/appcast.xml
+IDTAP_UPDATE_SELFTEST=1 IDTAP_UPDATE_FEED=http://127.0.0.1:8123/appcast.xml <copy of the older>/IDTAP.app/Contents/MacOS/IDTAP-macOS
 ```
 
 The copy's `CFBundleVersion` is the newer build number afterwards, and it is running again.
