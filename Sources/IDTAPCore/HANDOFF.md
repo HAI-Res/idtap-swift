@@ -43,10 +43,9 @@ The conformance harness skips with a message when the checkout is absent and har
   hammer-off 0.5, hammer-on 0.3, slide 0.1, dampen 0 (n/a), consonant 0. Sorted by time. Emitted
   for every non-silent trajectory on every voice (vocal trajectories normally have none).
 - `vowel`: vocal voices only; index into `["a","ā","i","ī","u","ū","ē","ai","ō","au","_"]`
-  (same order as `idtap_vowel_index` / `vowels.cpp`); nil when absent or unknown.
-  `ScoreBuilderTests.testVowelTableMatchesTheEngineOrder` pins the table to `Trajectory.vIsos`;
-  the cross-package check against `idtap_vowel_index` belongs in IDTAPAudioTests (todo for the
-  integrator, one test).
+  (`VocalPart.vowelNames`); nil when absent or unknown. The canvas colours by it; the voice itself sings
+  `ScoreTrack.vocal` (`VocalTrackBuilder`), not the segments.
+  `ScoreBuilderTests.testVowelTableMatchesTheEngineOrder` pins the table to `Trajectory.vIsos`.
 - `fromSilence` / `toSilence`: first/last on the string, or neighbour `id == 12`
   (Synths.vue:1065-1080 semantics over the whole string).
 - Chikari (`ScoreInstrument.sitar` tracks only): `frequencies` = `raga.chikariPitches` non-nil

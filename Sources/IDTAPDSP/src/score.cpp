@@ -22,19 +22,9 @@ static void copySegment(const idtap_segment& s, Segment& out) {
         std::stable_sort(out.articulations.begin(), out.articulations.end(),
                          [](const Articulation& a, const Articulation& b) { return a.time < b.time; });
     }
-    out.vowel = s.vowel;
     out.fromSilence = s.from_silence != 0;
     out.toSilence = s.to_silence != 0;
     out.trajectoryID = s.trajectory_id;
-    out.formants.clear();
-    if (s.formants && s.formant_count > 0)
-        out.formants.assign(s.formants, s.formants + static_cast<size_t>(s.formant_count) * 3);
-    out.onset = s.onset;
-    out.coda = s.coda;
-    out.syllableBefore = s.syllable_before;
-    out.syllableAfter = s.syllable_after;
-    out.onsetAnticipated = s.onset_anticipated != 0;
-    out.nextOnset = s.next_onset;
 }
 
 void copyScore(const idtap_score* src, ScoreData& dst) {

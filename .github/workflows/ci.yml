@@ -19,6 +19,12 @@ jobs:
           path: idtap-contract
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode.app && xcodebuild -version && swift --version
+      # The vocal voice is a Rust crate in a private repo, built into vendor/ (not committed). The secret is a
+      # token that can read HAI-Res/idtap-klatt.
+      - name: Build the Klatt voice (vendor/IdtapKlatt.xcframework)
+        env:
+          IDTAP_KLATT_TOKEN: ${{ secrets.IDTAP_KLATT_TOKEN }}
+        run: scripts/build-klatt.sh
       - name: Build
         run: swift build
       - name: Test

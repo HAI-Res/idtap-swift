@@ -20,15 +20,11 @@ public enum ScoreBuilder {
         "pluck": 0.5, "hammer-off": 0.5, "hammer-on": 0.3, "slide": 0.1,
     ]
 
-    /// The transcription's vowel spellings in the order the engine's formant table expects
-    /// (`idtap_vowel_index`, vowels.cpp). Core must not link IDTAPDSP, so the table lives twice;
-    /// `VowelTableTests` in IDTAPAudioTests pins the two together.
-    public static let vowelNames = ["a", "ā", "i", "ī", "u", "ū", "ē", "ai", "ō", "au", "_"]
-    /// The engine's IPA monophthongs, after the letters above: what a syllable of any pack is sung on
-    /// (`SungSyllables.tier`). Same order as vowels.cpp.
-    public static let ipaVowelNames = ["ipa:i", "ipa:ɪ", "ipa:e", "ipa:ɛ", "ipa:æ", "ipa:a", "ipa:ɐ", "ipa:ɑ", "ipa:ɔ", "ipa:o", "ipa:ʊ", "ipa:u", "ipa:y", "ipa:œ", "ipa:ɵ", "ipa:ə"]
-    /// Every vowel the engine knows, by index.
-    public static let engineVowelNames = vowelNames + ipaVowelNames
+    /// The vowel labels behind `ScoreSegment.vowel`, by index (`VocalPart.allVowelNames`): the
+    /// transcription's own letters, then IPA monophthongs.
+    public static let vowelNames = VocalPart.vowelNames
+    public static let ipaVowelNames = VocalPart.ipaVowelNames
+    public static let engineVowelNames = VocalPart.allVowelNames
 
     public static func vowelIndex(_ vowel: String?) -> Int32? {
         guard let vowel, let i = engineVowelNames.firstIndex(of: vowel) else { return nil }
@@ -96,8 +92,16 @@ public enum ScoreBuilder {
         let instrument = piece.instrumentation[t]
         let voice = voice(for: instrument)
         let stringCount = instrument.isPolyphonic ? 2 : 1
-        // a vocal track sings the syllable tier's vowels where it has them (any pack), the legacy vowel otherwise
-        let tier = instrument.isVocal ? SungSyllables.tier(piece, track: t) : [:]
+        // a vocal track is sung by the Klatt voice from the whole track (`vocal`); its segments keep the
+        // pitch contour and, as an index, the vowel of the syllable tier (any pack) or the legacy vowel
+        var tier: [String: Int32] = [:]
+        if instrument.isVocal, piece.isVocalTrack(t),
+           let pack = PhonemePack.named(TranscriptionSystem.phonology(piece.system)) {
+            for span in piece.syllableSpans(track: t, syllables: piece.effectiveSyllables(track: t)).spans {
+                guard let v = vowelIndex(of: span.syllable, pack: pack) else { continue }
+                for loc in span.trajs { tier[piece.phraseGrid[t][loc.p].trajectoryGrid[0][loc.i].uniqueId] = v }
+            }
+        }
         let strings = (0..<stringCount).map { s in
             buildString(piece.allTrajectories(track: t, stringIdx: s),
                         instrument: instrument, sampleInterval: sampleInterval, tier: s == 0 ? tier : [:])
@@ -109,7 +113,8 @@ public enum ScoreBuilder {
         return ScoreTrack(instrument: voice,
                           instrumentationName: instrument.rawValue,
                           strings: strings,
-                          chikari: chikari)
+                          chikari: chikari,
+                          vocal: instrument.isVocal ? VocalTrackBuilder.build(piece, track: t) : nil)
     }
 
     /// One string: the trajectories laid end to end, exactly as Synths.vue times them
@@ -117,7 +122,7 @@ public enum ScoreBuilder {
     /// where a trajectory starts even when a phrase's stored startTime has drifted.
     static func buildString(_ trajs: [Trajectory],
                             instrument: Instrument,
-                            sampleInterval: Double, tier: [String: SungTrajectory] = [:]) -> ScoreString {
+                            sampleInterval: Double, tier: [String: Int32] = [:]) -> ScoreString {
         var segments: [ScoreSegment] = []
         segments.reserveCapacity(trajs.count)
         var start = 0.0
@@ -148,33 +153,17 @@ public enum ScoreBuilder {
             }
             let fromSilence = i == 0 || trajs[i - 1].id == 12
             let toSilence = i == trajs.count - 1 || trajs[i + 1].id == 12
-            let sung = tier[traj.uniqueId]
-            var segment = ScoreSegment(
+            let segment = ScoreSegment(
                 start: start,
                 duration: traj.durTot,
                 silent: false,
                 logFreq: logFreq,
                 gain: gain,
                 articulations: articulations(traj, start: start),
-                vowel: instrument.isVocal ? (sung?.vowel ?? vowelIndex(traj.vowel)) : nil,
+                vowel: instrument.isVocal ? (tier[traj.uniqueId] ?? vowelIndex(traj.vowel)) : nil,
                 fromSilence: fromSilence,
                 toSilence: toSilence,
                 trajectoryID: Int32(traj.id))
-            if let sung {
-                segment.onset = sung.onset
-                segment.coda = sung.coda
-                if sung.syllableDuration > 0 {
-                    segment.syllableBefore = sung.offset
-                    segment.syllableAfter = max(0, sung.syllableDuration - sung.offset - traj.durTot)
-                }
-                segment.formants = SungSyllables.formantPoints(sung, duration: traj.durTot)
-            }
-            // legato: the consonant starts inside the note before (a singer closes before the note)
-            if let onset = sung?.onset, (sung?.offset ?? 0) == 0, i > 0, trajs[i - 1].id != 12,
-               let last = segments.indices.last, !segments[last].silent, segments[last].coda == nil {
-                segments[last].nextOnset = onset
-                segment.onsetAnticipated = true
-            }
             segments.append(segment)
         }
         return ScoreString(segments: segments)

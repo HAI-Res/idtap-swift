@@ -60,9 +60,9 @@ Sources/IDTAPDSP/
   src/exciter.h           the pink-noise excitation burst
   src/ring.h              the SPSC recording ring (chunked, positions carried per chunk)
   src/commands.h          the SPSC command queue
-  src/vowels.{h,cpp}      the Klatt formant table
+  src/vocal_ring.h        the ring the vocal voice is pushed into (per vocal track)
   src/debug_alloc.cpp     the malloc counter the real-time-safety test uses
-  src/voices/             ks, chikari, sarangi, klatt, woodblock, sine
+  src/voices/             ks, chikari, sarangi, woodblock, sine (the vocal voice is not here: see Voice)
   src/stretch/            Signalsmith Stretch + signalsmith-linear, vendored
   licenses/               MIT licences for both vendored libraries
 Sources/IDTAPAudio/
@@ -129,49 +129,64 @@ parallel body resonators at 185/275/405/460/530 Hz summed ×0.2, a 10 kHz notch.
 tuning corrections as the sitar. `BowGain` is the silence-edge envelope (0 → 0.5 over 10 ms out
 of silence, back over the last 10 ms into silence); `Gain` is the Score's automation.
 
-### Voice — `voices/klatt.{h,cpp}`
+### Voice — idtap-klatt (Rust), `VocalStreamer.swift`, `src/vocal_ring.h`
 
-A cascade Klatt synthesiser. The web runs a minified build of `chdh/klatt-syn`, which is
-pitch-synchronous: it rounds the period to `round(sr / f0)` samples and rebuilds every
-per-period parameter there, quantising the rendered pitch to a staircase — about 6 cents at
-150 Hz and 24 cents at 600 Hz. For a transcription player whose whole job is to reproduce a
-pitch contour that is not acceptable, so **the glottal source runs on accumulated phase**, using
-the closed form of KLGLOTT88 derived in the Python port at
-`~/Documents/2026/MIT/projects/idtap/autotranscribe-synth-loss/src/atsl/synth/source.py`:
+The vocal voice is IDTAP's one Klatt voice, the Rust crate `HAI-Res/idtap-klatt` (private), which the web app
+(wasm in an AudioWorklet) and the Python client run too. The C++ `KlattVoice`, its vowel table and the consonant
+and syllable code that fed it are gone (2026-12-02). The package links the crate as
+`vendor/IdtapKlatt.xcframework`, built by `scripts/build-klatt.sh` at the commit in `KLATT_COMMIT` and not
+committed; run the script before the first `swift build` and after `KLATT_COMMIT` changes. The macOS and
+simulator slices are universal (arm64 and x86_64), which the app's Release build needs.
 
-```
-g(x) = (5/3)x − (5/2)x² − (5/2)x/L      on x = frac/ρ ∈ [0, 1), zero on the closed phase
-```
-
-Downstream it follows klatt-syn's coefficients exactly: flutter from three incommensurate
-sinusoids at level 0.15, breathiness at −25 dB inside the open phase, low-passed aspiration at
-−25 dB attenuated by 0.5 over the second half of each period, six cascade resonators, the
-`Resonator.set(0, sr/2)` output low-pass. F1–F3 and B1–B3 come from the vowel table with the
-300 ms onglide; F4–F6 stay at the worklet's own defaults (3168/4135/5020 Hz, bandwidths
-102/816/596), because the app never varies them.
-
-The vowel table is verified against `Synths.vue:104-120` through `vpIdxs`, all eleven vowels,
-F1 F2 and F3:
-
-```
-a   627/1214/2554  (table 620/1220/2550)     ū   322/ 881/2190  (320/ 900/2200)
-ā   642/1012/2606  (630/1040/2600)           ē   325/2026/2595  (330/2020/2600)
-i   414/1807/2571  (400/1800/2570)           ai  513/1681/2491  (530/1680/2500)
-ī   307/2084/3132  (290/2070/2960)           ō   466/ 885/2299  (450/ 900/2300)
-u   491/1165/2385  (500/1180/2390)           au  716/1210/2608  (700/1220/2600)
-                                             _   627/1214/2554  (620/1220/2550)
-```
-
-Worst error 5.9 % (ī F1, the lowest formant in the table); everything else inside 4 %.
-`VowelTests` also pins the onglide — ē moves F2 from 1720 to 2020 over the first 300 ms of a
-note, while i and ai, the two rows the web deliberately holds, do not move.
-
-**One thing is not ported: klatt-syn's AGC.** It normalises the whole synthesised signal to
-0.18 RMS offline, which a real-time engine cannot do. `KlattVoice::kTrim` is a fixed constant
-in its place, calibrated so a sustained vowel lands near that level. The consequence is that
-vowels differ from one another in loudness by a few dB where the web would have flattened them.
-If that turns out to matter by ear, the fix is a slow RMS tracker with a long time constant, not
-a per-note normalisation — the latter would pump on every onset.
+- **What it is given.** `ScoreTrack.vocal`, an `IDTAPScore.VocalPart`: f0 and gain every 10 ms and one span per
+  sung trajectory with its vowel, consonants and syllable (pack keys, timing). Core builds it
+  (`VocalTrackBuilder`, the same port as the client's `track_spec` and the web's `vocalTrackSpec`; a test
+  checks it against a spec the client wrote). A vocal track without one (tests, hand-built scores) is derived
+  from its segments. The crate's front end turns the part into 70 control rows per frame; vowel tables,
+  consonant gestures and the Cantonese recipes live there.
+- **Damaged input.** The track goes to the crate as JSON, which has no NaN or infinity, so one bad number
+  would cost the whole track its voice. The builders and `VocalPart.sanitized()` (applied in
+  `AudioEngine.load` and `makeSinger`) write 0 for an f0 or gain frame that is not finite, leave out a span
+  with a time that is not finite, and clamp a negative seed; a trajectory whose duration is not a positive
+  finite number takes up no time. A Singer that still cannot be made is logged (`os.Logger`, subsystem
+  `edu.mit.idtap`, category `vocal`) with the crate's `idtap_klatt_last_error`.
+- **How it reaches the output.** The voice cannot be asked for a sample at a time from the render callback the
+  way the C++ voices are: building its rows takes 0.1–0.5 s for a whole piece and it renders at 44.1 kHz. So
+  `AudioEngine.load` builds a Singer per vocal track off the audio thread (`vocalQueue`), and `VocalStreamer`
+  renders each about 200 ms ahead of the playhead on its own thread, resamples to the engine's rate
+  (Catmull-Rom) and pushes it into that track's `VocalRing`. Speed and transposition are baked in
+  (`idtap_klatt_sing_set_rate`), so the voice is not time-stretched.
+- **Staying in step.** The engine publishes where its vocal stream is (`idtap_engine_vocal_state`): a
+  generation, bumped by a seek, a speed or transposition change, a loop change and `idtap_engine_vocal_restart`
+  (new material), plus the loop. Chunks are pushed tagged with generation, loop pass and position, and the
+  engine plays only the ones for where it is. Offline (`renderOffline`, no device) the same pump runs inline
+  before each block (and every 4096 frames within a longer one: a pump fills about 7000 frames ahead), so
+  renders are deterministic. The state is a seqlock over atomic fields (`vocalSeq`, `vocalPub`).
+- **Loop passes.** The writer works out a pass's length in one step, the engine by adding sub-blocks up; at
+  some speeds (0.7, 0.9) they differ by a frame on some passes and agree again on the next. The engine takes
+  either: at a pass end a stream one frame short has its last sample held, one frame long loses it
+  (`vocalPassEnd`).
+- **Leaving a stream** (`VocalHandoverTests`). A jump fades the stream it leaves out over 5 ms (`vocalTail`),
+  empties the rings so the writer can fill them for the new place at once (also while paused), and fades the
+  new stream in; on a device the new stream is 10–20 ms behind the jump. New material at the same place (an
+  edit, a preset) is not a jump: the track stays on the old stream (`vocalOld*`) until the new one is ahead
+  of the playhead by the tail plus one maximum block (`vocalHandoverFrames`, 1264 frames by default) or
+  reaches the end of its loop pass, then crossfades, so a sounding note has neither a hole nor a step, also
+  when the writer is a chunk behind. If the old stream runs out first, or 0.25 s pass, it leaves anyway. That
+  needs both streams in the ring at once, so the writer keeps a stream to `kAheadChunks` (0.16 s) of the
+  ring's 31 chunks. A new piece or track layout is the exception: `idtap_engine_vocal_reset` drops what is
+  queued, so the old piece's voice fades out at once instead of singing on over the new score.
+- **Teardown.** `VocalStreamer.stop` returns when the pump thread has exited (and the thread reads its stop
+  flag under `pumpLock`), so `idtap_engine_destroy` straight after it is safe.
+- **Rebuilding.** `VocalStreamer.install` keeps each track's rows with the part and voice they were built from
+  and rebuilds only a track whose part or voice changed; the others get a Singer over the kept rows (a copy).
+  With a device running the build is queued, and a queued build that is no longer the newest is skipped.
+- **Level.** `kVocalTrim` (engine.cpp) sets the voice against the other instruments; it gives the old Swift
+  voice's rms on real pieces.
+- **Tests.** `VocalStreamTests` (seek, loop, speed, transposition, edit, the streaming thread),
+  `VocalHandoverTests`, `VocalRobustnessTests` (the cases above), `VocalAppFlowTests` (the app's own call
+  sequences),
+  `ConsonantTests`, `VowelTests`, `VocalVoiceTests` (presets), `VocalTrackBuilderTests` in Core.
 
 ### Metronome and drones — `voices/woodblock.h`, `voices/sine.h`
 

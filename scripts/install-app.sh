@@ -6,6 +6,7 @@
 #   bash scripts/install-app.sh
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"$root/scripts/build-klatt.sh"
 cd "$root/Apps"
 xcodegen generate >/dev/null
 log="$(mktemp)"
