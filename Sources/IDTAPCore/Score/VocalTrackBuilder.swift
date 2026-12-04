@@ -12,6 +12,12 @@ import IDTAPScore
 
 public enum VocalTrackBuilder {
 
+    /// The time a trajectory takes up in the track: its duration, or nothing when that is not a positive
+    /// finite number (a damaged file). Such a trajectory is not sung and does not move the ones after it.
+    static func length(_ traj: Trajectory) -> Double {
+        traj.durTot.isFinite && traj.durTot > 0 ? traj.durTot : 0
+    }
+
     /// trajectory uniqueId → the syllable it is sung in. A syllable runs from its anchor to the next
     /// anchor or a silence, across phrase boundaries (the contract's span rule).
     static func tier(_ piece: Piece, track t: Int) -> [String: VocalSyllable] {
@@ -22,8 +28,8 @@ public enum VocalTrackBuilder {
         var start = 0.0
         for traj in trajs {
             startOf[traj.uniqueId] = start
-            durOf[traj.uniqueId] = traj.durTot
-            start += traj.durTot
+            durOf[traj.uniqueId] = length(traj)
+            start += length(traj)
         }
         var out: [String: VocalSyllable] = [:]
         let spans = piece.syllableSpans(track: t, syllables: piece.effectiveSyllables(track: t)).spans
@@ -48,14 +54,14 @@ public enum VocalTrackBuilder {
         let trajs = piece.phraseGrid.indices.contains(t) ? piece.allTrajectories(track: t, stringIdx: 0) : []
         var starts: [Double] = []
         var at = 0.0
-        for traj in trajs { starts.append(at); at += traj.durTot }
-        var durTot = piece.durTot ?? 0
-        if let last = trajs.last { durTot = max(durTot, starts[starts.count - 1] + last.durTot) }
+        for traj in trajs { starts.append(at); at += length(traj) }
+        var durTot = piece.durTot.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        durTot = max(durTot, at)
         let n = VocalPart.frameCount(duration: durTot)
         var f0 = [Double](repeating: 0, count: n), gain = [Double](repeating: 0, count: n)
         let tier = tier(piece, track: t)
         var spans: [VocalSpan] = []
-        for (i, traj) in trajs.enumerated() where traj.id != 12 && traj.durTot > 0 && traj.durTot.isFinite {
+        for (i, traj) in trajs.enumerated() where traj.id != 12 && length(traj) > 0 {
             let start = starts[i], end = start + traj.durTot
             var span = VocalSpan(start: start, end: end)
             if let v = traj.vowel, !v.isEmpty { span.vowel = v }
@@ -66,11 +72,11 @@ public enum VocalTrackBuilder {
             guard let range = VocalPart.frames(start: start, end: end, count: n) else { continue }
             for k in range {
                 let x = min(max((Double(k) * (1 / VocalPart.frameRate) - start) / traj.durTot, 0), 1)
-                f0[k] = traj.compute(x)
-                gain[k] = traj.automation?.valueAtX(x) ?? 1
+                f0[k] = VocalPart.finite(traj.compute(x))
+                gain[k] = VocalPart.finite(traj.automation?.valueAtX(x) ?? 1)
             }
         }
         return VocalPart(f0: f0, gain: gain, spans: spans,
-                         female: piece.instrumentation.indices.contains(t) && piece.instrumentation[t] == .vocalF, seed: t)
+                         female: piece.instrumentation.indices.contains(t) && piece.instrumentation[t] == .vocalF, seed: max(t, 0))
     }
 }

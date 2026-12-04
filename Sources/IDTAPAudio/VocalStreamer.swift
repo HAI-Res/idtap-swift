@@ -13,12 +13,14 @@
 //
 // Threads: `pump` runs on the streamer's own thread while a device is attached, and is called by the
 // offline render loop otherwise; never both (`pumpLock`). Singers are built on whatever thread calls
-// `install` and used only inside `pump`.
+// `install` and used only inside `pump`. `stop` returns when the thread has exited, so the engine can be
+// destroyed after it.
 
 import Foundation
 import IDTAPDSP
 import IDTAPScore
 import IdtapKlatt
+import os
 
 final class VocalStreamer {
     static let voiceRate = 44_100.0
@@ -70,8 +72,11 @@ final class VocalStreamer {
     private var streams: [Int: Stream] = [:]
     private var out = [Float](repeating: 0, count: VocalStreamer.chunk)
 
+    private let threadLock = NSLock()
     private var thread: Thread?
     private var stopFlag = ManagedAtomicFlag()
+    /// Left by the pump thread as it exits (the last one started). Also read by tests.
+    private(set) var threadExited = DispatchGroup()
 
     init(handle: OpaquePointer, sampleRate: Double) {
         self.handle = handle
@@ -92,11 +97,24 @@ final class VocalStreamer {
         return try JSONSerialization.data(withJSONObject: obj)
     }
 
+    private static let log = Logger(subsystem: "edu.mit.idtap", category: "vocal")
+
+    /// A Singer for a part, or nil with the reason logged: a track that cannot be sung is silent, which
+    /// nothing else would explain.
     static func makeSinger(_ part: VocalPart, voice: VocalVoice?) -> OpaquePointer? {
-        guard part.f0.count >= 2, let json = try? trackJSON(part, voice: voice) else { return nil }
-        return json.withUnsafeBytes { raw in
+        guard part.f0.count >= 2 else { return nil }                    // an empty track: nothing to sing
+        let json: Data
+        do {
+            json = try trackJSON(part.sanitized(), voice: voice)
+        } catch {
+            log.error("vocal track not sung: its JSON could not be written (\(String(describing: error), privacy: .public))")
+            return nil
+        }
+        let singer = json.withUnsafeBytes { raw in
             idtap_klatt_sing_new(raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
         }
+        if singer == nil { log.error("vocal track not sung: \(lastError(), privacy: .public)") }
+        return singer
     }
 
     static func lastError() -> String {
@@ -118,7 +136,7 @@ final class VocalStreamer {
         for (track, part) in parts {
             let voice = voices[track] ?? .neutral
             if let c = cache[track], c.voice == voice, c.part == part,
-               let s = c.rows.withUnsafeBufferPointer({ idtap_klatt_sing_from_rows($0.baseAddress, c.frames, UInt32(truncatingIfNeeded: part.seed)) }) {
+               let s = c.rows.withUnsafeBufferPointer({ idtap_klatt_sing_from_rows($0.baseAddress, c.frames, UInt32(clamping: part.seed)) }) {
                 set.singers[track] = s
                 continue
             }
@@ -146,32 +164,55 @@ final class VocalStreamer {
     // MARK: Pump
 
     func start() {
+        threadLock.lock()
+        defer { threadLock.unlock() }
         guard thread == nil else { return }
-        let flag = ManagedAtomicFlag()
-        stopFlag = flag
+        let flag = ManagedAtomicFlag(), exited = DispatchGroup()
+        exited.enter()
         let t = Thread { [weak self] in
-            while !flag.isSet, let self {
-                self.pump()
-                usleep(4000)
-            }
+            // the streamer is held only for the length of a pump, so it can go away between two
+            while self?.pump(unless: flag) == true { usleep(4000) }
+            exited.leave()
         }
         t.name = "idtap.vocal"
         t.qualityOfService = .userInteractive
         thread = t
+        stopFlag = flag
+        threadExited = exited
         t.start()
     }
 
+    /// Stops the pump thread and returns when it has left `pump` for good: the caller may then destroy the
+    /// engine. Harmless when the thread is not running, and from the thread itself (which is then on its
+    /// way out and is not waited for).
     func stop() {
-        stopFlag.set()
+        threadLock.lock()
+        let t = thread, exited = threadExited
         thread = nil
-        pumpLock.lock()      // wait out a pump in progress
-        pumpLock.unlock()
+        stopFlag.set()
+        threadLock.unlock()
+        guard let t, Thread.current !== t else { return }
+        exited.wait()
+    }
+
+    /// The thread's pump: false once it has been told to stop. The flag is read under `pumpLock`, so after
+    /// `stop` has set it no pump touches the engine.
+    private func pump(unless flag: ManagedAtomicFlag) -> Bool {
+        pumpLock.lock()
+        defer { pumpLock.unlock() }
+        if flag.isSet { return false }
+        pumpLocked()
+        return true
     }
 
     /// Fill every vocal track's ring for the engine's current stretch of playback.
     func pump() {
         pumpLock.lock()
         defer { pumpLock.unlock() }
+        pumpLocked()
+    }
+
+    private func pumpLocked() {
         var st = idtap_vocal_state()
         idtap_engine_vocal_state(handle, &st)
         guard st.generation != 0 else { return }

@@ -195,7 +195,13 @@ typedef struct idtap_vocal_state {
 void idtap_engine_vocal_state(const idtap_engine* e, idtap_vocal_state* out);
 // Starts a new generation at the playhead, tagged `serial`: the caller has new material for the
 // vocal tracks (an edit, a voice preset, a new piece) and whatever was pushed before is stale.
+// A track that is sounding goes on playing what it has until the new material is far enough ahead,
+// then crossfades.
 void idtap_engine_vocal_restart(idtap_engine* e, uint32_t serial);
+// The same, but nothing pushed before is played: a sounding track fades out over a few milliseconds
+// and is silent until the new material arrives. For a new piece, whose voice must not be sung over
+// by the old one's.
+void idtap_engine_vocal_reset(idtap_engine* e, uint32_t serial);
 // Frames the writer may still push for `generation` on this track: the free room, less what keeps
 // one generation from filling the ring (a new one has to fit beside the one still playing).
 int32_t idtap_engine_vocal_writable(const idtap_engine* e, int32_t track, uint32_t generation);

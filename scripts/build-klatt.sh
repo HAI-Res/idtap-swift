@@ -1,10 +1,10 @@
 #!/bin/sh
 # Builds vendor/IdtapKlatt.xcframework: IDTAP's Klatt voice (HAI-Res/idtap-klatt, Rust) at the commit in
-# KLATT_COMMIT, as a static library for macOS, iOS and the iOS simulator (Apple silicon). The package links
+# KLATT_COMMIT, as a static library for macOS and the iOS simulator (arm64 and x86_64) and iOS. The package links
 # it (Package.swift, binary target IdtapKlatt), so run this once before `swift build`, and again after
 # KLATT_COMMIT changes. Not committed (vendor/ is ignored): it is 9 MB of build output.
 #
-# Needs git access to the crate (it is private) and Rust (rustup; the script adds the three targets).
+# Needs git access to the crate (it is private) and Rust (rustup; the crate's script adds the targets).
 #   IDTAP_KLATT_DIR=/path/to/idtap-klatt   build from a local checkout (it must be at that commit)
 #   IDTAP_KLATT_TOKEN=...                  a token that can read the crate, for CI
 set -eu

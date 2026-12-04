@@ -98,4 +98,49 @@ final class VocalTrackBuilderTests: XCTestCase {
         let cj = try JSONValue.parse(try JSONEncoder().encode(cluster))
         XCTAssertEqual(cj["spans"]?.arrayValue?.first?["syllable"]?.strings("onset"), ["s", "t"])
     }
+
+    /// A trajectory with a duration that is not a number (a damaged file) is left out: the ones around it keep
+    /// their places and nothing traps on the way to a frame count.
+    func testANonFiniteDurationIsSkipped() throws {
+        for bad in [Double.infinity, .nan, -1] {
+            var piece = tierPiece()
+            piece.phraseGrid[0][0].trajectoryGrid[0][1].durTot = bad
+            let part = VocalTrackBuilder.build(piece, track: 0)
+            XCTAssertEqual(part.spans.map(\.start), [0, 0.5, 1.5], "durTot \(bad)")
+            XCTAssertEqual(part.f0.count, 251)
+            XCTAssertTrue(part.f0.allSatisfy(\.isFinite) && part.gain.allSatisfy(\.isFinite))
+            XCTAssertEqual(part.f0[25], 200, accuracy: 1e-6)
+            for span in part.spans {
+                XCTAssertTrue(span.end.isFinite)
+                XCTAssertTrue(span.syllable.map { $0.start.isFinite && $0.duration.isFinite } ?? true)
+            }
+            XCTAssertNoThrow(try JSONEncoder().encode(part))
+            XCTAssertEqual(ScoreBuilder.build(piece).tracks[0].vocal, part, "the whole score builds too")
+        }
+    }
+
+    func testANonFinitePieceDurationIsIgnored() throws {
+        for bad in [Double.infinity, .nan] {
+            var piece = tierPiece()
+            piece.durTot = bad
+            XCTAssertEqual(VocalTrackBuilder.build(piece, track: 0).f0.count, 251, "durTot \(bad)")
+        }
+    }
+
+    func testFrameArithmeticTakesAnyDouble() {
+        for bad in [Double.infinity, -.infinity, .nan, -5, 1e300] {
+            XCTAssertGreaterThanOrEqual(VocalPart.frameCount(duration: bad), 2)
+            XCTAssertNil(VocalPart.frames(start: bad, end: bad, count: 100), "\(bad)")
+            _ = VocalPart.frames(start: 0, end: bad, count: 100)
+            _ = VocalPart.frames(start: bad, end: 1, count: 100)
+        }
+        XCTAssertEqual(VocalPart.frames(start: 0, end: 1e300, count: 100), 0...99)
+        XCTAssertEqual(VocalPart.frameCount(duration: 2), 201)
+        let seg = ScoreSegment(start: 0, duration: .infinity, logFreq: [7, 7])
+        let good = ScoreSegment(start: 0.5, duration: 0.5, logFreq: [7, .nan, 7])
+        let part = VocalPart(segments: [good, seg], duration: .nan, female: false, seed: 0)
+        XCTAssertEqual(part.f0.count, 101)
+        XCTAssertEqual(part.spans.count, 1)
+        XCTAssertTrue(part.f0.allSatisfy(\.isFinite))
+    }
 }

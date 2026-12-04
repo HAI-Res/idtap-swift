@@ -67,8 +67,9 @@ public final class AudioEngine {
         // The vocal tracks are sung by the Klatt voice from the whole track, not from the segments.
         var parts: [Int: VocalPart] = [:]
         for (i, track) in score.tracks.enumerated() where track.isVocal {
-            parts[i] = track.vocal ?? VocalPart(segments: track.strings.first?.segments ?? [], duration: score.duration,
-                                                female: track.instrument == .vocalFemale, seed: i)
+            // sanitized: a frame or a time that is not a number would otherwise cost the track its voice
+            parts[i] = (track.vocal ?? VocalPart(segments: track.strings.first?.segments ?? [], duration: score.duration,
+                                                 female: track.instrument == .vocalFemale, seed: i)).sanitized()
         }
         let instruments = score.tracks.map(\.instrument)
         let reshaped = instruments != vocalInstruments
@@ -85,10 +86,11 @@ public final class AudioEngine {
     /// before returning.
     private func rebuildVocal(silenceFirst: Bool = false) {
         if silenceFirst {
-            // a different piece or track layout: nothing of the old voice may sing over the new score
+            // a different piece or track layout: nothing of the old voice may sing over the new score,
+            // so a reset (what is queued is dropped), not a restart (which plays it out)
             vocalSerial += 1
             vocal.install(serial: vocalSerial, parts: [:], voices: [:])
-            idtap_engine_vocal_restart(handle, vocalSerial)
+            idtap_engine_vocal_reset(handle, vocalSerial)
         }
         vocalSerial += 1
         let serial = vocalSerial, parts = vocalParts, voices = vocalVoices, handle = self.handle
@@ -343,18 +345,28 @@ public final class AudioEngine {
 
     public func render(left: inout [Float], right: inout [Float], frames: Int) {
         precondition(left.count >= frames && right.count >= frames)
-        // No device, so no vocal thread: apply the control calls made so far and render the voice
-        // ahead for this block here.
-        if avEngine == nil {
-            idtap_engine_process_commands(handle)
-            vocal.pump()
-        }
         left.withUnsafeMutableBufferPointer { lp in
             right.withUnsafeMutableBufferPointer { rp in
-                idtap_engine_render(handle, lp.baseAddress, rp.baseAddress, Int32(frames))
+                guard avEngine == nil else {
+                    idtap_engine_render(handle, lp.baseAddress, rp.baseAddress, Int32(frames))
+                    return
+                }
+                // No device, so no vocal thread: apply the control calls made so far and render the
+                // voice ahead here. A pump fills the ring about 7000 frames ahead, so a longer call is
+                // rendered in pieces with a pump before each.
+                var done = 0
+                repeat {
+                    let n = min(frames - done, AudioEngine.offlinePieceFrames)
+                    idtap_engine_process_commands(handle)
+                    vocal.pump()
+                    idtap_engine_render(handle, lp.baseAddress.map { $0 + done }, rp.baseAddress.map { $0 + done }, Int32(n))
+                    done += n
+                } while done < frames
             }
         }
     }
+    /// Frames rendered offline between two pumps of the voice: within what one pump leaves in the ring.
+    private static let offlinePieceFrames = 4096
 }
 
 public enum AudioEngineError: Error {
