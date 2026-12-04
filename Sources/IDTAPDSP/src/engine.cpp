@@ -209,10 +209,27 @@ struct idtap_engine {
     int64_t vocalOffset = 0;
     double vocalSpeed = 1.0, vocalRatio = 1.0;     // the rate the current generation was announced with
     float vocalFade[kMaxTracks] = {};              // 0 = the stream was missing, 1 = fully in
+    // Leaving a stream. On a jump the next few milliseconds of the stream being left are kept and
+    // faded out under whatever comes next (`vocalTail`). When only the material changed (an edit, a
+    // voice preset: VocalRestart) the track goes on playing the old stream (`vocalOld*`) until the new
+    // one has arrived, then crossfades; so an edit is neither a hole nor a step in a sounding note.
+    static constexpr int32_t kVocalTailMax = 1024;
+    float vocalTail[kMaxTracks][kVocalTailMax] = {};
+    int32_t vocalTailLen[kMaxTracks] = {}, vocalTailPos[kMaxTracks] = {};
+    bool vocalOld[kMaxTracks] = {};                // still on the stream of before the restart
+    uint32_t vocalOldGen[kMaxTracks] = {}, vocalOldPass[kMaxTracks] = {};
+    int64_t vocalOldOffset[kMaxTracks] = {};
+    int32_t vocalOldLeft[kMaxTracks] = {};         // frames before giving up on the new stream
+    int32_t vocalTailFrames() const {
+        const int32_t n = static_cast<int32_t>(kVocalFadeIn * sampleRate);
+        return n < 1 ? 1 : (n > kVocalTailMax ? kVocalTailMax : n);
+    }
+    bool isVocalTrack(size_t ti) const;
+    void vocalKeepTail(size_t ti);
     std::atomic<uint32_t> vocalSeq{0};
     idtap_vocal_state vocalPub{};
     std::vector<float> vocalScratch;
-    void vocalJump();
+    void vocalJump(bool sameTransport = false);
     void vocalSyncRate();
 
     // Sub-block scratch.
@@ -347,10 +364,50 @@ void idtap_engine::applySeek(double seconds) {
     vocalJump();
 }
 
+bool idtap_engine::isVocalTrack(size_t ti) const {
+    if (!program || ti >= program->tracks.size() || ti >= kMaxTracks) return false;
+    const int32_t inst = program->tracks[ti].instrument;
+    return inst == IDTAP_INSTRUMENT_VOCAL_MALE || inst == IDTAP_INSTRUMENT_VOCAL_FEMALE;
+}
+
+/// Keep the next few milliseconds of the stream track `ti` is on, to fade out under what follows.
+void idtap_engine::vocalKeepTail(size_t ti) {
+    const bool old = vocalOld[ti];
+    const uint64_t tag = (static_cast<uint64_t>(old ? vocalOldGen[ti] : vocalGen) << 32) | (old ? vocalOldPass[ti] : vocalPass);
+    const int32_t n = vocalTailFrames();
+    std::memset(vocalTail[ti], 0, sizeof(float) * static_cast<size_t>(n));
+    const int32_t got = vocalFade[ti] > 0 ? vocalRing[ti].read(tag, old ? vocalOldOffset[ti] : vocalOffset, vocalTail[ti], n) : 0;
+    const float level = vocalFade[ti];
+    for (int32_t i = 0; i < got; ++i) vocalTail[ti][i] *= level;
+    vocalTailLen[ti] = got;
+    vocalTailPos[ti] = 0;
+}
+
 /// The vocal stream has to start again from the playhead: the transport jumped or changed rate, or
-/// the writer has new material. A new generation; what the rings hold of the old one is released as
-/// it is read. Audio thread.
-void idtap_engine::vocalJump() {
+/// (`sameTransport`) the writer has new material for where we are. A new generation. Audio thread.
+///
+/// On a jump the stream being left fades out over a few milliseconds and the rings are emptied, so
+/// the writer can fill them for the new place at once (also while paused, when nothing reads them).
+/// With new material and the transport where it was, a sounding track stays on the old stream until
+/// the new one is there (see renderSubBlock).
+void idtap_engine::vocalJump(bool sameTransport) {
+    for (size_t ti = 0; ti < kMaxTracks; ++ti) {
+        if (!isVocalTrack(ti)) { vocalOld[ti] = false; vocalTailLen[ti] = 0; continue; }
+        if (sameTransport && playing) {
+            if (!vocalOld[ti]) {                       // (already waiting: stay on the older stream)
+                vocalOld[ti] = true;
+                vocalOldGen[ti] = vocalGen;
+                vocalOldPass[ti] = vocalPass;
+                vocalOldOffset[ti] = vocalOffset;
+            }
+            vocalOldLeft[ti] = static_cast<int32_t>(0.25 * sampleRate);
+        } else {
+            if (playing) vocalKeepTail(ti); else vocalTailLen[ti] = 0;
+            vocalOld[ti] = false;
+            vocalFade[ti] = 0;
+            vocalRing[ti].drop();
+        }
+    }
     ++vocalGen;
     vocalPass = 0;
     vocalOffset = 0;
@@ -491,7 +548,7 @@ void idtap_engine::processCommands() {
             }
             case CommandType::VocalRestart:
                 vocalSerial = static_cast<uint32_t>(c.i);
-                vocalJump();
+                vocalJump(true);
                 break;
             case CommandType::RecordingReset:
                 // A new recording is behind the ring. What it holds was decoded from the old
@@ -661,21 +718,50 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
                 float* v = vocalScratch.data();
                 std::memset(v, 0, sizeof(float) * static_cast<size_t>(frames));
                 const uint64_t tag = (static_cast<uint64_t>(vocalGen) << 32) | vocalPass;
-                const int32_t got = vocalRing[ti].read(tag, vocalOffset, v, frames);
                 float fade = vocalFade[ti];
+                if (vocalOld[ti]) {
+                    // New material is on its way. Stay on the old stream until the new one covers
+                    // this block (or the old one runs out, or it has taken too long), then leave
+                    // the old one through its tail and fade the new one in.
+                    const uint64_t oldTag = (static_cast<uint64_t>(vocalOldGen[ti]) << 32) | vocalOldPass[ti];
+                    vocalOldLeft[ti] -= frames;
+                    const bool ready = vocalRing[ti].available(tag, vocalOffset, frames) >= frames;
+                    const bool oldThere = vocalRing[ti].available(oldTag, vocalOldOffset[ti], frames) >= frames;
+                    if (ready || !oldThere || vocalOldLeft[ti] <= 0) {
+                        vocalKeepTail(ti);
+                        vocalOld[ti] = false;
+                        fade = 0;
+                    }
+                }
+                const bool old = vocalOld[ti];
+                const int32_t got = old
+                    ? vocalRing[ti].read((static_cast<uint64_t>(vocalOldGen[ti]) << 32) | vocalOldPass[ti], vocalOldOffset[ti], v, frames)
+                    : vocalRing[ti].read(tag, vocalOffset, v, frames);
+                const float dFade = static_cast<float>(1.0 / (kVocalFadeIn * sampleRate));
                 if (got < frames) {
                     fade = 0;
                     std::memset(v, 0, sizeof(float) * static_cast<size_t>(frames));
-                } else {
-                    const float dFade = static_cast<float>(1.0 / (kVocalFadeIn * sampleRate));
+                }
+                const int32_t tailLen = vocalTailLen[ti];
+                int32_t tailPos = vocalTailPos[ti];
+                if (got == frames || tailPos < tailLen) {
                     for (int32_t i = 0; i < frames; ++i) {
-                        if (fade < 1.0f) { fade += dFade; if (fade > 1.0f) fade = 1.0f; }
-                        const float y = v[i] * fade * kVocalTrim * (sG0 + sDg * static_cast<float>(i));
+                        float x = 0;
+                        if (got == frames) {
+                            if (fade < 1.0f) { fade += dFade; if (fade > 1.0f) fade = 1.0f; }
+                            x = v[i] * fade;
+                        }
+                        if (tailPos < tailLen) {
+                            x += vocalTail[ti][tailPos] * (1.0f - static_cast<float>(tailPos + 1) / static_cast<float>(tailLen));
+                            ++tailPos;
+                        }
+                        const float y = x * kVocalTrim * (sG0 + sDg * static_cast<float>(i));
                         outL[i] += y * pL;
                         outR[i] += y * pR;
                         if (std::fabs(y) > tp) tp = std::fabs(y);
                     }
                 }
+                vocalTailPos[ti] = tailPos;
                 vocalFade[ti] = fade;
                 continue;
             }
@@ -1241,9 +1327,11 @@ void idtap_engine_vocal_restart(idtap_engine* e, uint32_t serial) {
     e->reclaim();
 }
 
-int32_t idtap_engine_vocal_writable(const idtap_engine* e, int32_t track) {
+int32_t idtap_engine_vocal_writable(const idtap_engine* e, int32_t track, uint32_t generation) {
     if (!e || track < 0 || track >= kMaxTracks) return 0;
-    return e->vocalRing[track].writableFrames();
+    const int32_t room = e->vocalRing[track].writableFrames();
+    const int32_t ahead = VocalRing::kAheadChunks * VocalRing::kChunkFrames - e->vocalRing[track].queuedFrames(generation);
+    return room < ahead ? room : (ahead < 0 ? 0 : ahead);
 }
 
 int32_t idtap_engine_vocal_push(idtap_engine* e, int32_t track, const float* mono, int32_t frame_count,
@@ -1301,6 +1389,7 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
         if (e->playing) {
             e->musicalFrames += static_cast<double>(sub) * sp;
             e->vocalOffset += sub;
+            for (size_t ti = 0; ti < kMaxTracks; ++ti) if (e->vocalOld[ti]) e->vocalOldOffset[ti] += sub;
             if (wrap) {
                 const double over = e->musicalFrames - e->loopEndFrames;
                 e->musicalFrames = e->loopStartFrames + (over > 0 ? over : 0);
@@ -1310,6 +1399,8 @@ void idtap_engine_render(idtap_engine* e, float* out_left, float* out_right, int
                 // the next pass of the loop: the voice's writer rendered it before we got here
                 ++e->vocalPass;
                 e->vocalOffset = 0;
+                for (size_t ti = 0; ti < kMaxTracks; ++ti)
+                    if (e->vocalOld[ti]) { ++e->vocalOldPass[ti]; e->vocalOldOffset[ti] = 0; }
             } else if (e->loopEnabled && e->musicalFrames > e->loopEndFrames) {
                 // The loop was enabled or moved with the playhead already past its end: a jump
                 // back to the start, which the recording has to be told about like a wrap.

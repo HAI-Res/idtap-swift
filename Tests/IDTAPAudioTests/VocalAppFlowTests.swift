@@ -332,13 +332,9 @@ final class VocalAppFlowTests: XCTestCase {
         XCTAssertGreaterThan(level(x, 1.8, 1.82), 0.7 * level(x, 1.78, 1.8), "the voice dropped out at the edit")
         XCTAssertLessThan(abs(cents(pitch(x, 2.2), 300)), 15)
         XCTAssertLessThan(level(x, 2.6, 2.98), 1e-5)
-        // KNOWN: the edit makes new Singers and restarts every vocal stream at the playhead, so the note that
-        // is sounding jumps to the new Singer's waveform (its glottal phase starts again). Measured here: a
-        // step of 0.027 where the note's largest step is 0.013. EditDuringPlaybackTests' voice test asks for
-        // no click with this bound, but it loads an identical score, which does not rebuild the voice.
-        XCTExpectFailure("a vocal edit restarts the sounding note's stream: a step in the waveform at the edit") {
-            XCTAssertLessThanOrEqual(maxJump(x, 1.799, 1.801), maxJump(x, 1.6, 1.79) * 1.5, "a click at the edit")
-        }
+        // The edit makes new Singers, whose waveform is not the old ones' (the glottal phase starts again):
+        // the engine stays on the old stream until the new one is there and crossfades, so there is no step.
+        XCTAssertLessThanOrEqual(maxJump(x, 1.799, 1.801), maxJump(x, 1.6, 1.79) * 1.5, "a click at the edit")
     }
 
     /// A start consonant is put on a note still to come: its frication is heard before the note, where there
@@ -597,12 +593,14 @@ final class VocalAppFlowTests: XCTestCase {
         let opened = try AppSession(edited)
         opened.recordingVoice = preset                                 // as open does, before the first play
         opened.togglePlay()
-        XCTAssertEqual(x, opened.render(4), "the voice after an edit is not the preset's")
+        // (a seek while playing fades the stream it leaves out under the first 5 ms: compare after that)
+        let settled = { (a: [Float]) in Array(a[480...]) }
+        XCTAssertEqual(settled(x), settled(opened.render(4)), "the voice after an edit is not the preset's")
         XCTAssertNotEqual(x, try played(edited))
 
         s.useRecordingVoice = false
         s.seek(to: 0)
-        XCTAssertEqual(s.render(4), try played(edited), "the default voice did not come back")
+        XCTAssertEqual(settled(s.render(4)), settled(try played(edited)), "the default voice did not come back")
     }
 
     // MARK: Auditions

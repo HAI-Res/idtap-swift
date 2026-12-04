@@ -196,7 +196,9 @@ void idtap_engine_vocal_state(const idtap_engine* e, idtap_vocal_state* out);
 // Starts a new generation at the playhead, tagged `serial`: the caller has new material for the
 // vocal tracks (an edit, a voice preset, a new piece) and whatever was pushed before is stale.
 void idtap_engine_vocal_restart(idtap_engine* e, uint32_t serial);
-int32_t idtap_engine_vocal_writable(const idtap_engine* e, int32_t track);
+// Frames the writer may still push for `generation` on this track: the free room, less what keeps
+// one generation from filling the ring (a new one has to fit beside the one still playing).
+int32_t idtap_engine_vocal_writable(const idtap_engine* e, int32_t track, uint32_t generation);
 // Mono frames at the engine's sample rate. Returns the frames accepted.
 int32_t idtap_engine_vocal_push(idtap_engine* e, int32_t track, const float* mono, int32_t frame_count,
                                 uint32_t generation, uint32_t pass, int64_t position_frames);

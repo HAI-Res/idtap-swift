@@ -32,6 +32,13 @@ public final class AudioEngine {
     private var vocalInstruments: [ScoreInstrument] = []
     private var vocalSerial: UInt32 = 0
     private let vocalQueue = DispatchQueue(label: "idtap.vocal.build", qos: .userInitiated)
+    /// The serial of the newest build asked for; read by queued builds to skip ones already superseded.
+    private let vocalWanted = LockedSerial()
+    /// Tests: take the background path a running device takes, without a device.
+    var vocalBuildsInBackground = false
+    /// Tests: wait until the queued builds are done; keep the build queue busy until `gate` is signalled.
+    func waitForVocalBuilds() { vocalQueue.sync {} }
+    func holdVocalBuilds(until gate: DispatchSemaphore) { vocalQueue.async { gate.wait() } }
 
     public init(sampleRate: Double = 48_000, maxBlockFrames: Int32 = 1024) throws {
         precondition(idtap_dsp_abi_version() == IDTAP_DSP_ABI_VERSION, "IDTAPDSP ABI mismatch")
@@ -85,9 +92,11 @@ public final class AudioEngine {
         }
         vocalSerial += 1
         let serial = vocalSerial, parts = vocalParts, voices = vocalVoices, handle = self.handle
-        if isOutputRunning {
+        vocalWanted.set(serial)
+        if isOutputRunning || vocalBuildsInBackground {
             vocalQueue.async { [weak self] in
-                guard let self else { return }
+                // a burst of edits queues one build each; only the newest is worth making
+                guard let self, self.vocalWanted.get() == serial else { return }
                 self.vocal.install(serial: serial, parts: parts, voices: voices)
                 DispatchQueue.main.async { [weak self] in
                     // the engine takes control calls from one thread; a newer build supersedes this one
@@ -352,4 +361,12 @@ public enum AudioEngineError: Error {
     case creationFailed
     case notImplemented(String)
     case unsupportedFile(String)
+}
+
+/// A serial number read and written from more than one thread.
+final class LockedSerial: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt32 = 0
+    func set(_ v: UInt32) { lock.lock(); value = v; lock.unlock() }
+    func get() -> UInt32 { lock.lock(); defer { lock.unlock() }; return value }
 }

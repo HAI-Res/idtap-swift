@@ -152,13 +152,21 @@ committed; run the script before the first `swift build` and after `KLATT_COMMIT
 - **Staying in step.** The engine publishes where its vocal stream is (`idtap_engine_vocal_state`): a
   generation, bumped by a seek, a speed or transposition change, a loop change and `idtap_engine_vocal_restart`
   (new material), plus the loop. Chunks are pushed tagged with generation, loop pass and position, and the
-  engine plays only the ones for where it is. After a jump while playing there are 10–20 ms before the first
-  chunk arrives; the engine fades in over 5 ms when it does. An edit rebuilds that track's rows in the
-  background and the old voice keeps singing until the new one is ready. Offline (`renderOffline`, no device)
-  the same pump runs inline before each block, so renders are deterministic.
+  engine plays only the ones for where it is. Offline (`renderOffline`, no device) the same pump runs inline
+  before each block, so renders are deterministic.
+- **Leaving a stream** (`VocalHandoverTests`). A jump fades the stream it leaves out over 5 ms (`vocalTail`),
+  empties the rings so the writer can fill them for the new place at once (also while paused), and fades the
+  new stream in; on a device the new stream is 10–20 ms behind the jump. New material at the same place (an
+  edit, a preset) is not a jump: the track stays on the old stream (`vocalOld*`) until the new one covers the
+  block, then crossfades, so a sounding note has neither a hole nor a step. That needs both streams in the
+  ring at once, so the writer keeps a stream to `kAheadChunks` (0.16 s) of the ring's 31 chunks.
+- **Rebuilding.** `VocalStreamer.install` keeps each track's rows with the part and voice they were built from
+  and rebuilds only a track whose part or voice changed; the others get a Singer over the kept rows (a copy).
+  With a device running the build is queued, and a queued build that is no longer the newest is skipped.
 - **Level.** `kVocalTrim` (engine.cpp) sets the voice against the other instruments; it gives the old Swift
   voice's rms on real pieces.
 - **Tests.** `VocalStreamTests` (seek, loop, speed, transposition, edit, the streaming thread),
+  `VocalHandoverTests`, `VocalAppFlowTests` (the app's own call sequences),
   `ConsonantTests`, `VowelTests`, `VocalVoiceTests` (presets), `VocalTrackBuilderTests` in Core.
 
 ### Metronome and drones — `voices/woodblock.h`, `voices/sine.h`

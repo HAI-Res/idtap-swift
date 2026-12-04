@@ -35,6 +35,22 @@ final class VocalStreamer {
     private let setsLock = NSLock()
     private var sets: [UInt32: SingerSet] = [:]
 
+    /// The control rows last built for each track, with what they were built from. Building a track's rows
+    /// is the slow part (its whole length through the voice's front end); a Singer over rows that exist is a
+    /// copy. So an edit to one track, or a preset on one, does not rebuild the others.
+    private struct Rows {
+        var part: VocalPart
+        var voice: VocalVoice
+        var rows: [Double]
+        var frames: Int
+    }
+    private let rowsLock = NSLock()
+    private var rowsCache: [Int: Rows] = [:]
+    /// Tracks whose rows were built (not reused) by the last `install`: for tests.
+    private(set) var lastBuilt: Set<Int> = []
+    /// Tests: called at each `install`.
+    var onInstall: (() -> Void)?
+
     /// One track's stream within the current generation.
     private struct Stream {
         var singer: OpaquePointer
@@ -89,13 +105,39 @@ final class VocalStreamer {
         return String(decoding: buf.prefix(n), as: UTF8.self)
     }
 
-    /// Builds the Singers for `parts` (slow for a long piece: the whole track's rows) and files them under
-    /// `serial`. The engine starts playing them when it is told to restart with that serial.
+    /// Builds the Singers for `parts` (slow for a long piece: the whole track's rows, unless the track and
+    /// its voice are as they were at the last build) and files them under `serial`. The engine starts playing
+    /// them when it is told to restart with that serial. Any thread, one call at a time.
     func install(serial: UInt32, parts: [Int: VocalPart], voices: [Int: VocalVoice]) {
+        onInstall?()
         let set = SingerSet()
+        rowsLock.lock()
+        var cache = rowsCache
+        rowsLock.unlock()
+        var built: Set<Int> = []
         for (track, part) in parts {
-            if let s = VocalStreamer.makeSinger(part, voice: voices[track]) { set.singers[track] = s }
+            let voice = voices[track] ?? .neutral
+            if let c = cache[track], c.voice == voice, c.part == part,
+               let s = c.rows.withUnsafeBufferPointer({ idtap_klatt_sing_from_rows($0.baseAddress, c.frames, UInt32(truncatingIfNeeded: part.seed)) }) {
+                set.singers[track] = s
+                continue
+            }
+            guard let s = VocalStreamer.makeSinger(part, voice: voice) else { cache[track] = nil; continue }
+            set.singers[track] = s
+            built.insert(track)
+            let frames = idtap_klatt_sing_frames(s)
+            var rows = [Double](repeating: 0, count: 70 * frames)
+            if frames > 0, rows.withUnsafeMutableBufferPointer({ idtap_klatt_sing_rows(s, $0.baseAddress) }) == 0 {
+                cache[track] = Rows(part: part, voice: voice, rows: rows, frames: frames)
+            } else {
+                cache[track] = nil
+            }
         }
+        for track in cache.keys where parts[track] == nil { cache[track] = nil }
+        rowsLock.lock()
+        rowsCache = cache
+        lastBuilt = built
+        rowsLock.unlock()
         setsLock.lock()
         sets[serial] = set
         setsLock.unlock()
@@ -149,7 +191,7 @@ final class VocalStreamer {
         }
         for track in streams.keys.sorted() {
             guard var s = streams[track] else { continue }
-            while Int(idtap_engine_vocal_writable(handle, Int32(track))) >= VocalStreamer.chunk {
+            while Int(idtap_engine_vocal_writable(handle, Int32(track), generation)) >= VocalStreamer.chunk {
                 var n = VocalStreamer.chunk
                 if let total = s.passFrames { n = min(n, Int(total - s.position)) }
                 if n > 0 {

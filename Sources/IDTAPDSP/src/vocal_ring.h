@@ -6,7 +6,7 @@
 // `tag`: the engine's vocal generation and loop pass) and where in that stretch it starts (output frames
 // from the stretch's first). The reader asks for (tag, position): chunks of an earlier stretch, or behind
 // the position, are released; chunks of a later stretch (the next loop pass, rendered before the wrap) wait.
-// A jump of the transport is a new generation, so nothing has to be flushed under a lock.
+// A jump of the transport is a new generation; the reader drops what is queued (`drop`), no lock needed.
 
 #ifndef IDTAP_VOCAL_RING_H
 #define IDTAP_VOCAL_RING_H
@@ -21,7 +21,10 @@ namespace idtap {
 class VocalRing {
 public:
     static constexpr int32_t kChunkFrames = 512;
-    static constexpr int32_t kChunks = 32;       // 31 * 512 / 48000 ≈ 0.33 s ahead of the playhead
+    // 31 chunks. The writer keeps one stream at most kAheadChunks ahead, so that when the material changes
+    // under a sounding note there is room for the new stream beside the old one it is still playing.
+    static constexpr int32_t kChunks = 32;
+    static constexpr int32_t kAheadChunks = 15;  // 15 * 512 / 48000 = 0.16 s ahead of the playhead
 
     /// Control thread, before the engine renders.
     void allocate() {
@@ -38,6 +41,18 @@ public:
         const int64_t r = readIdx_.load(std::memory_order_acquire);
         const int64_t freeChunks = kChunks - (w - r) - 1;
         return freeChunks <= 0 ? 0 : static_cast<int32_t>(freeChunks) * kChunkFrames;
+    }
+
+    /// Frames queued for generation `generation` (the high half of a tag), all its passes.
+    int32_t queuedFrames(uint32_t generation) const {
+        const int64_t w = writeIdx_.load(std::memory_order_relaxed);
+        const int64_t r = readIdx_.load(std::memory_order_acquire);
+        int32_t n = 0;
+        for (int64_t k = r; k < w; ++k) {
+            const size_t slot = static_cast<size_t>(k % kChunks);
+            if (static_cast<uint32_t>(tag_[slot] >> 32) == generation) n += count_[slot];
+        }
+        return n;
     }
 
     /// Pushes up to `frames` mono frames as chunks. Returns the frames accepted.
@@ -93,6 +108,27 @@ public:
         }
         return filled;
     }
+
+    /// How many of the `frames` from `position` of stretch `tag` are in the ring, in one run from
+    /// `position`. Releases nothing: a later stretch can be looked for while an earlier one still plays.
+    int32_t available(uint64_t tag, int64_t position, int32_t frames) const {
+        if (data_.empty() || frames <= 0) return 0;
+        const int64_t r = readIdx_.load(std::memory_order_relaxed);
+        const int64_t w = writeIdx_.load(std::memory_order_acquire);
+        int64_t have = position;
+        const int64_t end = position + frames;
+        for (int64_t k = r; k < w && have < end; ++k) {
+            const size_t slot = static_cast<size_t>(k % kChunks);
+            if (tag_[slot] != tag) continue;
+            const int64_t chunkEnd = pos_[slot] + count_[slot];
+            if (pos_[slot] <= have && chunkEnd > have) have = chunkEnd;
+        }
+        return static_cast<int32_t>((have < end ? have : end) - position);
+    }
+
+    /// Releases everything queued, so the writer has the whole ring for what comes next (after a jump
+    /// nothing queued will be played, and while paused nothing would otherwise read it out).
+    void drop() { readIdx_.store(writeIdx_.load(std::memory_order_acquire), std::memory_order_release); }
 
 private:
     std::vector<float> data_;
