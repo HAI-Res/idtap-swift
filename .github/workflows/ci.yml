@@ -33,6 +33,34 @@ jobs:
           REQUIRE_CONTRACT: '1'
         run: swift test
 
+  # The Mac app itself (Apps/), which `swift build` above does not touch: the same Release build a
+  # release makes, ad-hoc signed, with the release script's checks of the bundle (the bundled uv,
+  # Sparkle and its helpers, the Info.plist values), then the app's own tests (Apps/IDTAPTests).
+  app:
+    name: app build + test (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the build number is the commit count
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app && xcodebuild -version
+      - name: Install xcodegen
+        run: brew install xcodegen
+      - name: Build the Klatt voice (vendor/IdtapKlatt.xcframework)
+        env:
+          IDTAP_KLATT_TOKEN: ${{ secrets.IDTAP_KLATT_TOKEN }}
+        run: scripts/build-klatt.sh
+      - name: Check build (Release, ad-hoc signed, bundle checks)
+        run: scripts/release-macos.sh --check-build
+      - name: App tests
+        run: |
+          cd Apps
+          set -o pipefail
+          xcodebuild test -scheme IDTAP-macOS -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd-test" 2>&1 \
+            | grep -E "error:|Test Case .* failed|Executed [0-9]+ tests|\*\* TEST"
+
   model-tools:
     name: model tools (python)
     runs-on: ubuntu-latest

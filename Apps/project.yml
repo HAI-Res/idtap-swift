@@ -114,6 +114,22 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: studio.swara.idtap
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
 
+  # Tests of the Mac app's own code (Apps/IDTAP), as opposed to the package's (Tests/). The bundle
+  # compiles the source files it tests and does not launch the app, so it runs anywhere, CI included.
+  # Add a file to `sources` to test it; a test that needs the whole app needs a hosted bundle instead.
+  IDTAP-macOSTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: IDTAPTests
+      - path: IDTAP/Updates.swift
+    dependencies:
+      - package: Sparkle
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: studio.swara.idtap.tests
+        GENERATE_INFOPLIST_FILE: YES
+
   IDTAP-iOS:
     type: application
     platform: iOS
@@ -168,6 +184,10 @@ schemes:
         IDTAP-macOS: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - IDTAP-macOSTests
   IDTAP-iOS:
     build:
       targets:
