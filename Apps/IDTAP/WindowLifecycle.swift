@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// would launch with nothing on screen (seen after windows became one-per-piece). If a
     /// launch ends up with no window, open a library window through File ▸ New Window.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Updates.shared.start()
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1))
             Self.openWindowIfNone()

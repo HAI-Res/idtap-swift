@@ -100,25 +100,80 @@ An empty history list (not an error) means the profile works.
      already exists (locally or on origin) or that already has a GitHub release;
    - builds Release with hardened runtime, the version from the tag, and the commit count as the
      build number;
-   - verifies the signature (Developer ID, hardened runtime, secure timestamp, no
-     `get-task-allow`);
+   - signs Sparkle's helpers with the Developer ID (they ship ad-hoc signed) and verifies the
+     signature (Developer ID, hardened runtime, secure timestamp, no `get-task-allow`);
    - notarizes with `notarytool submit --wait` and staples the ticket;
    - checks the result with `stapler validate` and `spctl -a -vv` (it must say
      `source=Notarized Developer ID`);
-   - zips with `ditto -c -k --keepParent` and creates a **draft** release `v0.3.0` with
-     `IDTAP-macOS.zip`, naming the commit, the idtap-contract version, the `X-IDTAP-Client`
-     header and the zip's SHA-256.
+   - zips with `ditto -c -k --keepParent`, signs the zip for updates and writes `appcast.xml`
+     (see Updates below);
+   - creates a **draft** release `v0.3.0` with `IDTAP-macOS.zip` and `appcast.xml`, naming the
+     commit, the idtap-contract version, the `X-IDTAP-Client` header and the zip's SHA-256.
 4. Open <https://github.com/HAI-Res/idtap-swift/releases>, read the draft, and publish it.
+   Publishing also offers the update to every installed copy from 0.4.0 on.
 
 **The first release is the contract 0.3.0 build (PR #13).** It goes out only after the server
 that accepts `X-IDTAP-Client: swift/0.3.0` is deployed. Today's production server answers
 that header with a 403, so an earlier release could not save.
 
+## Updates (from 0.4.0)
+
+An installed copy updates itself through [Sparkle](https://sparkle-project.org). It checks once a
+day and on **IDTAP ▸ Check for Updates…**, downloads the new zip, checks its signature, replaces
+the app and restarts it. Unsaved changes are asked about first, as on any quit.
+
+- **The feed** is `appcast.xml`, a file on the release. The app reads
+  `https://github.com/HAI-Res/idtap-swift/releases/latest/download/appcast.xml`, so **publishing
+  the draft is what sends the update out**. A draft is not "latest" and reaches nobody.
+- **The signature.** Each zip is signed with an EdDSA key that is separate from the Developer ID.
+  The public half is in the app (`SUPublicEDKey` in `Apps/project.yml`). The private half is in
+  Jon's login keychain, made on 2026-12-04 with Sparkle's `generate_keys --account idtap`. The
+  release script signs with it and refuses to go on if the keychain's key is not the app's.
+- **Back the key up.** If it is lost, installed copies can never be updated again: they accept
+  only zips signed with it, so everyone would have to install by hand once more. Export it to a
+  temporary file (not the Desktop or Documents, which may sync to iCloud), put the file's contents
+  in 1Password, and delete the file:
+  ```bash
+  f="$(mktemp)"
+  .build-xcode/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account idtap -x "$f"
+  pbcopy < "$f" && rm -P "$f"     # now paste into 1Password, then copy something else
+  ```
+  (any derived-data folder of the app has the tool; `scripts/install-app.sh` makes that one).
+- **Every published release must carry `appcast.xml`.** GitHub's "latest" is the newest published
+  release that is not a pre-release. If that release has no `appcast.xml`, installed copies get an
+  error when they check. The release script always attaches one; do not publish a release made
+  another way without it, and mark anything that is not a Mac release as a pre-release.
+- **The feed address is fixed in the app.** A `SUFeedURL` in the app's preferences is ignored.
+- **The interface** is the app's own (`Apps/IDTAP/Updates.swift`): alerts and one panel of plain
+  text. Sparkle's windows have progress bars and a web view, and this app shows nothing that moves.
+- **Build numbers** must go up from one release to the next, because that is what Sparkle
+  compares. The build number is the commit count, so release from `main`.
+- **Local builds do not update.** Only the release script sets `IDTAP_UPDATES=YES`
+  (`IDTAPUpdates` in Info.plist). In any other build, Check for Updates… is greyed out.
+- Versions before 0.4.0 have no updater: they are replaced by hand one last time.
+
+### Testing an update end to end
+
+Two check builds from two commits (so two build numbers), a feed on this Mac, and the older build
+updating itself. A check build made with `IDTAP_UPDATES=YES` has the self-test switch built in (a
+release never does): with `IDTAP_UPDATE_SELFTEST=1` in the environment the app checks at launch and
+takes the first button of every update alert, and `IDTAP_UPDATE_FEED` names the feed.
+
+```bash
+IDTAP_UPDATES=YES scripts/release-macos.sh --check-build --signed   # at the older commit: the app to update
+IDTAP_UPDATES=YES scripts/release-macos.sh --check-build --signed   # at the newer commit: its zip is the update
+# in a folder with the newer zip as IDTAP-macOS.zip: sign it (sign_update --account idtap -p), write an
+# appcast.xml like the release script's with url http://127.0.0.1:8123/IDTAP-macOS.zip, then
+python3 -m http.server 8123 --bind 127.0.0.1 &
+IDTAP_UPDATE_SELFTEST=1 IDTAP_UPDATE_FEED=http://127.0.0.1:8123/appcast.xml <copy of the older>/IDTAP.app/Contents/MacOS/IDTAP-macOS
+```
+
+The copy's `CFBundleVersion` is the newer build number afterwards, and it is running again.
+
 ## Who can download
 
-The repository is private, so a release's assets download only for someone signed in to GitHub
-with access to HAI-Res/idtap-swift. Anyone outside the org needs another way to get it, such as a
-public repository for releases or another download host. That is a separate decision.
+The repository is public, so anyone can download a published release's `IDTAP-macOS.zip`, and
+installed copies can read the feed without signing in.
 
 ## Not done (yet)
 
