@@ -7,7 +7,7 @@ build_piece for Sa and the Piece. stdout carries one JSON event per line; everyt
 goes to stderr.
 
     python idtap_transcribe.py --audio take.wav --out take.json --voice M --title "Take 2" \
-        --raga Yaman --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
+        --raga Yaman --rerank 4 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
 
 Exit codes: 0 ok, 2 bad arguments, 3 environment (incl. the output can't be written), 4 stale pin,
 5 audio/no singing, 6 processing failed (hum check, Sa, cutting, decoding, or anything unexpected).
@@ -145,6 +145,15 @@ def main():
         fail('import', 3, f'Could not load the model code: {e}')
     if float(TS.V_GATE_DB) != float(want['voicing_gate_db']):
         fail('stale_pin', 4, f'voicing gate is {TS.V_GATE_DB} dB in the code, {want["voicing_gate_db"]} in the pin')
+    if a.rerank > 0:   # decode_phrase reads the sampling temperature and batching from the code; they must match the pin
+        code = dict(rerank_temp=float(getattr(TS, 'RERANK_TEMP', -1)), rerank_batch=bool(getattr(TS, 'RERANK_BATCH', False)))
+        off = [f'{k} {code[k]!r} in the code, {want.get(k)!r} in the pin' for k in code
+               if k in want and code[k] != (float(want[k]) if k == 'rerank_temp' else bool(want[k]))]
+        if off:
+            fail('stale_pin', 4, 'Rerank settings differ: ' + '; '.join(off))
+    if a.device == 'mps' and not torch.backends.mps.is_available():   # the Mac's GPU; same notes on CPU, only slower
+        emit('warning', message="This Mac's GPU isn't available to the model; transcribing on the CPU (slower).")
+        a.device = 'cpu'
 
     emit('phase', phase='load')
     try:

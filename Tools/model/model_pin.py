@@ -48,8 +48,13 @@ CODE_FILES = [('dataset/__init__.py', 'dataset/__init__.py'), ('sing_to_idtap.py
 WEIGHTS = ('export/rg_world_tx_weights.pt', 'rg_world_tx_weights.pt')
 MODEL = 'rg_world_tx'
 # The decoding the app uses. Keep in step with TranscriptionSettings.pinned in the app.
-SETTINGS = dict(decoding='greedy', rerank=0, cutter='voicing', voicing_gate_db=50.0, overlap_s=0.5,
-                octave_margin=1.25, octave_min_s=0.1, octave_skip_types=['cosine'], device='cpu',
+# rerank 4 (2026-12-04, Raymond): greedy + 4 samples at T 0.6, decoded as one batch, the best fit to the
+# phrase's harmonics kept. rerank_temp and rerank_batch are transcribe_stem.RERANK_TEMP / RERANK_BATCH,
+# recorded here; the helper checks the pinned code still has them. device mps (the Mac's GPU): koyaliya_60s
+# 61 s vs ~140 s on CPU, same notes in all 25 phrases (sampling uses CPU random streams); the helper falls
+# back to CPU if the GPU isn't available.
+SETTINGS = dict(decoding='rerank', rerank=4, rerank_temp=0.6, rerank_batch=True, cutter='voicing', voicing_gate_db=50.0, overlap_s=0.5,
+                octave_margin=1.25, octave_min_s=0.1, octave_skip_types=['cosine'], device='mps',
                 hum_filter='auto')
 
 

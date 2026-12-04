@@ -51,12 +51,12 @@ IDTAP.app ──Process──▶ <home>/.venv/bin/python <app>/Resources/model/i
                          └▶ stdout: one JSON event per line; writes the Piece JSON to --out
 ```
 
-- **CPU by default.** On an M3 Max, a 60 s solo vocal (25 phrases) takes about 35 s warm on
-  either CPU or MPS. Cold, it takes 63 s on CPU and 57 s on MPS. About 60% of the time is the
-  two pyin passes (Sa estimate and voicing cutter), so the GPU barely helps.
+- **The Mac's GPU (MPS) since rerank 4 (2026-12-04).** Greedy took about 35 s per 60 s solo vocal on
+  either CPU or MPS (about 60% is the two pyin passes). Batched rerank 4 decodes five hypotheses, which the
+  GPU handles much better: koyaliya_60s took 61 s on MPS vs about 140 s on CPU (a busy M3 Max), with the
+  same notes in all 25 phrases.
   - Peak memory is 1.5–2 GB; MPS also reserves 4.4 GB of GPU memory.
-  - CPU and MPS output are byte-identical.
-  - `--device mps` exists for testing.
+  - If MPS isn't available, the helper says so in a warning event and runs on the CPU.
 - **Model home**: `~/idtap-model`, or the `IDTAP_MODEL_HOME` environment variable. It holds:
   - `.venv/`: Python 3.13 with every package locked to an exact version and hash
     (`Tools/model/requirements.txt`, made from `requirements.in`; about 900 MB).
@@ -100,11 +100,11 @@ IDTAP.app ──Process──▶ <home>/.venv/bin/python <app>/Resources/model/i
 | Setting | Value | Where it is enforced |
 |---|---|---|
 | model | `rg_world_tx` | weights sha1 in `PINNED.json` |
-| decoding | greedy, `--rerank 0` | flag |
+| decoding | rerank 4: greedy + 4 samples at T 0.6, one batch, best harmonic fit kept (`--rerank 4`; temperature and batching pinned in the code, checked against `rerank_temp` / `rerank_batch`) | flag |
 | phrase cutter | voicing, 50 dB gate | flag; helper asserts `transcribe_stem.V_GATE_DB == 50` |
 | overlap past each phrase | 0.5 s | flag |
 | octave check | margin 1.25, min 0.1 s, skip cosine | margin as a flag; min and skip are fixed inside `decode_phrase` and covered by its sha1 |
-| device | cpu | flag |
+| device | mps (CPU if unavailable) | flag |
 | hum filter | auto | flag (`--hum-filter`); `Tools/model/hum_filter.py` |
 
 The helper also checks that the flags it was given match `PINNED.json`'s `settings`. If a
@@ -114,8 +114,8 @@ cluster default changes, an app run is unaffected until someone re-pins and revi
 
 ```
 idtap_transcribe.py --audio FILE --out PIECE.json --voice M|F --title T --raga NAME
-                    [--tonic HZ] --rerank 0 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
-                    [--device cpu] [--home DIR] [--allow-stale-pin]
+                    [--tonic HZ] --rerank 4 --cutter voicing --overlap 0.5 --octave-margin 1.25 --hum-filter auto
+                    [--device mps] [--home DIR] [--allow-stale-pin]
 ```
 
 - **stdout**: JSON lines, one event per line, each with an `event` key.
@@ -188,9 +188,6 @@ pauses and no stray notes.
 
 ## Later
 
-- **Higher quality**: reranking (`--rerank 4` at T 0.6, about 5× the decode time) becomes an
-  option in the sheet once its sealed check (job 3009444) is in. It needs a pin settings entry
-  and one flag; the event protocol doesn't change.
 - **Speed**: run pyin once and share it between the Sa estimate and the voicing cutter (about
   10 s per minute of audio). This is a change to shared `transcribe_stem.py` code and isn't
   assigned yet.
