@@ -147,7 +147,9 @@ final class VocalStreamTests: XCTestCase {
                 out.append(contentsOf: l)
                 let wait = due.timeIntervalSinceNow
                 if wait > 0 { usleep(UInt32(wait * 1e6)) }
-                due = max(due, Date()).addingTimeInterval(block)
+                // Keep to the timeline through ordinary jitter; only a stall of more than a block moves it.
+                if Date() > due.addingTimeInterval(block) { due = Date() }
+                due = due.addingTimeInterval(block)
             }
         }
         e.seek(to: 0.2)
