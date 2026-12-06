@@ -15,19 +15,19 @@ final class ModelInstaller {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .student: "Student model"
+            case .student: "Syllable proposer-refiner distilled model"
             case .lyrics: "Words (lyrics)"
             case .separate: "Voice separation"
-            case .trajectory: "Trajectory model"
+            case .trajectory: "Hindustani LM-RL model"
             case .voice: "Voice presets"
             }
         }
         var detail: String {
             switch self {
-            case .student: "The fast transcriber: pitch curves and syllables. 31 MB to download, about 1.1 GB installed."
-            case .lyrics: "Hears the words of Hindustani and Cantonese singing and times them. About 7 GB, from Hugging Face. Needs the student model."
+            case .student: "A vocal trajectory model for any tradition: it estimates syllables and cuts trajectories at them. 31 MB to download, about 1.1 GB installed."
+            case .lyrics: "Hears the words of Hindustani and Cantonese singing and times them. About 7 GB, from Hugging Face. Needs the syllable proposer-refiner model."
             case .separate: "Takes the voice out of an accompanied recording. About 1.5 GB of public models, and about 1 GB of packages."
-            case .trajectory: "The lab's first transcription model (rg-world-tx). 388 MB to download, about 1.5 GB installed."
+            case .trajectory: "A vocal trajectory model for Hindustani music; it writes Hindi vowels and estimates Sa. 388 MB to download, about 1.5 GB installed."
             case .voice: "Matches the synthesised voice to the singer in a recording. 52 MB to download, about 1 GB installed."
             }
         }
@@ -96,7 +96,7 @@ final class ModelInstaller {
             for c in order {
                 if cancelled { status[c] = .idle; continue }
                 if c == .lyrics, failed.contains(.student) {      // the only dependency: lyrics runs in the student's environment
-                    status[c] = .failed("Not installed: the student model has to go in first.")
+                    status[c] = .failed("Not installed: the syllable proposer-refiner model has to go in first.")
                     continue
                 }
                 let problem = await installOne(c, transport: transport, pack: pack)

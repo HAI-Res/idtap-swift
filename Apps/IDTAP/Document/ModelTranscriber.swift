@@ -64,7 +64,7 @@ enum TranscriptionModel: String, CaseIterable, Identifiable, Sendable {
     case rgWorldTx = "rg_world_tx"
     case student
     var id: String { rawValue }
-    var label: String { self == .rgWorldTx ? "Trajectory model (Hindustani)" : "Student (any tradition)" }
+    var label: String { self == .rgWorldTx ? "Hindustani LM-RL model" : "Syllable proposer-refiner distilled model" }
 }
 
 /// Where a run happens: on this Mac (the pinned helper), or on the lab's worker over ssh, which can
@@ -130,10 +130,10 @@ enum ModelSetup {
     }
     static func studentProblem() -> String? {
         let fm = FileManager.default
-        guard let helper = studentHelper, fm.fileExists(atPath: helper.path) else { return "This copy of IDTAP has no student helper (Resources/model)." }
+        guard let helper = studentHelper, fm.fileExists(atPath: helper.path) else { return "This copy of IDTAP has no helper for the syllable proposer-refiner model (Resources/model)." }
         guard fm.isExecutableFile(atPath: studentPython.path),
               fm.fileExists(atPath: home.appendingPathComponent("student/STUDENT_PINNED.json").path) else {
-            return "The student model isn't set up on this Mac. \(setupHint)"
+            return "The syllable proposer-refiner model isn't set up on this Mac. \(setupHint)"
         }
         return nil
     }
@@ -218,7 +218,7 @@ final class ModelTranscriber {
                settings: TranscriptionSettings = .pinned, model: TranscriptionModel = .rgWorldTx,
                place: TranscriptionPlace = .thisMac, accompanied: Bool = false, language: String? = nil) {
         guard !isRunning else { return }
-        if model == .student, tonic == nil { state = .failed("The student model needs Sa in Hz."); return }
+        if model == .student, tonic == nil { state = .failed("The syllable proposer-refiner model needs Sa in Hz."); return }
         var setupProblem = place == .labServer ? ModelSetup.remoteProblem()
             : model == .student ? ModelSetup.studentProblem() : ModelSetup.problem()
         if setupProblem == nil, place == .thisMac, accompanied { setupProblem = ModelSetup.separateProblem() }

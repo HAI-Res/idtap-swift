@@ -146,7 +146,7 @@ struct NewTranscriptionSheet: View {
                 #if os(macOS)
                 Toggle(isOn: $transcribe) {
                     Text("Transcribe the recording with the model")
-                    Text(modelFitsTradition ? transcribeHint : "The trajectory model is Hindustani only (it writes Hindi vowels). The student takes any tradition.")
+                    Text(modelFitsTradition ? transcribeHint : "The Hindustani LM-RL model is Hindustani only (it writes Hindi vowels). The syllable proposer-refiner model takes any tradition.")
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityIdentifier("transcribe-with-model")
