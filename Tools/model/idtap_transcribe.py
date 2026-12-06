@@ -98,7 +98,7 @@ def main():
         pin = model_pin.read_pin(home)
         built = json.load(open(model_pin.REPO_PIN)) if os.path.exists(model_pin.REPO_PIN) else None
     except (OSError, ValueError) as e:
-        fail('not_set_up', 3, f'A PINNED.json could not be read ({e}). Choose File > Set Up Models… in IDTAP and reinstall the trajectory model.')
+        fail('not_set_up', 3, f'A PINNED.json could not be read ({e}). Choose File > Set Up Models… in IDTAP and reinstall the Hindustani LM-RL model.')
     if pin is None:
         fail('not_set_up', 3, f'The transcription model is not set up in {home} (no PINNED.json). '
                               'Choose File > Set Up Models… in IDTAP to install it.')

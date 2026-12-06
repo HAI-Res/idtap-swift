@@ -156,7 +156,7 @@ def install_lyrics(home):
     """Fetch the recogniser and the aligner (each language's adapter) by loading them once in the student's environment."""
     py = os.path.join(home, 'student', '.venv', 'bin', 'python')
     if not os.path.exists(py):
-        fail('environment', 3, 'Set up the student model first: the lyrics step runs in its environment.')
+        fail('environment', 3, 'Set up the syllable proposer-refiner model first: the lyrics step runs in its environment.')
     emit('phase', phase='download')
     code = ('import sys\nsys.path.insert(0, sys.argv[1])\nimport lyrics as L\n'
             'from transformers import AutoProcessor, Wav2Vec2ForCTC, WhisperForConditionalGeneration, WhisperProcessor\n'

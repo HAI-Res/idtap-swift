@@ -52,7 +52,7 @@ def main():
     if problems and not a.allow_stale_pin:
         missing = not os.path.exists(os.path.join(home, 'STUDENT_PINNED.json'))
         fail('environment' if missing else 'stale_pin', 3 if missing else 4,
-             ("The student model isn't set up on this Mac." if missing else 'The student on this Mac differs from its pin: ' + '; '.join(problems[:3]) + '.')
+             ("The syllable proposer-refiner model isn't set up on this Mac." if missing else 'The syllable proposer-refiner model on this Mac differs from its pin: ' + '; '.join(problems[:3]) + '.')
              + (' Choose File > Set Up Models… in IDTAP to install it.' if missing else ' Choose File > Set Up Models… in IDTAP and reinstall it.'))
     pin = student_pin.read_pin(home) or {}
     if not os.path.exists(a.audio):
@@ -92,7 +92,7 @@ def main():
         raise
     except Exception as e:                                       # noqa: BLE001
         traceback.print_exc()
-        fail('failed', 6, f'The student stopped: {type(e).__name__}: {e}')
+        fail('failed', 6, f'The syllable proposer-refiner model stopped: {type(e).__name__}: {e}')
     if not rep.get('trajectories'):
         fail('audio', 5, 'No singing found in the recording.')
     try:

@@ -349,8 +349,8 @@ nothing preinstalled. Code: `Apps/IDTAP/Document/ModelInstaller.swift`, `Apps/ID
 
 | piece | where it comes from | size |
 |---|---|---|
-| Student model | the lab's pack | 31 MB download, about 1.1 GB installed |
-| Trajectory model | the lab's pack | 388 MB download |
+| Syllable proposer-refiner distilled model (`student` in code) | the lab's pack | 31 MB download, about 1.1 GB installed |
+| Hindustani LM-RL model (`rg_world_tx` in code) | the lab's pack | 388 MB download |
 | Voice presets | the lab's pack | 52 MB download |
 | Voice separation | audio-separator's public model hosts, checked against `separate_pin.FILES` | about 1.5 GB |
 | Words (lyrics) | Hugging Face (Whisper large-v3, MMS), into its usual cache | about 7 GB |
