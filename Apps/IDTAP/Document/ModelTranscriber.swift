@@ -326,6 +326,13 @@ final class ModelTranscriber {
         switch e["event"] as? String {
         case "phase":
             switch e["phase"] as? String {
+            // The lab server's stages before any model runs (Tools/model/idtap_submit.py).
+            case "upload": phase = "Sending the recording to the lab server…"; done = 0; total = 0
+            case "queued":
+                let ahead = e["ahead"] as? Int ?? 0
+                phase = ahead > 0 ? "On the lab server, waiting: another transcription is running there…"
+                                  : "On the lab server, waiting for it to start…"
+                done = 0; total = 0
             case "denoise": phase = "Cleaning the recording…"; separating = true; done = 0; total = 0
             case "separate": phase = "Separating the voice…"; separating = true; done = 0; total = 0
             case "load": phase = "Reading the recording…"; separating = false; done = 0; total = 0

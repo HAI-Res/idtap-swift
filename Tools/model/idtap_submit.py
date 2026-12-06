@@ -13,9 +13,19 @@ from __future__ import annotations
 import argparse, json, shlex, subprocess, sys, time, uuid
 from pathlib import Path
 
+# Follows a job on the worker. While the job waits in incoming/ it says so once (with how many jobs are running
+# ahead of it), and every 15 s checks that a worker is there at all: a job in a folder nobody watches would wait
+# for ever, so that ends the run ("noworker") and takes the job back out.
 FOLLOW = r'''
-R=%(root)s; I=%(id)s; n=0
+R=%(root)s; I=%(id)s; n=0; w=0
 while :; do
+  if [ -d $R/incoming/$I ]; then
+    [ $w -eq 0 ] && echo "{\"event\": \"phase\", \"phase\": \"queued\", \"ahead\": $(ls $R/running 2>/dev/null | wc -l | tr -d ' ')}"
+    w=$((w+1))
+    if [ $((w %% 15)) -eq 0 ] && ! XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active --quiet %(unit)s; then
+      rm -rf $R/incoming/$I; echo "__END__ noworker"; exit 0
+    fi
+  fi
   for s in running done failed; do f=$R/$s/$I/events.jsonl; [ -f "$f" ] && break; done
   if [ -f "$f" ]; then m=$(wc -l < "$f"); [ "$m" -gt "$n" ] && { tail -n +$((n+1)) "$f" | head -n $((m-n)); n=$m; }; fi
   [ -d $R/done/$I ] && { tail -n +$((n+1)) $R/done/$I/events.jsonl; echo "__END__ done"; exit 0; }
@@ -39,6 +49,7 @@ def main():
     ap.add_argument("--no-separate", action="store_true", help="the recording is solo voice or already a vocal stem")
     ap.add_argument("--host", default="mobile01")
     ap.add_argument("--root", default="/scratch/jonmyers/idtap-worker/jobs")
+    ap.add_argument("--unit", default="idtap-worker", help="the worker's systemd user unit on the host")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
     jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -55,10 +66,14 @@ def main():
         if r.returncode != 0:
             sys.exit(f"{' '.join(cmd[:4])} ... failed (exit {r.returncode}); not retrying")
         return r
+    def say(event, **k):                        # the helper's own events, in the worker's format
+        if not a.quiet:
+            print(json.dumps(dict(event=event, **k)), flush=True)
+    say("phase", phase="upload")
     run(ssh + [f"umask 077; mkdir -p {d} && touch {d}/.uploading && cat > {d}/job.json <<'J'\n{json.dumps(job)}\nJ"])
     run(["scp", "-q", str(a.audio), f"{a.host}:{d}/{job['audio']}"])
     run(ssh + [f"rm {d}/.uploading"])
-    p = subprocess.Popen(ssh + [FOLLOW % {"root": shlex.quote(a.root), "id": jid}], stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen(ssh + [FOLLOW % {"root": shlex.quote(a.root), "id": jid, "unit": shlex.quote(a.unit)}], stdout=subprocess.PIPE, text=True)
     end = None
     for line in p.stdout:
         line = line.strip()
@@ -67,6 +82,11 @@ def main():
         if line and not a.quiet:
             print(line, flush=True)
     p.wait()
+    if end == "noworker":
+        say("error", code="environment", message="The lab server's transcription worker isn't running, so nothing "
+            "would pick the recording up. It has been taken back off the server. Ask the lab to start the worker, "
+            "or run on this Mac.")
+        sys.exit(f"job {jid}: no worker on {a.host}")
     if end != "done":
         sys.exit(f"job {jid} {end or 'lost (ssh ended)'}")
     run(["scp", "-q", f"{a.host}:{a.root}/done/{jid}/piece.json", str(a.out)])
