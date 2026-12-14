@@ -54,7 +54,7 @@ let package = Package(
         .executableTarget(name: "IDTAPRender", dependencies: ["IDTAPCore", "IDTAPAudio", "IDTAPScore"]),
 
         .testTarget(name: "IDTAPCoreTests", dependencies: ["IDTAPCore", "IDTAPScore"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore", "IDTAPCore"]),
+        .testTarget(name: "IDTAPAudioTests", dependencies: ["IDTAPAudio", "IDTAPScore", "IDTAPCore", "IdtapKlatt"]),
         .testTarget(name: "IDTAPCanvasTests", dependencies: ["IDTAPCanvas"]),
         .testTarget(name: "IDTAPAPITests", dependencies: ["IDTAPAPI"]),
         .testTarget(name: "IDTAPAnalysisTests", dependencies: ["IDTAPAnalysis", "IDTAPCanvas"]),
