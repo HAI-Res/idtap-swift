@@ -178,10 +178,15 @@ struct LibraryView: View {
                 Text(user.name ?? user.email ?? user.uid).foregroundStyle(.secondary)
                 Button("Sign out") { Task { await window.requestSignOut() } }
             } else {
-                Button(model.isSigningIn ? "Signing in…" : "Sign in with Google") {
-                    Task { await model.signIn() }
+                if model.isSigningIn {
+                    ProgressView().controlSize(.small)
+                    Text("Finish signing in in your browser").foregroundStyle(.secondary)
+                    Button("Cancel") { model.cancelSignIn() }
+                        .keyboardShortcut(.cancelAction)
+                        .help("Stop waiting for the browser; you can sign in again right away")
+                } else {
+                    Button("Sign in with Google") { Task { await model.signIn() } }
                 }
-                .disabled(model.isSigningIn)
             }
         }
         .padding(12)
