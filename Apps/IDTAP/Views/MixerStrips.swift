@@ -35,6 +35,25 @@ enum FaderScale {
         guard db.isFinite, db > -60 else { return "-∞" }
         return String(format: abs(db) < 0.05 ? "0.0" : "%.1f", db)
     }
+    /// The gain `step` dB away (↑/↓, the scroll wheel). From −∞ a step up lands on −60 dB;
+    /// below −60 dB a step down is −∞; the top is +6 dB.
+    static func gain(stepping gain: Float, by step: Double) -> Float {
+        let d = db(gain: gain)
+        guard d.isFinite, d > -60 else { return step > 0 ? self.gain(db: -60) : 0 }
+        let n = d + step
+        return n < -60 ? 0 : self.gain(db: min(maxDB, n))
+    }
+    /// A typed level: "-6", "+3.5", "0", "-inf", "-∞" or "off". nil for anything else.
+    static func gain(typed: String) -> Float? {
+        let t = typed.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "db", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        if ["-∞", "∞", "-inf", "inf", "off", "-infinity"].contains(t) { return 0 }
+        guard let v = Double(t.replacingOccurrences(of: "+", with: "").replacingOccurrences(of: "−", with: "-")),
+              v.isFinite else { return nil }
+        return v <= -60 ? 0 : gain(db: min(maxDB, v))
+    }
+    /// The right-click menu's levels.
+    static let presets: [Double] = [6, 0, -6, -12, -24, -.infinity]
 }
 
 /// The meters' state: levels polled from the engine 30 times a second with a console's fall,
@@ -188,8 +207,8 @@ struct ChannelStrip<Extra: View>: View {
                 Color.clear.frame(height: 40)
             }
             HStack(spacing: 3) {
-                readout(FaderScale.text(FaderScale.db(gain: Float(gain))))
-                    .tip("Fader level (dB)")
+                LevelField(gain: $gain, well: well)
+                    .tip("Fader level (dB): click, type a level, Return")
                 readout(peak > 0 ? FaderScale.text(FaderScale.db(gain: peak)) : "", warn: peak >= 1)
                     .onTapGesture { peak = 0 }
                     .tip("Highest peak (dB); click to clear")
@@ -303,52 +322,179 @@ struct PanKnob: View {
     }
 }
 
-/// The fader: a groove with dB marks and a cap; drag it, double-click for 0 dB.
+/// The fader: the system's own vertical slider (issue #41: the drawn fader's sliding cap was hard
+/// on the eyes). A click anywhere on its track puts the level there at once, with nothing
+/// travelling to get there; a drag continues from that point. Without dragging at all:
+/// ↑ / ↓ step 1 dB (⇧ 0.1 dB) once it is clicked, the scroll wheel steps 1 dB, a right-click
+/// offers common levels, double-click is 0 dB, and the readout above takes a typed level.
+/// The slider holds the fader position (0…1 on `FaderScale`), so its travel keeps the console's
+/// dB scale.
 struct Fader: View {
     @Binding var gain: Double
-    @State private var dragStart: Double?
-    private static let marks: [Double] = [6, 0, -6, -12, -24, -40, -60]
 
     var body: some View {
-        GeometryReader { geo in
-            let h = geo.size.height, capH: CGFloat = 26
-            let travel = h - capH
-            let pos = FaderScale.position(db: FaderScale.db(gain: Float(gain)))
-            ZStack(alignment: .topLeading) {
-                // Marks on the left.
-                ForEach(Self.marks, id: \.self) { db in
-                    let y = capH / 2 + travel * (1 - FaderScale.position(db: db))
-                    Rectangle().fill(WebTheme.g(db == 0 ? 0.85 : 0.5, db == 0 ? 0.15 : 0.5))
-                        .frame(width: db == 0 ? 9 : 5, height: 1)
-                        .position(x: db == 0 ? 4.5 : 2.5, y: y)
-                }
-                // The groove.
-                RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.7))
-                    .frame(width: 4, height: travel)
-                    .position(x: geo.size.width / 2 + 3, y: h / 2)
-                // The cap.
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(LinearGradient(colors: [WebTheme.g(0.78, 0.98), WebTheme.g(0.52, 0.80)], startPoint: .top, endPoint: .bottom))
-                    .overlay(Rectangle().fill(Color.white).frame(height: 1.5))
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.black.opacity(0.4), lineWidth: 0.5))
-                    .frame(width: 22, height: capH)
-                    .position(x: geo.size.width / 2 + 3, y: capH / 2 + travel * (1 - pos))
-            }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { g in
-                    let start = dragStart ?? pos
-                    if dragStart == nil { dragStart = start }
-                    let p = min(1, max(0, start - Double(g.translation.height / max(travel, 1))))
-                    gain = Double(FaderScale.gain(db: FaderScale.db(position: p)))
-                }
-                .onEnded { _ in dragStart = nil })
-            .onTapGesture(count: 2) { gain = 1 }
-        }
-        .frame(width: 34)
-        .tip("Level: drag the fader; double-click for 0 dB")
+        #if os(macOS)
+        FaderSliderView(gain: $gain)
+            .frame(width: 34)
+            .tip("Level: click or drag; ↑/↓ or the scroll wheel for 1 dB steps; right-click for levels; double-click for 0 dB")
+        #else
+        Slider(value: Binding(get: { FaderScale.position(db: FaderScale.db(gain: Float(gain))) },
+                              set: { gain = Double(FaderScale.gain(db: FaderScale.db(position: $0))) }), in: 0...1)
+            .rotationEffect(.degrees(-90))
+            .frame(width: 34)
+        #endif
     }
 }
+
+/// The level readout above a fader, which also takes a typed level (Return applies, Esc leaves
+/// it as it was).
+struct LevelField: View {
+    @Binding var gain: Double
+    var well: Color
+    @State private var text = ""
+    @State private var editing = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Group {
+            if editing {
+                TextField("", text: $text)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.center)
+                    .focused($focused)
+                    .onSubmit { commit() }
+                    .onExitCommand { editing = false }
+                    .onChange(of: focused) { _, f in if !f { editing = false } }
+            } else {
+                Text(FaderScale.text(FaderScale.db(gain: Float(gain))))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        text = FaderScale.text(FaderScale.db(gain: Float(gain)))
+                        editing = true
+                        focused = true
+                    }
+            }
+        }
+        .font(.system(size: 10, weight: .medium, design: .monospaced))
+        .foregroundStyle(WebTheme.text)
+        .frame(maxWidth: .infinity).frame(height: 17)
+        .background(RoundedRectangle(cornerRadius: 3).fill(well))
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.accentColor, lineWidth: editing ? 1 : 0))
+    }
+
+    private func commit() {
+        if let g = FaderScale.gain(typed: text) { gain = Double(g) }
+        editing = false
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+/// NSSlider for a fader: holds the position on `FaderScale`, reports gain.
+struct FaderSliderView: NSViewRepresentable {
+    @Binding var gain: Double
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> FaderSlider {
+        let s = FaderSlider(value: position, minValue: 0, maxValue: 1,
+                            target: context.coordinator, action: #selector(Coordinator.changed(_:)))
+        s.isVertical = true
+        s.isContinuous = true
+        s.controlSize = .regular
+        s.setGain = { [weak coordinator = context.coordinator] g in coordinator?.set(g) }
+        s.currentGain = { [weak coordinator = context.coordinator] in Float(coordinator?.parent.gain ?? 1) }
+        return s
+    }
+
+    func updateNSView(_ s: FaderSlider, context: Context) {
+        context.coordinator.parent = self
+        if abs(s.doubleValue - position) > 1e-9 { s.doubleValue = position }
+        s.isEnabled = context.environment.isEnabled
+    }
+
+    private var position: Double { FaderScale.position(db: FaderScale.db(gain: Float(gain))) }
+
+    final class Coordinator: NSObject {
+        var parent: FaderSliderView
+        init(_ parent: FaderSliderView) { self.parent = parent }
+        @objc func changed(_ s: NSSlider) { parent.gain = Double(FaderScale.gain(db: FaderScale.db(position: s.doubleValue))) }
+        func set(_ g: Float) { parent.gain = Double(g) }
+    }
+}
+
+final class FaderSlider: NSSlider {
+    var setGain: ((Float) -> Void)?
+    var currentGain: (() -> Float)?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    /// A click on the track sets the level under the pointer at once (no animation); the system
+    /// slider then tracks the drag from there. Double-click: 0 dB.
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        if event.clickCount == 2 {
+            setGain?(1)
+            return
+        }
+        let p = convert(event.locationInWindow, from: nil)
+        if let cell = cell as? NSSliderCell {
+            let knob = cell.knobRect(flipped: isFlipped)
+            if !knob.contains(p) {
+                let track = cell.barRect(flipped: isFlipped).insetBy(dx: 0, dy: knob.height / 2)
+                var frac = Double((p.y - track.minY) / max(track.height, 1))
+                if isFlipped { frac = 1 - frac }
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0
+                    doubleValue = min(maxValue, max(minValue, minValue + frac * (maxValue - minValue)))
+                }
+                sendAction(action, to: target)
+            }
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let step = event.modifierFlags.contains(.shift) ? 0.1 : 1.0
+        switch event.specialKey {
+        case .upArrow?, .rightArrow?: stepBy(step)
+        case .downArrow?, .leftArrow?: stepBy(-step)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let d = event.scrollingDeltaY
+        guard abs(d) > 0.5 else { return }
+        // trackpads send many small deltas: one dB per notch-sized amount
+        stepBy(d > 0 ? 1 : -1)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let m = NSMenu()
+        for db in FaderScale.presets {
+            let item = NSMenuItem(title: db.isFinite ? (db > 0 ? "+" : "") + String(format: "%.0f dB", db) : "−∞ (off)",
+                                  action: #selector(pickPreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = db
+            m.addItem(item)
+        }
+        return m
+    }
+
+    @objc private func pickPreset(_ item: NSMenuItem) {
+        guard let db = item.representedObject as? Double else { return }
+        setGain?(FaderScale.gain(db: db))
+    }
+
+    private func stepBy(_ db: Double) {
+        guard let g = currentGain?() else { return }
+        setGain?(FaderScale.gain(stepping: g, by: db))
+    }
+}
+#endif
 
 /// A level meter on the fader's scale, green to yellow to red, with its dB marks.
 struct LevelMeter: View {

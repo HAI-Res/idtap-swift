@@ -40,7 +40,7 @@ def main():
     ap.add_argument('--tonic', type=float, required=True, help='Sa in Hz (the student cannot estimate it yet)')
     ap.add_argument('--lam', type=float, default=0.05, help='density: larger writes fewer dots')
     ap.add_argument('--raga', help='raga name for the piece')
-    ap.add_argument('--language', help='hin, yue-jyutping or kmr-script_latin: the syllables are written in its phoneme pack, and for hin and yue the words come from a recogniser (lyrics.py)')
+    ap.add_argument('--language', help='hin, yue-jyutping or kmr-script_latin: the syllables are written in its phoneme pack, and for hin, yue and kmr the words come from a recogniser (lyrics.py)')
     ap.add_argument('--no-lyrics', action='store_true', help="keep the student's own syllable text")
     ap.add_argument('--home')
     ap.add_argument('--allow-stale-pin', action='store_true')

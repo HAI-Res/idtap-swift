@@ -6,8 +6,11 @@ goes on the nearest trajectory start.
 
     piece_json, report = add_lyrics(piece_json, "voice_stem.wav", "hin")
 
-Languages: hin (Devanagari), yue-jyutping (characters -> Jyutping, needs pycantonese). Anything else returns the
-piece unchanged with report["lyrics"] = "unsupported". Needs transformers; the two models are about
+Languages: hin (Devanagari), yue-jyutping (characters -> Jyutping, needs pycantonese), kmr-script_latin (Kurmanji).
+Whisper has no Kurmanji, so for it MMS both hears and places the text: its own reading, each word that is not in
+the Kurmanji word list (data/kmr_lexicon.tsv) replaced by a listed word within two letter edits when that costs
+little against the audio (the November dengbêj word check), and dengbêj vocables ("wey", "lê", "hey") kept as
+heard. Anything else returns the piece unchanged with report["lyrics"] = "unsupported". Needs transformers; the two models are about
 7 GB on first use. Runs on CUDA, else Apple MPS, else the CPU.
 """
 from __future__ import annotations
@@ -24,7 +27,8 @@ except ImportError:                                           # the app's flat c
     import syllables as SY
 
 LANGS = {"hin": {"whisper": "hi", "mms": "hin"},
-         "yue-jyutping": {"whisper": "yue", "mms": "yue-script_traditional"}}
+         "yue-jyutping": {"whisper": "yue", "mms": "yue-script_traditional"},
+         "kmr-script_latin": {"mms": "kmr-script_latin", "lexicon": "kmr_lexicon.tsv"}}
 WHISPER, ALIGNER = "openai/whisper-large-v3", "facebook/mms-1b-all"
 SR, LO, HI = 16000, 12.0, 20.0                                # the recogniser hears 12-20 s at a time, cut at quiet points
 
@@ -79,10 +83,22 @@ def forced_align(lp, tokens, blank):
     return [(f if f is not None else 0, float(np.exp(lp[f if f is not None else 0, k]))) for f, k in zip(first, tokens)]
 
 
-def recognise(wav, language, progress=lambda *a, **k: None):
-    """[{t0, t1, text}]: what Whisper hears in each 12-20 s stretch that has singing in it."""
-    import torch
-    from transformers import pipeline
+_MMS = {}
+
+
+def _mms(lang):
+    """(processor, model on the device) for an MMS adapter, kept: hearing and placing use the same one."""
+    if lang not in _MMS:
+        from transformers import AutoProcessor, Wav2Vec2ForCTC
+        proc = AutoProcessor.from_pretrained(ALIGNER, target_lang=lang)
+        model = Wav2Vec2ForCTC.from_pretrained(ALIGNER, target_lang=lang, ignore_mismatched_sizes=True).eval().to(_device())
+        _MMS.clear()
+        _MMS[lang] = (proc, model)
+    return _MMS[lang]
+
+
+def _spans(wav):
+    """12-20 s stretches cut at quiet points, the silent ones left out."""
     hop = SR // 50
     rms = wav[: len(wav) // hop * hop].reshape(-1, hop).pow(2).mean(1).sqrt().numpy()
     cuts, p = [0], 0
@@ -92,8 +108,17 @@ def recognise(wav, language, progress=lambda *a, **k: None):
         cuts.append(p)
     cuts.append(len(wav))
     loud = float(np.percentile(rms, 95)) + 1e-9 if len(rms) else 1.0
-    spans = [(s0, s1) for s0, s1 in zip(cuts[:-1], cuts[1:])
-             if s1 - s0 >= SR // 2 and float(wav[s0:s1].abs().max()) >= 0.02 * loud]
+    return [(s0, s1) for s0, s1 in zip(cuts[:-1], cuts[1:])
+            if s1 - s0 >= SR // 2 and float(wav[s0:s1].abs().max()) >= 0.02 * loud]
+
+
+def recognise(wav, language, progress=lambda *a, **k: None):
+    """[{t0, t1, text}]: what the recogniser hears in each 12-20 s stretch that has singing in it."""
+    if "whisper" not in LANGS[language]:
+        return _recognise_ctc(wav, language, progress)
+    import torch
+    from transformers import pipeline
+    spans = _spans(wav)
 
     def run(device):
         pipe = pipeline("automatic-speech-recognition", model=WHISPER, device=device,
@@ -117,14 +142,140 @@ def recognise(wav, language, progress=lambda *a, **k: None):
         return run("cpu")
 
 
+# Dengbêj vocables: sung syllables that are not dictionary words and must not be "repaired" into one
+VOCABLE = re.compile(r"^(h?e+y*|ê+y*|w?a+y+ê*y*|(he)?y?w?a+|l[êe]+|o+|y[êe]+y*|h[êe]+|hey+|wey+|ax+|a+h*|e+h+|way[êe]y*|lo+|ey+)$")
+
+
+class Lexicon:
+    """A word list with counts, and every listed word within two letter edits of a string (symmetric deletes)."""
+
+    def __init__(self, path):
+        from pathlib import Path
+        self.count = {}
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#"):
+                w, c = line.split("\t")
+                self.count[w] = int(c)
+        self._del = {}
+        for w in self.count:
+            for d in self._deletes(w):
+                self._del.setdefault(d, []).append(w)
+
+    @staticmethod
+    def _deletes(w, depth=2):
+        out, layer = {w}, {w}
+        for _ in range(depth):
+            layer = {x[:i] + x[i + 1:] for x in layer if len(x) > 1 for i in range(len(x))}
+            out |= layer
+        return out
+
+    def near(self, word, maxd):
+        cands = set()
+        for d in self._deletes(word, maxd):
+            cands.update(self._del.get(d, ()))
+        return [(c, d) for c in cands if (d := _edits(word, c)) <= maxd]
+
+
+def _edits(a, b):
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def path_score(lp, tokens, blank):
+    """Log-probability of the best CTC path that spells `tokens` over the frames of `lp` [frames, classes]."""
+    T, n = lp.shape[0], len(tokens)
+    if n == 0 or T < n:
+        return -1e9
+    ext = [blank] * (2 * n + 1)
+    ext[1::2] = tokens
+    idx, S, NEG = np.array(ext), 2 * n + 1, -1e30
+    skip = np.zeros(S, bool)
+    skip[2:] = (idx[2:] != blank) & (idx[2:] != idx[:-2])
+    dp = np.full(S, NEG); dp[0] = lp[0, blank]; dp[1] = lp[0, ext[1]]
+    for t in range(1, T):
+        prev = np.concatenate(([NEG], dp[:-1]))
+        prev2 = np.where(skip, np.concatenate(([NEG, NEG], dp[:-2])), NEG)
+        dp = np.maximum(np.maximum(dp, prev), prev2) + lp[t, idx]
+    return float(max(dp[-1], dp[-2]))
+
+
+def repair(word, lp, vocab, blank, lex):
+    """(the word to write, what happened): kept if listed or a vocable; else the listed word within two edits that
+    best trades sound (nats lost against the raw reading, over the word's own frames) for frequency, if the sound
+    allows it. Thresholds from word_check.py (2026-11-16)."""
+    import math
+    if word in lex.count:
+        return word, "word"
+    if VOCABLE.match(word):
+        return word, "vocable"
+    letters = [c for c in word if c in vocab]
+    base = path_score(lp, [vocab[c] for c in letters], blank)
+    best = None
+    for c, _ in lex.near(word, 1 if len(word) <= 3 else 2):
+        if any(ch not in vocab for ch in c):
+            continue
+        cost = base - path_score(lp, [vocab[ch] for ch in c], blank)
+        total = cost - 0.6 * math.log(lex.count[c])
+        if best is None or total < best[0]:
+            best = (total, c, cost)
+    if best and best[2] < 4.0 + 1.5 * (len(word) > 5):
+        return best[1], "repaired"
+    return word, "unknown"
+
+
+def _recognise_ctc(wav, language, progress):
+    """MMS hears the text itself (greedy CTC), then each word is checked against the language's word list."""
+    import torch
+    from pathlib import Path
+    lang = LANGS[language]
+    proc, model = _mms(lang["mms"])
+    vocab, blank = proc.tokenizer.get_vocab(), proc.tokenizer.pad_token_id
+    inv = {v: k for k, v in vocab.items()}
+    sep = vocab.get("|")
+    lex = Lexicon(Path(__file__).parent / "data" / lang["lexicon"]) if lang.get("lexicon") else None
+    spans, out = _spans(wav), []
+    for n, (s0, s1) in enumerate(spans):
+        x = wav[s0:s1]
+        x = x / (x.abs().max() + 1e-9) * 0.9
+        inp = proc(x.numpy(), sampling_rate=SR, return_tensors="pt").to(model.device)
+        with torch.no_grad():
+            lp = model(**inp).logits[0].float().log_softmax(-1).cpu().numpy().astype(np.float64)
+        ids, words, cur, prev = lp.argmax(-1), [], [], blank
+        for f, k in enumerate(ids):                          # collapse repeats, drop blanks, split at "|"
+            if k != prev and k != blank:
+                if k == sep:
+                    if cur: words.append(cur); cur = []
+                else:
+                    cur.append((f, inv[int(k)]))
+            prev = k
+        if cur:
+            words.append(cur)
+        heard, raw, verdicts = [], [], []
+        for wi, w in enumerate(words):
+            text = "".join(c for _, c in w)
+            raw.append(text)
+            if lex is None:
+                heard.append(text); continue
+            f0 = max(words[wi - 1][-1][0] + 1 if wi else 0, w[0][0] - 12)
+            f1 = min(words[wi + 1][0][0] - 1 if wi + 1 < len(words) else len(ids) - 1, w[-1][0] + 12)
+            fixed, v = repair(text, lp[f0:f1 + 1], vocab, blank, lex)
+            heard.append(fixed); verdicts.append(v)
+        if heard:
+            out.append({"t0": s0 / SR, "t1": s1 / SR, "text": " ".join(heard), "raw": " ".join(raw), "verdicts": verdicts})
+        progress("lyrics", n + 1, len(spans))
+    return out
+
+
 def align(wav, utterances, language):
     """Each utterance's characters with a start time: [{t0, t1, text, chars: [{c, t, p, word_end}]}]."""
     import torch
-    from transformers import AutoProcessor, Wav2Vec2ForCTC
-    lang = LANGS[language]["mms"]
-    proc = AutoProcessor.from_pretrained(ALIGNER, target_lang=lang)
-    dev = _device()
-    model = Wav2Vec2ForCTC.from_pretrained(ALIGNER, target_lang=lang, ignore_mismatched_sizes=True).eval().to(dev)
+    proc, model = _mms(LANGS[language]["mms"])
+    dev = model.device
     vocab, blank = proc.tokenizer.get_vocab(), proc.tokenizer.pad_token_id
     out = []
     for u in utterances:
@@ -158,7 +309,6 @@ def align(wav, utterances, language):
                         else t[lo] + (t[hi] - t[lo]) * (i - lo) / (hi - lo))
         out.append({"t0": u["t0"], "t1": u["t1"], "text": u["text"],
                     "chars": [{"c": c, "t": float(x_), "p": pp, "word_end": e} for c, x_, pp, e in zip(chars, t, p, ends)]})
-    del model
     return out
 
 
@@ -192,6 +342,49 @@ def _hindi(aligned):
             i = j
     for s in out:
         s["keys"] = SY.keys(s["text"], "hin")
+    return out
+
+
+_KMR_VOWELS = set("aeêiîouû")
+
+
+def kurmanji_syllables(word):
+    """A Kurmanji word in Latin letters -> its syllables: one per vowel; between two vowels a single consonant
+    starts the next syllable and of a run the last does ("dengbêj" -> deng-bêj, "kilam" -> ki-lam). "xw" counts
+    as one consonant (xwe, dixwaze -> di-xwa-ze). A word with no vowel is one syllable."""
+    w = unicodedata.normalize("NFC", word.lower())
+    units, i = [], 0
+    while i < len(w):
+        n = 2 if w.startswith("xw", i) else 1
+        units.append(w[i:i + n]); i += n
+    vi = [k for k, u in enumerate(units) if u in _KMR_VOWELS]
+    if len(vi) < 2:
+        return [w]
+    cuts = []
+    for a, b in zip(vi[:-1], vi[1:]):
+        gap = b - a - 1
+        cuts.append(b if gap == 0 else b - 1)
+    out, start = [], 0
+    for c in cuts:
+        out.append("".join(units[start:c])); start = c
+    out.append("".join(units[start:]))
+    return out
+
+
+def _kurmanji(aligned):
+    out = []
+    for u in aligned:
+        ch, i = u["chars"], 0
+        while i < len(ch):
+            j = i
+            while not ch[j]["word_end"]:
+                j += 1
+            word, k = ch[i:j + 1], 0
+            for syl in kurmanji_syllables("".join(c["c"] for c in word)):
+                out.append({"t": word[min(k, len(word) - 1)]["t"], "text": syl, "roman": "",
+                            "keys": SY.keys(syl, "kmr-script_latin")})
+                k += len(syl)
+            i = j + 1
     return out
 
 
@@ -250,12 +443,17 @@ def add_lyrics(piece, stem, language, progress=lambda *a, **k: None):
         progress("lyrics", 0, 1)
         heard = recognise(wav, language, progress)
         aligned = align(wav, heard, language)
-        sylls = _hindi(aligned) if language == "hin" else _cantonese(aligned)
+        sylls = {"hin": _hindi, "yue-jyutping": _cantonese, "kmr-script_latin": _kurmanji}[language](aligned)
         if not sylls:
             return piece, {"lyrics": "none heard"}
         piece, dist = apply(piece, sylls, language)
         d = np.array(dist)
-        return piece, {"lyrics": "ok", "lyric_lines": [u["text"] for u in heard], "lyric_syllables": len(sylls),
+        extra = {}
+        if any("verdicts" in u for u in heard):
+            from collections import Counter
+            extra = {"lyric_raw_lines": [u["raw"] for u in heard],
+                     "lyric_words": dict(Counter(v for u in heard for v in u.get("verdicts", [])))}
+        return piece, {**extra, "lyrics": "ok", "lyric_lines": [u["text"] for u in heard], "lyric_syllables": len(sylls),
                        "lyric_marks": sum(len(ph["syllables"]) for ph in piece["phraseGrid"][0]),
                        "lyric_within_150ms": float((d <= 0.15).mean()), "lyric_over_300ms": int((d > 0.3).sum())}
     except Exception as e:                                    # noqa: BLE001
