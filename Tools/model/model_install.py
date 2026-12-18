@@ -115,10 +115,15 @@ def swap_in(stage, home, spec):
 
 
 def run(cmd, what, **kw):
+    """Run cmd; on failure say what went wrong in the command's own words (its last line of output), not only its exit code."""
     try:
-        subprocess.run(cmd, check=True, stdout=sys.stderr, **kw)
-    except (subprocess.CalledProcessError, OSError) as e:
-        fail('environment', 3, f'{what} failed ({e}). Check the network and try again.')
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+    except OSError as e:
+        fail('environment', 3, f'{what} failed ({e}).')
+    sys.stderr.write(r.stdout or '')
+    if r.returncode:
+        last = next((l.strip() for l in reversed((r.stdout or '').splitlines()) if l.strip()), f'exit status {r.returncode}')
+        fail('environment', 3, f'{what} failed: {last[-300:]}')
 
 
 def install_separate(home, uv):
@@ -132,6 +137,15 @@ def install_separate(home, uv):
     if not os.path.exists(py):
         run([uv, 'venv', '-q', '--python', '3.12', os.path.join(sep, '.venv')], 'Making the Python environment')
     run([uv, 'pip', 'install', '-q', '--python', py] + S.PACKAGES, 'Installing the separation packages')
+    link = os.path.join(sep, '.venv', 'bin', 'ffmpeg')
+    if not os.path.exists(link):
+        r = subprocess.run([py, '-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'], capture_output=True, text=True)
+        if r.returncode or not os.path.exists(r.stdout.strip()):
+            fail('environment', 3, f'The separation environment has no ffmpeg: {(r.stderr or r.stdout).strip()[-300:]}')
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink(r.stdout.strip(), link)
+    env = dict(os.environ, PATH=S.search_path(sep))
     emit('phase', phase='download')
     want = [n for n, sha in S.FILES.items() if sha and not (os.path.exists(os.path.join(models, n))
                                                              and S.sha1_file(os.path.join(models, n)) == sha)]
@@ -139,7 +153,7 @@ def install_separate(home, uv):
         code = ('import sys, tempfile\nfrom audio_separator.separator import Separator\n'
                 's = Separator(model_file_dir=sys.argv[1], output_dir=tempfile.mkdtemp())\n'
                 'for n in sys.argv[2:]:\n    s.download_model_files(n)\n')
-        run([py, '-c', code, models] + want, 'Downloading the separation models')
+        run([py, '-c', code, models] + want, 'Downloading the separation models', env=env)
     emit('phase', phase='verify')
     for n, sha in S.FILES.items():
         p = os.path.join(models, n)
