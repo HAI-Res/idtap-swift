@@ -111,7 +111,18 @@ public final class LoopbackAuthListener: @unchecked Sendable {
 
     /// Wait for a `/callback` whose `state` matches. Mismatched or code-less requests are
     /// answered and ignored; the wait continues.
+    /// Cancelling the calling task ends the wait with `LoopbackError.cancelled` and closes
+    /// the port, so a sign-in the user gave up on (lost browser tab, wrong account) can be
+    /// abandoned at once instead of after `timeout`.
     public func waitForCallback(timeout: TimeInterval = LoopbackAuthListener.defaultTimeout) async throws -> AuthCallback {
+        try await withTaskCancellationHandler {
+            try await waitForCallbackUncancellable(timeout: timeout)
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    private func waitForCallbackUncancellable(timeout: TimeInterval) async throws -> AuthCallback {
         try await withCheckedThrowingContinuation { cont in
             lock.lock()
             if let pending = pendingResult {

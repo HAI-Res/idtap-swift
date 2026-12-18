@@ -77,6 +77,16 @@ public final class WebAuthenticationSessionAuthenticator: NSObject, WebAuthentic
     public override init() { super.init() }
 
     public func authenticate(url: URL, callbackScheme: String) async throws -> URL {
+        // Cancelling the calling task closes the browser sheet; its completion handler then
+        // reports `.canceledLogin`, which ends the wait below.
+        try await withTaskCancellationHandler {
+            try await present(url: url, callbackScheme: callbackScheme)
+        } onCancel: {
+            DispatchQueue.main.async { self.session?.cancel() }
+        }
+    }
+
+    private func present(url: URL, callbackScheme: String) async throws -> URL {
         let once = Once()
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.main.async {

@@ -91,13 +91,36 @@ final class AppModel {
         if user != nil { await refreshLibrary() }
     }
 
+    /// The sign-in under way, so Cancel can stop it. While it runs the app is waiting for
+    /// the browser to come back, which can take up to five minutes if the tab got lost.
+    private var signInTask: Task<Void, Never>?
+
     func signIn() async {
+        if let running = signInTask { await running.value; return }
+        let task = Task { await runSignIn() }
+        signInTask = task
+        await task.value
+    }
+
+    /// Stop waiting for the browser. The sign-in page may stay open; finishing it later
+    /// does nothing, and Sign in starts a fresh attempt.
+    func cancelSignIn() {
+        signInTask?.cancel()
+    }
+
+    private func runSignIn() async {
         isSigningIn = true
-        defer { isSigningIn = false }
+        defer { isSigningIn = false; signInTask = nil }
         do {
-            user = try await client.signIn()
+            let signedIn = try await client.signIn()
+            try Task.checkCancellation()
+            user = signedIn
             await refreshLibrary()
         } catch {
+            // The user pressed Cancel: that is not a failure to report.
+            if Task.isCancelled || error is CancellationError { return }
+            if case LoopbackError.cancelled = error { return }
+            if case WebAuthError.cancelledByUser = error { return }
             lastError = "Sign-in failed: \(error)"
         }
     }

@@ -113,6 +113,30 @@ final class LoopbackListenerTests: XCTestCase {
         }
     }
 
+    /// The app's Cancel button cancels the sign-in task; that must end the wait now, not
+    /// after the five-minute timeout, and close the port.
+    func testCancellingTheTaskEndsTheWait() async throws {
+        let listener = LoopbackAuthListener(expectedState: PKCE.state())
+        let port = try await listener.start()
+        let waiting = Task { try await listener.waitForCallback(timeout: 60) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let started = Date()
+        waiting.cancel()
+        do {
+            _ = try await waiting.value
+            XCTFail("expected the wait to end with .cancelled")
+        } catch let error as LoopbackError {
+            XCTAssertEqual(error, .cancelled)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        // The port is closed: a late browser redirect finds nobody.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        do {
+            _ = try await hit(port: port, path: "/callback?code=late&state=x")
+            XCTFail("listener should be closed after cancel")
+        } catch {}
+    }
+
     func testEachListenerGetsItsOwnPort() async throws {
         let a = LoopbackAuthListener(expectedState: PKCE.state())
         let b = LoopbackAuthListener(expectedState: PKCE.state())
