@@ -490,6 +490,14 @@ public struct TimelineRenderer {
     /// Height of the syllable line along the bottom of the plot.
     var syllableLaneHeight: CGFloat { style.phonemeFontSize + 12 }
 
+    /// Baseline that centres a line of `size`-point text on `midY` in the top-left-origin space:
+    /// the glyph box rises `ascent` above the baseline and drops `descent` below it. (`.leftMiddle`
+    /// puts text high; the other labels were placed against that, so only the lane uses this.)
+    func laneBaseline(midY: CGFloat, size: CGFloat) -> CGFloat {
+        let laid = TextLineCache.shared.line("Xg", size: size)
+        return midY + (laid.ascent - laid.descent) / 2
+    }
+
     /// The syllables' text in one line along the bottom: a box per syllable from its start to the next
     /// syllable's start, so the words read left to right without sitting on the curve or on each other.
     /// The bars on the curve mark where each one starts.
@@ -516,8 +524,8 @@ public struct TimelineRenderer {
             while size > 9, textWidth(item.text, size: size) > box.width - 7 { size -= 1 }
             ctx.saveGState()
             ctx.clip(to: box.insetBy(dx: 1, dy: 0))
-            drawText(item.text, in: ctx, at: CGPoint(x: item.x + 4, y: band.midY), size: size,
-                     color: CGColor(gray: 1, alpha: 1), anchor: .leftMiddle)
+            drawText(item.text, in: ctx, at: CGPoint(x: item.x + 4, y: laneBaseline(midY: band.midY, size: size)),
+                     size: size, color: CGColor(gray: 1, alpha: 1), anchor: .leftBaseline)
             ctx.restoreGState()
         }
         ctx.restoreGState()
