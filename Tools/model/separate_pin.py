@@ -26,13 +26,25 @@ FILES = {
     'model_bs_roformer_ep_317_sdr_12.9755.yaml': None,
     'download_checks.json': None,
 }
-PACKAGES = ['audio-separator==0.48.0', 'onnxruntime', 'audioread', 'soundfile']
+PACKAGES = ['audio-separator==0.48.0', 'onnxruntime', 'audioread', 'soundfile', 'imageio-ffmpeg==0.8.2']
+# audio-separator and separate_engine call `ffmpeg` by name. An app opened from the Finder has only the system PATH,
+# and most Macs have no ffmpeg at all, so the environment carries its own (imageio-ffmpeg's static arm64 build,
+# linked as .venv/bin/ffmpeg); a Homebrew one is used if that link is missing.
 HOST = os.environ.get('IDTAP_SLURM_HOST', 'slurm-login.csail.mit.edu')
 
 
 def home_dir(arg=None):
     h = arg or os.environ.get('IDTAP_MODEL_HOME') or os.path.join(os.path.expanduser('~'), 'idtap-model')
     return os.path.join(os.path.expanduser(h), 'separate')
+
+
+def search_path(home):
+    """PATH for anything that runs ffmpeg: the environment's own first, then the caller's, then Homebrew's."""
+    return os.pathsep.join([os.path.join(home, '.venv', 'bin'), os.environ.get('PATH', ''), '/opt/homebrew/bin', '/usr/local/bin'])
+
+
+def ffmpeg(home):
+    return shutil.which('ffmpeg', path=search_path(home))
 
 
 def sha1_file(path):
@@ -56,6 +68,8 @@ def verify(home, hashes=False):
             problems.append(f'models/{name} differs from the pin')
     if not os.path.exists(os.path.join(home, '.venv', 'bin', 'python')):
         problems.append(f'no environment at {home}/.venv')
+    elif not ffmpeg(home):
+        problems.append(f'no ffmpeg for {home}/.venv')
     return problems
 
 

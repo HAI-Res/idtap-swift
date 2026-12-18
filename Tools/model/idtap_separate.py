@@ -39,12 +39,12 @@ def main():
     if not os.path.exists(a.audio):
         emit('error', code='audio', message=f'No recording at {a.audio}')
         sys.exit(5)
-    os.environ['PATH'] = os.pathsep.join([os.environ.get('PATH', ''), '/opt/homebrew/bin', '/usr/local/bin', os.path.expanduser('~/bin')])
+    os.environ['PATH'] = os.pathsep.join([separate_pin.search_path(home), os.path.expanduser('~/bin')])
     t0 = time.time()
     try:
         import shutil
         if not shutil.which('ffmpeg'):
-            emit('error', code='environment', message='Voice separation needs ffmpeg (brew install ffmpeg).')
+            emit('error', code='environment', message='Voice separation has no ffmpeg. Reinstall Voice separation in File > Set Up Models….')
             sys.exit(3)
         import separate_engine
         chain = separate_engine.Chain(os.path.join(home, 'models'))
