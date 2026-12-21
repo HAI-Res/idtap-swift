@@ -38,7 +38,7 @@ struct EditorScreen: View {
                 .frame(maxHeight: .infinity)
             if controlsShown {
                 ControlsPanelView(document: document, mode: controlsMode, onClose: { controlsShown = false })
-                    .frame(height: controlsMode == "Synthesis" ? WebTheme.mixerHeight : WebTheme.controlsHeight)
+                    .frame(height: controlsMode == "Synthesis" || controlsMode == "Formants" ? WebTheme.mixerHeight : WebTheme.controlsHeight)
             }
             #if DEBUG
             Color.clear.frame(height: 0).onAppear {
@@ -251,6 +251,7 @@ struct ControlsPanelView: View {
                 case "Share": SharePanel(document: document)
                 case "Tuning": TuningPanel(document: document)
                 case "Syllables": SyllablePanel(document: document)
+                case "Formants": FormantsPanel(document: document)
                 case "Assemblage": AssemblagePanel(document: document)
                 default: MixPanel(document: document)
                 }

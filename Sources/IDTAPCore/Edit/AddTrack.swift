@@ -81,6 +81,7 @@ public extension Piece {
         if sectionCatGrid.indices.contains(track) { sectionCatGrid.remove(at: track) }
         if adHocSectionCatGrid.indices.contains(track) { adHocSectionCatGrid.remove(at: track) }
         if syllableCoverage.indices.contains(track) { syllableCoverage.remove(at: track) }
+        renumberFormantTracks(removing: track)
         if var lyrics = lyricsTextJSON?.arrayValue, lyrics.indices.contains(track) {
             lyrics.remove(at: track); lyricsTextJSON = .array(lyrics)
         }

@@ -34,6 +34,7 @@ struct ControlBar: View {
         ("Display", "eye", "Display"),
         ("Tuning", "tuningfork", "Tuning"),
         ("Syllables", "character.bubble", "Syllables"),
+        ("Formants", "mouth", "Formants"),
         ("Tag", "tag", "Labels"),
         ("Meter", "metronome", "Meter"),
         ("Assemblage", "square.stack.3d.up", "Assemblages"),

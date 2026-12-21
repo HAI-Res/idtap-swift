@@ -23,6 +23,11 @@ public struct VocalPart: Sendable, Equatable, Codable {
     public var female: Bool
     /// Seeds the voice's noise and flutter: the track index.
     public var seed: Int
+    /// Formants drawn by hand (VocalFormants): F1, F2 and F3 in Hz per frame, before the voice's tract
+    /// scale; 0 where nothing is drawn. Not part of the voice's JSON: applied to the rows it makes.
+    public var formants: [[Double]]?
+
+    enum CodingKeys: String, CodingKey { case f0, gain, spans, female, seed }
 
     public init(f0: [Double], gain: [Double], spans: [VocalSpan], female: Bool = false, seed: Int = 0) {
         self.f0 = f0; self.gain = gain; self.spans = spans; self.female = female; self.seed = seed

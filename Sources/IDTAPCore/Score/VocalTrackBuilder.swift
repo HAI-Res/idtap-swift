@@ -76,7 +76,13 @@ public enum VocalTrackBuilder {
                 gain[k] = VocalPart.finite(traj.automation?.valueAtX(x) ?? 1)
             }
         }
-        return VocalPart(f0: f0, gain: gain, spans: spans,
-                         female: piece.instrumentation.indices.contains(t) && piece.instrumentation[t] == .vocalF, seed: max(t, 0))
+        var part = VocalPart(f0: f0, gain: gain, spans: spans,
+                             female: piece.instrumentation.indices.contains(t) && piece.instrumentation[t] == .vocalF, seed: max(t, 0))
+        // formants drawn by hand (FormantEditing), per frame
+        let ft = piece.formantTrack(t)
+        if ft.lanes.contains(where: { $0.trajectories.contains { !$0.isSilent } }) {
+            part.formants = ft.lanes.map { $0.frames(count: n) }
+        }
+        return part
     }
 }

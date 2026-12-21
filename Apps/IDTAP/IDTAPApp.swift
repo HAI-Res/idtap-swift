@@ -3,6 +3,7 @@ import SwiftUI
 import AVFoundation
 import IDTAPAudio
 import IDTAPCore
+import IDTAPScore
 import IDTAPCanvas
 
 // IDTAP — native shell. Motion policy: nothing translates smoothly. The root disables SwiftUI's
@@ -1410,6 +1411,55 @@ struct RootView: View {
         guard let t = value.flatMap(Double.init) else { return }
         doc.highlightPreview = true
         doc.seek(to: t)
+    }
+
+    /// IDTAP_FORMANT_TEST=t0,t1,hz: on the editing (vocal) track, draw a Fixed F1 trajectory from t0 to t1 at
+    /// hz as the Formants panel does, set the voice constants, and check the file, the voice and undo.
+    @MainActor static func formantTest(_ doc: DocumentSession, _ spec: String) {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("formant: \(cond ? "ok  " : "FAIL") \(step)") }
+        let a = spec.split(separator: ",").compactMap { Double($0) }
+        guard a.count == 3 else { log("formant: FAIL bad spec \(spec)"); return }
+        let (t0, t1, hz) = (a[0], a[1], a[2])
+        check("a vocal track is being edited (\(doc.formantProblem ?? "-"))", doc.formantProblem == nil)
+        check("no formants drawn yet", doc.formantTrack.lanes.allSatisfy { $0.trajectories.allSatisfy(\.isSilent) })
+        let before = doc.formantBase(from: t0 - 0.5, to: t1 + 0.5, cached: nil)
+        check("the voice's own formants were measured: \(before?.frames ?? 0) frames", (before?.frames ?? 0) > 10)
+        var ft = doc.formantTrack
+        ft.lanes[0] = ft.lanes[0].normalized(duration: doc.piece?.model?.durTot ?? 0)
+        do { try ft.lanes[0].insert(FormantTrajectory(id: 0, hz: [hz], durTot: t1 - t0), at: t0) } catch { check("insert: \(error)", false); return }
+        doc.setFormantTrack(ft, label: "Draw formant trajectory")
+        check("F1 lane drawn", doc.formantTrack.lanes[0].value(at: (t0 + t1) / 2).map { abs($0 - hz) < 0.01 } ?? false)
+        check("F2 and F3 untouched", doc.formantTrack.lanes[1...2].allSatisfy { $0.trajectories.allSatisfy(\.isSilent) })
+        check("saved among the file's keys", doc.piece?.model?.extra["formantTracks"] != nil)
+        let part = doc.piece?.score.tracks[doc.editingTrack].vocal
+        let k = Int(((t0 + t1) / 2 * VocalPart.frameRate).rounded())
+        check("the voice is given it per frame", abs((part?.formants?[0][k] ?? 0) - hz) < 0.01)
+        // the voice sings it: base rows plus the drawing, as the engine applies it
+        if let b = doc.formantBase(from: t0 - 0.5, to: t1 + 0.5, cached: nil), var clip = part?.clip(from: t0 - 0.5, to: t1 + 0.5) {
+            var rows = b.rows
+            clip.f0 = b.input.f0
+            VocalFormants.apply(clip, rows: &rows, frames: b.frames, tractScale: b.voice.tractScale)
+            let f = VocalFormants.formants(rows: rows, frames: b.frames)
+            let m = Int((((t0 + t1) / 2) - b.origin) * VocalPart.frameRate)
+            check(String(format: "sung F1 %.1f Hz (drawn %.0f × tract scale %.2f)", f[0][m], hz, b.voice.tractScale),
+                  f[0][m] == 0 || abs(f[0][m] - hz * b.voice.tractScale) < 0.5)
+        } else { check("measure the drawing", false) }
+        // the voice constants
+        var v = doc.formantTrack
+        v.voice = FileVoice(openPhase: 0.6, tiltDb: 4, tractScale: 1.15, bandwidthScale: 1.3)
+        doc.setFormantTrack(v, label: "Voice constants")
+        check("the track sings in the file's voice", doc.voice(forTrack: doc.editingTrack) == VocalVoice(openPhase: 0.6, tiltDb: 4, tractScale: 1.15, bandwidthScale: 1.3))
+        doc.undo()
+        check("undo: the preset's voice again", doc.voice(forTrack: doc.editingTrack) == doc.presetVoice)
+        doc.undo()
+        check("undo: the lane is silent again", doc.formantTrack.lanes[0].value(at: (t0 + t1) / 2) == nil && doc.piece?.score.tracks[doc.editingTrack].vocal?.formants == nil)
+        doc.redo()
+        check("redo: drawn again", doc.formantTrack.lanes[0].value(at: (t0 + t1) / 2) != nil)
+        doc.auditionFormants(from: t0, to: t1)
+        check("audition ran", true)
+        log("formant: \(ok ? "PASS" : "FAILED")")
     }
 
     /// IDTAP_SELECT_AT=t: select the trajectory sounding at t (how a selection looks).
@@ -2929,6 +2979,9 @@ struct RootView: View {
                 // IDTAP_EDITING_TRACK=n (1-based): edit that track (the others are drawn faded).
                 if let n = env["IDTAP_EDITING_TRACK"].flatMap(Int.init) { doc.editingTrack = n - 1 }
                 Self.snapshotSelect(doc, env["IDTAP_SELECT_AT"])
+                // IDTAP_FORMANT_TEST=t0,t1,hz: draw a formant trajectory on the editing track as the Formants
+                // panel does; checked, undone and redone (left drawn, for a snapshot).
+                if let spec = env["IDTAP_FORMANT_TEST"] { Self.formantTest(doc, spec) }
                 // IDTAP_SYLLABLE_TEXT="xwe dê": with a note selected, write each syllable as the
                 // Syllables panel does on Return (commit, then the next notes), logging each step.
                 if let text = env["IDTAP_SYLLABLE_TEXT"], let pack = doc.piece?.model?.pack {

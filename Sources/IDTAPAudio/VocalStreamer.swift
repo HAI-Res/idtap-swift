@@ -101,7 +101,37 @@ final class VocalStreamer {
 
     /// A Singer for a part, or nil with the reason logged: a track that cannot be sung is silent, which
     /// nothing else would explain.
+    /// Drawn formants (VocalFormants) are not the front end's: it is given the part without them, and they
+    /// go on the rows it makes.
     static func makeSinger(_ part: VocalPart, voice: VocalVoice?) -> OpaquePointer? {
+        guard let base = makeBaseSinger(part.withoutFormantEdits(), voice: voice) else { return nil }
+        guard part.hasFormantEdits, var r = rows(of: base) else { return base }
+        idtap_klatt_sing_free(base)
+        VocalFormants.apply(part, rows: &r.rows, frames: r.frames, tractScale: voice?.tractScale ?? 1)
+        return singer(rows: r.rows, frames: r.frames, seed: part.seed)
+    }
+
+    /// A singer's rows, (70, frames) row-major; nil when it has none or they cannot be read.
+    static func rows(of s: OpaquePointer) -> (rows: [Double], frames: Int)? {
+        let frames = idtap_klatt_sing_frames(s)
+        guard frames > 0 else { return nil }
+        var rows = [Double](repeating: 0, count: VocalFormants.rowCount * frames)
+        guard rows.withUnsafeMutableBufferPointer({ idtap_klatt_sing_rows(s, $0.baseAddress) }) == 0 else { return nil }
+        return (rows, frames)
+    }
+
+    static func singer(rows: [Double], frames: Int, seed: Int) -> OpaquePointer? {
+        rows.withUnsafeBufferPointer { idtap_klatt_sing_from_rows($0.baseAddress, frames, UInt32(clamping: max(seed, 0))) }
+    }
+
+    /// The voice's own rows for a part (its formant edits not applied): what the Formants panel measures.
+    static func baseRows(_ part: VocalPart, voice: VocalVoice?) -> (rows: [Double], frames: Int)? {
+        guard let s = makeBaseSinger(part.withoutFormantEdits(), voice: voice) else { return nil }
+        defer { idtap_klatt_sing_free(s) }
+        return rows(of: s)
+    }
+
+    private static func makeBaseSinger(_ part: VocalPart, voice: VocalVoice?) -> OpaquePointer? {
         guard part.f0.count >= 2 else { return nil }                    // an empty track: nothing to sing
         let json: Data
         do {
@@ -133,22 +163,35 @@ final class VocalStreamer {
         var cache = rowsCache
         rowsLock.unlock()
         var built: Set<Int> = []
-        for (track, part) in parts {
+        for (track, full) in parts {
             let voice = voices[track] ?? .neutral
-            if let c = cache[track], c.voice == voice, c.part == part,
-               let s = c.rows.withUnsafeBufferPointer({ idtap_klatt_sing_from_rows($0.baseAddress, c.frames, UInt32(clamping: part.seed)) }) {
+            // The cache holds the front end's rows, made without the formant edits; the edits are applied to
+            // a copy each time, so changing them does not rebuild the track.
+            let part = full.withoutFormantEdits()
+            func singer(over c: Rows) -> OpaquePointer? {
+                guard full.hasFormantEdits else { return VocalStreamer.singer(rows: c.rows, frames: c.frames, seed: part.seed) }
+                var rows = c.rows
+                VocalFormants.apply(full, rows: &rows, frames: c.frames, tractScale: voice.tractScale)
+                return VocalStreamer.singer(rows: rows, frames: c.frames, seed: part.seed)
+            }
+            if let c = cache[track], c.voice == voice, c.part == part, let s = singer(over: c) {
                 set.singers[track] = s
                 continue
             }
-            guard let s = VocalStreamer.makeSinger(part, voice: voice) else { cache[track] = nil; continue }
-            set.singers[track] = s
+            guard let base = VocalStreamer.makeBaseSinger(part, voice: voice) else { cache[track] = nil; continue }
             built.insert(track)
-            let frames = idtap_klatt_sing_frames(s)
-            var rows = [Double](repeating: 0, count: 70 * frames)
-            if frames > 0, rows.withUnsafeMutableBufferPointer({ idtap_klatt_sing_rows(s, $0.baseAddress) }) == 0 {
-                cache[track] = Rows(part: part, voice: voice, rows: rows, frames: frames)
+            if let r = VocalStreamer.rows(of: base) {
+                let c = Rows(part: part, voice: voice, rows: r.rows, frames: r.frames)
+                cache[track] = c
+                if full.hasFormantEdits, let s = singer(over: c) {
+                    idtap_klatt_sing_free(base)
+                    set.singers[track] = s
+                } else {
+                    set.singers[track] = base
+                }
             } else {
                 cache[track] = nil
+                set.singers[track] = base      // its rows could not be read: sung without the edits
             }
         }
         for track in cache.keys where parts[track] == nil { cache[track] = nil }
