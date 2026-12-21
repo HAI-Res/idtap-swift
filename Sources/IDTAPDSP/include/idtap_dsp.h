@@ -109,6 +109,7 @@ typedef struct idtap_score {
 
 // ---- Lifecycle -------------------------------------------------------------------------------
 
+float idtap_vocal_trim(void);
 idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames);
 void idtap_engine_destroy(idtap_engine* e);
 

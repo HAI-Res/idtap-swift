@@ -329,6 +329,36 @@ public struct TimelineRenderer {
 
     // MARK: - Markers
 
+    // Screen-only layout. The editor and the lyric lane always receive the original text.
+    struct CurveLabel {
+        let point: CGPoint
+        let text: String
+        let selected: Bool
+        let faded: Bool
+
+        var caption: String {
+            guard text.prefix(19).count > 18 else { return text }
+            let prefix = text.prefix(10)
+            return String(prefix.prefix { !$0.isWhitespace }) + "…"
+        }
+
+        static func visible(_ labels: [Self], size: CGFloat, width: (String) -> CGFloat) -> [Self] {
+            var boxes = [CGRect]()
+            var result = [Self]()
+            // Selection gets first choice, then the active track, then the background tracks.
+            for priority in 0...2 {
+                for label in labels where (label.selected ? 0 : label.faded ? 2 : 1) == priority {
+                    let w = width(label.caption) + 6, h = size * 1.4 + 3
+                    let box = CGRect(x: label.point.x - w / 2, y: label.point.y - h / 2, width: w, height: h)
+                    guard !boxes.contains(where: { $0.intersects(box) }) else { continue }
+                    boxes.append(box)
+                    result.append(label)
+                }
+            }
+            return result
+        }
+    }
+
     public func drawMarkers(in ctx: CGContext, rect: CGRect, viewport: Viewport, cache: DisplayCache,
                             selection: Set<String> = []) {
         let indices = cache.markerIndices(from: viewport.timeStart, to: viewport.timeEnd)
@@ -339,6 +369,7 @@ public struct TimelineRenderer {
             sargam: options.sargamLabels, phonemes: options.phonemes,
             sargamSize: style.sargamLabelFontSize, phonemeSize: style.phonemeFontSize)
         let offsets = cache.labelOffsets(for: layoutKey) { text, size in textWidth(text, size: size) }
+        var curveLabels = [CurveLabel]()
         var lane: [(x: CGFloat, text: String, selected: Bool)] = []
         defer { ctx.setAlpha(1) }
         // Level of detail (#12): plucks are by far the most numerous glyph, so they are grouped
@@ -437,9 +468,8 @@ public struct TimelineRenderer {
                 ctx.fillPath()
                 ctx.restoreGState()
                 if options.syllableTextOnCurve, let text = m.text, !text.isEmpty {
-                    drawText(text, in: ctx, at: CGPoint(x: p.x, y: p.y + 18),
-                             size: style.phonemeFontSize, color: style.labelColor, anchor: .centerMiddle,
-                             strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
+                    curveLabels.append(CurveLabel(point: CGPoint(x: p.x, y: p.y + 18), text: text,
+                                                  selected: isSelected, faded: options.isFaded(track: m.layer)))
                 }
                 // The lane along the bottom holds the edited track's syllables only.
                 if options.syllableLane, !options.isFaded(track: m.layer) { lane.append((p.x, m.text ?? "", isSelected)) }
@@ -473,6 +503,14 @@ public struct TimelineRenderer {
             }
             ctx.restoreGState()
         }
+        let size = style.phonemeFontSize
+        let labels = CurveLabel.visible(curveLabels, size: size) { textWidth($0, size: size) }
+        for label in labels {
+            ctx.setAlpha(label.faded ? style.inactiveTrackAlpha : 1)
+            drawText(label.caption, in: ctx, at: label.point, size: size, color: style.labelColor,
+                     anchor: .centerMiddle, strokeColor: style.phonemeStrokeColor, strokeWidth: style.phonemeStrokeWidth)
+        }
+        ctx.setAlpha(1)
         drawSyllableLane(lane, in: ctx, rect: rect)
     }
 

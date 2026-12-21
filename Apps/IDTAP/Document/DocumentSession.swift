@@ -307,6 +307,74 @@ final class DocumentSession {
     var loopEnabled = false { didSet { pushLoop() } }
     var loopStart: Double = 0 { didSet { pushLoop() } }
     var loopEnd: Double = 0 { didSet { pushLoop() } }
+    // The calibration is outside the score and the faders. Edits to individual
+    // dynamics and manual mix changes stay relative to this fixed reference.
+    private(set) var vocalMatch: VocalLevelMatch?
+    private(set) var measuringVoice = false
+    private(set) var matchTrack: Int?
+    var matchVoiceLevel = true { didSet { pushMix() } }
+    @ObservationIgnored private var matchFile: URL?
+    @ObservationIgnored private var matchOffset = 0.0
+    @ObservationIgnored private var matchLength: Double?
+    @ObservationIgnored private var matchTask: Task<Void, Never>?
+    // A failed remeasurement also waits for a pause before reverting to manual levels.
+    private struct PendingBalance { let match: VocalLevelMatch? }
+    private var pendingMatch: PendingBalance?
+
+    private func setMatchFile(_ url: URL, offset: Double = 0, length: Double? = nil) {
+        #if os(macOS)
+        matchFile = url
+        matchOffset = offset
+        matchLength = length
+        vocalMatch = nil
+        measureVoiceLevel()
+        #endif
+    }
+
+    func measureVoiceLevel() {
+        guard !isClosed, let url = matchFile, let tracks = piece?.score.tracks else { return }
+        matchTask?.cancel()
+        pendingMatch = nil
+        measuringVoice = false
+        let ids = tracks.indices.filter { tracks[$0].isVocal }
+        guard ids.count == 1, let id = ids.first, let part = tracks[id].vocal else {
+            matchTrack = nil
+            vocalMatch = nil
+            pushMix()
+            return
+        }
+        if id != matchTrack { vocalMatch = nil }
+        matchTrack = id
+        let offset = matchOffset, length = matchLength
+        let voice = useRecordingVoice ? recordingVoice : nil
+        measuringVoice = true
+        pushMix()
+        matchTask = Task { [weak self] in
+            let worker = Task.detached(priority: .utility) {
+                VocalLevelMatch.measure(part: part, voice: voice, recording: url, offset: offset, length: length)
+            }
+            let result = await withTaskCancellationHandler(operation: { await worker.value },
+                                                           onCancel: { worker.cancel() })
+            guard !Task.isCancelled, let self, !self.isClosed else { return }
+            self.measuringVoice = false
+            // Never make an unexpected level jump in the middle of playback.
+            if self.engine?.isPlaying == true {
+                self.pendingMatch = PendingBalance(match: result)
+            } else {
+                self.vocalMatch = result
+                self.pushMix()
+            }
+        }
+    }
+
+    var voiceMatchSummary: String {
+        if measuringVoice { return "Measuring…" }
+        if pendingMatch != nil { return "Applies on pause" }
+        guard let result = vocalMatch else { return "No reliable estimate" }
+        return String(format: "Voice %+.1f dB\nRecording %+.1f dB",
+                      20 * log10(result.voiceGain), 20 * log10(result.recordingGain))
+    }
+
     var recordingGain: Float = 1 { didSet { pushMix() } }
     var masterGain: Float = 0.8 { didSet { engine?.setMasterGain(masterGain) } }
     var metronomeEnabled = false { didSet { engine?.setMetronome(enabled: metronomeEnabled) } }
@@ -526,8 +594,10 @@ final class DocumentSession {
         var rebuilt = LoadedPiece.make(from: model, previous: piece?.description,
                                        changedTrack: changedTrack, changedPhrases: changedPhrases)
         if let d = engine?.recordingDuration, d > rebuilt.duration { rebuilt.duration = d }
+        let voiceLayoutChanged = piece?.score.tracks.map(\.instrument) != rebuilt.score.tracks.map(\.instrument)
         piece = rebuilt
         engine?.load(score: rebuilt.score)
+        if voiceLayoutChanged { measureVoiceLevel() }
         // An undone Add Track leaves the picker on a track that is gone.
         if editingTrack >= model.instrumentation.count { editingTrack = max(0, model.instrumentation.count - 1) }
         let ids = Set(rebuilt.display.trajectories.map(\.id))
@@ -1713,6 +1783,7 @@ final class DocumentSession {
                     try await engine.loadRecording(url: media.audioURL,
                                                    offsetSeconds: excerpt?.start ?? 0,
                                                    lengthSeconds: excerpt.map { $0.end - $0.start })
+                    setMatchFile(media.audioURL, offset: excerpt?.start ?? 0, length: excerpt.map { $0.end - $0.start })
                     if specDuration > loaded.duration { piece?.duration = specDuration }
                     if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
                 } catch {
@@ -1727,6 +1798,7 @@ final class DocumentSession {
                     transcribableRecording = rec
                     localRecordingToAnalyse = rec
                     loadRecordingVoice(for: rec)
+                    setMatchFile(rec)
                     if let d = engine.recordingDuration, d > (piece?.duration ?? 0) { piece?.duration = d }
                 } catch {
                     mediaUnavailable = "The recording “\(rec.lastPathComponent)” could not be opened; synths only."
@@ -1783,6 +1855,7 @@ final class DocumentSession {
         for (i, t) in tracks.enumerated() where t.instrument == .vocalMale || t.instrument == .vocalFemale {
             engine.setVoice(track: i, v)
         }
+        measureVoiceLevel()
     }
 
     private func loadRecordingVoice(for rec: URL) {
@@ -1969,6 +2042,7 @@ final class DocumentSession {
             melograph = nil
             Task { await loadLocalMedia(for: copy) }
             loadRecordingVoice(for: copy)
+            setMatchFile(copy)
             if let d = engine.recordingDuration {
                 if (piece?.model?.durTot ?? 0) < d - 1e-3 {
                     applyEdit("Fit to recording") { $0.extend(toDuration: d) }
@@ -1998,6 +2072,7 @@ final class DocumentSession {
     func attachRecording(url: URL) async throws {
         guard let engine else { throw AudioEngineError.notImplemented("engine not started") }
         try await engine.loadRecording(url: url)
+        setMatchFile(url)
     }
 
     /// Set by close(): a voice still being made when the piece closed is not applied to it.
@@ -2005,6 +2080,7 @@ final class DocumentSession {
 
     func close() {
         isClosed = true
+        matchTask?.cancel()
         #if os(macOS)
         voiceMaker.cancel()
         #endif
@@ -2081,11 +2157,14 @@ final class DocumentSession {
     /// Every channel's gain to the engine, after mute and solo.
     private func pushMix() {
         for t in trackGains.keys { pushTrackGains(t) }
-        engine?.setRecordingGain(recordingIsHeard ? recordingGain : 0)
+        if let matchTrack, trackGains[matchTrack] == nil { pushTrackGains(matchTrack) }
+        let trim = matchVoiceLevel ? vocalMatch?.recordingGain ?? 1 : 1
+        engine?.setRecordingGain(recordingIsHeard ? recordingGain * trim : 0)
     }
     private func pushTrackGains(_ track: Int) {
         let mute: Float = trackIsHeard(track) ? 1 : 0
-        engine?.setTrackGain(track: track, string: 0, gain: (trackGains[track] ?? 1) * mute)
+        let trim = matchVoiceLevel && track == matchTrack ? vocalMatch?.voiceGain ?? 1 : 1
+        engine?.setTrackGain(track: track, string: 0, gain: (trackGains[track] ?? 1) * mute * trim)
         engine?.setTrackGain(track: track, string: 1, gain: (secondStringGains[track] ?? 1) * mute)
         engine?.setChikariGain(track: track, gain: (chikariGains[track] ?? 1) * mute)
     }
@@ -2113,6 +2192,11 @@ final class DocumentSession {
 
     private func tick() {
         guard let engine else { return }
+        if !engine.isPlaying, let pendingMatch {
+            vocalMatch = pendingMatch.match
+            self.pendingMatch = nil
+            pushMix()
+        }
         if isPlaying != engine.isPlaying { isPlaying = engine.isPlaying }
         let t = engine.musicalTime
         // The web's source node ends at the end of the recording and the player pauses and
