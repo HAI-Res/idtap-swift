@@ -56,6 +56,7 @@ struct EditorScreen: View {
         #endif
         #if os(macOS)
         .sheet(isPresented: $document.showModelTrack) { ModelTrackSheet(document: document) }
+        .sheet(isPresented: $document.showRenderEdits) { RenderEditsSheet(document: document) }
         #endif
         .alert("Add Empty Track", isPresented: $document.showAddTrack) {
             TextField("Title", text: $newTrackTitle)

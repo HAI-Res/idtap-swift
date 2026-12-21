@@ -1,0 +1,13 @@
+# Render Edits (render_edits.py) needs pyworld (WORLD vocoder) on top of the model helper's environment
+# (requirements.txt). Kept apart from that lock on purpose: pyworld has no macOS wheel for Python 3.13, so it
+# builds from source and needs a C++ compiler (Xcode or its command line tools); in the main lock it would
+# break Set Up Models on Macs without one. The app installs it the first time Render Edits runs, into its own
+# folder <model home>/render-lib (uv pip install --target, with the model .venv's Python), which only
+# render_edits.py puts on its path: the shared .venv is left as its lock says. setuptools is here because
+# pyworld 0.3.5 imports pkg_resources (for its version), which setuptools dropped after 80; the .venv's own
+# setuptools (84) is newer. Lock (hashes) made with:
+#   MACOSX_DEPLOYMENT_TARGET=14.0 uv pip compile requirements-render.in --generate-hashes --python-version 3.13 \
+#       --python-platform aarch64-apple-darwin --no-deps -o requirements-render.txt
+# (--no-deps: numpy comes from the .venv; cython and numpy for the build come from uv's build environment)
+pyworld==0.3.5
+setuptools==80.10.2

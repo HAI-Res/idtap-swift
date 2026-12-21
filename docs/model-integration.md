@@ -369,3 +369,37 @@ not needed; the helpers that used `/usr/bin/python3` now run with one of the ins
 
 A new pack (a new student, say) means: `make_pack.py`, copy the folder to the server, point `IDTAP_MODELS_DIR` at
 it. The app's pins (`student_pin.py` and the others) must match the pack, as the installer verifies against them.
+
+## Render Edits (2026-12-21)
+
+Edit Transcription ▸ Render Edits… rebuilds the recording so it follows the track as edited. Requested by
+Raymond through model · autotune. The quick version runs their renderer; a native one (WORLD in IDTAPDSP)
+comes later with the no-Python work.
+
+- **When it's offered:** a transcription on this Mac, with a recording, while editing a track the model
+  transcribed. Its original output is kept in `Model Outputs/<run>/model_output.json` (the file's run for
+  track 0, or the track's own run for Transcribe into New Track…).
+- **What happens** (`Apps/IDTAP/Document/EditRenderer.swift`, `Views/RenderEditsSheet.swift`):
+  1. The transcription is saved.
+  2. IDTAPCore `RenderEditsContours` writes the contour file ("render_edits_contours/1"): the model's
+     output (track 0 of model_output.json) and the edited track, 5 ms frames in cents against the model
+     output's Sa, plus each trajectory's span and pitches. It follows the renderer's own reference export
+     exactly, so the renderer needs no idtap package.
+  3. The recording is converted to 16-bit mono 44.1 kHz WAV.
+  4. `Tools/model/render_edits.py` (model · autotune's, copied unchanged, VERSION "render_edits 2026-12-20")
+     runs with the model `.venv`'s Python. It rebuilds the take with WORLD: unedited stretches as sung; in
+     edited trajectories the slow pitch follows the line and the singer's fast motion rides on top;
+     timing edits apply when the track has the same trajectories in the same order; a note made silent
+     is muted.
+  5. The result becomes a new transcription "<title> (edited audio)" (the edited piece with the rendered
+     recording), opened side by side with **Open Side by Side**. The contour file, report.json,
+     edited.wav and render.json (what was used) stay in `Local Transcriptions/Rendered Edits/<stamp>/`.
+- **WORLD (pyworld)** has no macOS wheel for Python 3.13, so it is compiled on first use, which needs Xcode
+  or its command line tools. It goes into `<model home>/render-lib` (`uv pip install --target`, locked in
+  `Tools/model/requirements-render.txt` with setuptools 80, because pyworld 0.3.5 imports pkg_resources).
+  Only the renderer reads that folder, so the shared `.venv` stays as its lock says.
+- **Check:** `IDTAP_RENDER_TEST=<runs/autotune folder>` with `IDTAP_DEMO=1` and `IDTAP_LOCAL_LIBRARY_DIR`
+  runs autotune's two acceptance cases through the menu's sheet. Raymond's Dec 13 edit: trajectories
+  79–83 reshaped, timing applied, edited notes within 1.4 c. The scripted demo: 4.6 c. For both, the
+  contours, report and audio must match the references. Core tests (`RenderEditsContoursTests`) compare
+  the export with the Python one when those files are on the Mac.

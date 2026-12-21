@@ -119,6 +119,16 @@ enum ModelOutputStore {
 
     nonisolated static func mapKey(_ file: String, track: Int?) -> String { track.map { "\(file)#\($0)" } ?? file }
 
+    /// The model run behind one track of a transcription file, for Render Edits: the track's own run
+    /// (Transcribe into New Track…) if it has one, else the file's run when `track` is 0 (Transcribe
+    /// Recording… writes the model's output as track 0). Returns the run's folder.
+    nonisolated static func runFolder(for transcription: URL, track: Int) -> URL? {
+        let map = readMap(), name = transcription.lastPathComponent
+        guard let id = map[mapKey(name, track: track)] ?? (track == 0 ? map[name] : nil) else { return nil }
+        let dir = folder.appendingPathComponent(id, isDirectory: true)
+        return FileManager.default.fileExists(atPath: dir.appendingPathComponent("model_output.json").path) ? dir : nil
+    }
+
     /// A transcription file went to the Trash: it no longer stands for its run, so a later file
     /// given the same name is not taken as that run's edited half. The run folder is kept.
     nonisolated static func forget(transcriptionFile name: String) {
