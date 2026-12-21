@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import IDTAPCanvas
 import IDTAPScore
 
@@ -93,6 +94,22 @@ struct MixPanel: View {
                 recordingStrip
                 Rectangle().fill(PanelTheme.cardBorder).frame(width: 1).padding(.vertical, 4)
                 outputStrip
+                #if os(macOS)
+                if document.matchTrack != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Match voice", isOn: $document.matchVoiceLevel)
+                        Text(document.matchVoiceLevel ? document.voiceMatchSummary : "Manual levels")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Measure again") { document.measureVoiceLevel() }
+                            .disabled(document.measuringVoice || !document.matchVoiceLevel)
+                    }
+                    .controlSize(.small)
+                    .frame(width: 142, alignment: .leading)
+                    .padding(8)
+                    .help("Estimate the singer’s level from the recording. These trims apply before your faders. Measure again after major edits.")
+                }
+                #endif
             }
             .padding(10)
         }

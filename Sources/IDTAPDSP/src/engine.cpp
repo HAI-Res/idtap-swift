@@ -1111,6 +1111,8 @@ void idtap_engine::renderSubBlock(float* outL, float* outR, int32_t frames,
 
 extern "C" {
 
+float idtap_vocal_trim(void) { return kVocalTrim; }
+
 idtap_engine* idtap_engine_create(double sample_rate, int32_t max_block_frames) {
     if (sample_rate < 8000 || max_block_frames < 1) return nullptr;
     auto* e = new (std::nothrow) idtap_engine();
