@@ -272,6 +272,14 @@ final class DocumentSession {
     var editingTrackIsSitar: Bool { piece?.tracks.first(where: { $0.id == editingTrack })?.instrument == .sitar }
     /// Edit Transcription ▸ Transcribe into New Track… (ModelTrackSheet).
     var showModelTrack = false
+    /// Edit Transcription ▸ Render Edits… (RenderEditsSheet).
+    var showRenderEdits = false
+    /// Render Edits can start: a transcription on this Mac with a recording, editing a track the
+    /// model transcribed (its original output is kept in Model Outputs).
+    var canRenderEdits: Bool {
+        guard isEditable, let file = localFileURL, recordingFileName != nil else { return false }
+        return ModelOutputStore.runFolder(for: file, track: editingTrack) != nil
+    }
     /// Add Empty Track… (asks for the new track's title, EditorScreen).
     var showAddTrack = false
     /// Delete Track… (asks first, EditorScreen).

@@ -191,6 +191,8 @@ struct EditorCommands: Commands {
                 .disabled(document?.isEditable != true)
             Button("Transcribe into New Track…") { document?.showModelTrack = true }
                 .disabled(document?.isEditable != true || document?.transcribableRecording == nil)
+            Button("Render Edits…") { document?.showRenderEdits = true }
+                .disabled(document?.canRenderEdits != true)
             Button("Delete Track…") { document?.showDeleteTrack = true }
                 .disabled(document?.isEditable != true || (document?.barTracks.count ?? 0) < 2)
             Divider()
@@ -783,6 +785,77 @@ struct RootView: View {
     /// and sung trajectories in it. A second run is cancelled partway and leaves nothing behind.
     /// Exit 0 if every step held.
     #if canImport(AppKit)
+    @MainActor static func renderTest(app: AppModel, window: WindowModel, dir: URL) async {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("render: \(cond ? "ok  " : "FAIL") \(step)") }
+        func json(_ u: URL) -> [String: Any] { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: u))) as? [String: Any]) ?? [:] }
+        func samples(_ u: URL) -> [Float] {
+            guard let f = try? AVAudioFile(forReading: u), let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
+                  (try? f.read(into: b)) != nil, let ch = b.floatChannelData else { return [] }
+            return Array(UnsafeBufferPointer(start: ch[0], count: Int(b.frameLength)))
+        }
+        let orig = dir.appendingPathComponent("snap_v1/piece.json"), wav = dir.appendingPathComponent("snap_v1/orig.wav")
+        for (name, edited, ref) in [("Dec 13 edit", "edit_user_v1/edited_in_app.json", "edit_user_v1"),
+                                    ("scripted demo", "edit_demo/edited.json", "edit_demo")] {
+            // A model transcription on this Mac: the edited file, its model run, its recording.
+            guard let item = app.local.importFiles([dir.appendingPathComponent(edited)]).imported.first else {
+                check("\(name): the edited file imports", false); continue
+            }
+            _ = try? ModelOutputStore.save(piece: orig, decoded: nil, transcription: item.url, audio: wav, audioID: nil,
+                                           provenance: ["model": "rg_world_tx"], phraseDivisions: [], title: name)
+            _ = try? LocalLibrary.attachRecording(wav, toFile: item.url)
+            await window.open(item.summary)
+            for _ in 0..<80 where window.document?.isReady != true || window.document?.summary.id != item.summary.id {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let doc = window.document, doc.summary.id == item.summary.id else { check("\(name): it opens", false); continue }
+            check("\(name): Render Edits… is available (model run + recording, track \(doc.editingTrack))", doc.canRenderEdits)
+            let before = Set((try? FileManager.default.contentsOfDirectory(atPath: EditRenderer.outputsFolder.path)) ?? [])
+            let started = Date()
+            doc.showRenderEdits = true
+            try? await Task.sleep(for: .seconds(1))
+            check("\(name): its sheet opens", window.nsWindow?.attachedSheet != nil)
+            // Wait for the run's folder to get its render.json (written last), up to 10 min (the first run compiles WORLD).
+            var out: URL?
+            for _ in 0..<1200 {
+                let now = Set((try? FileManager.default.contentsOfDirectory(atPath: EditRenderer.outputsFolder.path)) ?? [])
+                if let d = now.subtracting(before).first.map({ EditRenderer.outputsFolder.appendingPathComponent($0) }),
+                   FileManager.default.fileExists(atPath: d.appendingPathComponent("render.json").path) { out = d; break }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let out else { check("\(name): the render finishes", false); doc.showRenderEdits = false; continue }
+            check(String(format: "\(name): the render finishes in %.0f s", Date().timeIntervalSince(started)), true)
+            let mine = json(out.appendingPathComponent("contours.json")), want = json(dir.appendingPathComponent(ref + "/contours_ref.json"))
+            for side in ["orig", "edited"] {
+                let r = RenderEditsContoursCompare.compare((mine[side] as? [String: Any]) ?? [:], (want[side] as? [String: Any]) ?? [:])
+                check("\(name): the app's \(side) contour matches the Python reference (\(r.summary))", r.ok)
+            }
+            let rep = json(out.appendingPathComponent("report.json")), wantRep = json(dir.appendingPathComponent(ref + "/report.json"))
+            for k in ["reshaped_trajectories", "timing", "retimed_trajectories", "frames_repitched", "frames_muted", "version"] {
+                check("\(name): report \(k) = \(rep[k].map { "\($0)" } ?? "-") as the reference",
+                      (rep[k] as? NSObject)?.isEqual(wantRep[k]) == true)
+            }
+            let med = ((rep["output_pitch_error_c"] as? [String: Any])?["edited_median"] as? Double)
+            let wantMed = ((wantRep["output_pitch_error_c"] as? [String: Any])?["edited_median"] as? Double)
+            check("\(name): edited notes land within \(med.map { "\($0)" } ?? "-") c (reference \(wantMed.map { "\($0)" } ?? "-"))",
+                  med != nil && wantMed != nil && abs(med! - wantMed!) <= 0.3)
+            let a = samples(out.appendingPathComponent("edited.wav")), b = samples(dir.appendingPathComponent(ref + "/edited.wav"))
+            let diff = zip(a, b).map { abs($0 - $1) }.max() ?? .infinity
+            check("\(name): the audio matches the reference render (\(a.count) vs \(b.count) samples, max diff \(diff))",
+                  !a.isEmpty && a.count == b.count && diff < 1e-3)
+            let note = json(out.appendingPathComponent("render.json"))
+            let made = (note["new_transcription"] as? String).map { LocalLibrary.folder.appendingPathComponent($0) }
+            check("\(name): “\(made?.deletingPathExtension().lastPathComponent ?? "-")” is made with the rendered recording",
+                  made.map { FileManager.default.fileExists(atPath: $0.path) && LocalLibrary.recordingURL(for: $0) != nil } == true
+                    && made?.lastPathComponent.contains("(edited audio)") == true)
+            doc.showRenderEdits = false
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        log("render: \(ok ? "all ok" : "FAILED")")
+        exit(ok ? 0 : 1)
+    }
+
     @MainActor static func traditionTest(app: AppModel, window: WindowModel, out: String, piece: String?) async {
         func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
         // A transcription on this Mac (editable), as Edit Tradition… needs.
@@ -2306,6 +2379,14 @@ struct RootView: View {
             // transcription with vowels>, IDTAP_LOCAL_LIBRARY_DIR): Edit Tradition… states what a switch removes, keeps a
             // copy, clears only when asked, undoes, unsets; a model file takes a tradition
             // (Raymond, 2026-11-15).
+            // IDTAP_RENDER_TEST=<model · autotune's runs/autotune folder> (+ IDTAP_DEMO=1, IDTAP_LOCAL_LIBRARY_DIR):
+            // Render Edits… on autotune's two acceptance cases (Raymond's Dec 13 edit, the scripted demo),
+            // checked against their reference contours, report and audio (2026-12-21).
+            if let dir = env["IDTAP_RENDER_TEST"] {
+                #if canImport(AppKit)
+                await Self.renderTest(app: app, window: window, dir: URL(fileURLWithPath: dir))
+                #endif
+            }
             if let out = env["IDTAP_TRADITION_TEST"] {
                 #if canImport(AppKit)
                 await Self.traditionTest(app: app, window: window, out: out, piece: env["IDTAP_TEST_PIECE"])
