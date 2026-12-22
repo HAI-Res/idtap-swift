@@ -212,6 +212,37 @@ public final class AudioEngine {
     }
     public var peakLevel: Float { idtap_engine_peak_level(handle) }
 
+    // MARK: Formants panel
+
+    /// The Klatt voice's own control rows for a vocal part ((70, frames) row-major, formant edits not
+    /// applied), in the voice of `track`. Fast for a few seconds; call it off the main thread for more.
+    public func vocalBaseRows(_ part: VocalPart, track: Int) -> (rows: [Double], frames: Int)? {
+        VocalStreamer.baseRows(part, voice: vocalVoices[track])
+    }
+
+    /// A vocal part sung offline (its formant and consonant edits applied) in the voice of `track`, mono at
+    /// the engine's rate: for the app's checks.
+    public func renderVocal(_ part: VocalPart, track: Int) -> [Float] {
+        VocalStreamer.renderClip(part, voice: vocalVoices[track], sampleRate: sampleRate)
+    }
+
+    /// Plays a vocal part (its formant edits applied) in the voice of `track`, as an audition clip over
+    /// whatever is playing.
+    public func auditionVocal(_ part: VocalPart, track: Int) {
+        var part = part
+        let ratio = pow(2, transpositionCents / 1200)
+        if ratio != 1 { part.f0 = part.f0.map { $0 * ratio } }
+        var clip = VocalStreamer.renderClip(part, voice: vocalVoices[track], sampleRate: sampleRate)
+        guard !clip.isEmpty else { return }
+        let fade = min(Int(0.01 * sampleRate), clip.count / 2)
+        for i in 0..<fade {
+            let g = Float(i) / Float(fade)
+            clip[i] *= g
+            clip[clip.count - 1 - i] *= g
+        }
+        clip.withUnsafeBufferPointer { idtap_engine_audition_pcm(handle, $0.baseAddress, Int32($0.count)) }
+    }
+
     // MARK: Vowels
 
     /// Index of a vowel label in `VocalPart.allVowelNames` (what `ScoreSegment.vowel` holds), or nil.

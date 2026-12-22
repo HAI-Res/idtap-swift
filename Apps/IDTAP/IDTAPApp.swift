@@ -3,6 +3,7 @@ import SwiftUI
 import AVFoundation
 import IDTAPAudio
 import IDTAPCore
+import IDTAPScore
 import IDTAPCanvas
 
 // IDTAP — native shell. Motion policy: nothing translates smoothly. The root disables SwiftUI's
@@ -1410,6 +1411,185 @@ struct RootView: View {
         guard let t = value.flatMap(Double.init) else { return }
         doc.highlightPreview = true
         doc.seek(to: t)
+    }
+
+    /// IDTAP_FORMANT_TEST=t0,t1,hz: on the editing (vocal) track, as the Formants panel does: the voice's own
+    /// formants shown as joined trajectories; drag the end point of the F1 one at (t0+t1)/2 up 20%; draw a
+    /// Fixed F2 at hz from t0 to t1; cut the dragged one in two; set the voice constants; undo and redo.
+    @MainActor static func formantTest(_ doc: DocumentSession, _ spec: String) {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("formant: \(cond ? "ok  " : "FAIL") \(step)") }
+        func joined(_ l: FormantLane) -> Bool {
+            zip(l.trajectories, l.trajectories.dropFirst()).allSatisfy { a, b in a.isSilent || b.isSilent || abs(a.hz.last! - b.hz.first!) < 1e-6 }
+        }
+        // the three lanes have points at the same times
+        func shared(_ ls: [FormantLane]) -> Bool {
+            let p = ls.map(\.pointTimes)
+            return p.allSatisfy { $0.count == p[0].count && zip($0, p[0]).allSatisfy { abs($0 - $1) <= 2 * FormantLane.sameTime } }
+        }
+        func commitLane(_ q: Int, _ l: FormantLane, label: String) {
+            var ls = doc.formantLanes
+            ls[q] = l
+            doc.commitFormantLanes(ls, label: label)
+        }
+        let a = spec.split(separator: ",").compactMap { Double($0) }
+        guard a.count == 3 else { log("formant: FAIL bad spec \(spec)"); return }
+        let (t0, t1, hz) = (a[0], a[1], a[2]), mid = (t0 + t1) / 2
+        check("a vocal track is being edited (\(doc.formantProblem ?? "-"))", doc.formantProblem == nil)
+        check("nothing drawn yet", doc.formantTrack.isEmpty)
+        let sung = doc.voiceFormants?.hz[0].filter { $0 > 0 }.count ?? 0
+        check("the voice's own formants measured over the track: \(sung) sung frames", sung > 50)
+        var shown = doc.formantLanes
+        let fitted = shown.map { $0.trajectories.filter { !$0.isSilent }.count }
+        check("shown as trajectories: \(fitted) per lane", fitted.allSatisfy { $0 > 0 })
+        check("each lane joined end to start", shown.allSatisfy(joined))
+        check("F1–F3 have their points at the same times (\(shown[0].pointTimes.count) points)", shared(shown))
+        for (q, l) in shown.enumerated() {
+            log("formant: F\(q + 1) " + zip(l.starts, l.trajectories).filter { !$0.1.isSilent }.prefix(14)
+                .map { String(format: "%@%.2f+%.2f[%@]", $0.1.id == 0 ? "F" : "B", $0.0, $0.1.durTot, $0.1.hz.map { String(Int($0)) }.joined(separator: ">")) }.joined(separator: " "))
+        }
+        guard let (i, _) = shown[0].locate(mid), shown[0].trajectories[i].fromVoice else { check("a fitted F1 trajectory at \(mid) s", false); return }
+        // drag its end point up 20%, as the panel's drag does
+        let end = shown[0].trajectories[i].handleXs.count - 1
+        let target = shown[0].trajectories[i].hz.last! * 1.2
+        var e = shown[0]
+        e.setHz(at: i, handle: end, target)
+        commitLane(0, e, label: "Move formant point")
+        let kept = doc.formantTrack.lanes[0].trajectories.filter { !$0.isSilent }
+        check("kept in the file: \(kept.count) trajectories (the dragged one and its joined neighbour)", (1...4).contains(kept.count))
+        check("saved among the file's keys", doc.piece?.model?.extra["formantTracks"] != nil)
+        shown = doc.formantLanes
+        check("still joined after the drag", shown.allSatisfy(joined))
+        check("points still at the same times after the drag", shared(shown))
+        let s1 = shown[0].starts[i] + shown[0].trajectories[i].durTot
+        check(String(format: "the moved point is at %.0f Hz", target), abs((shown[0].trajectories[i].hz.last ?? 0) - target) < 0.01)
+        // the voice is given it, and sings it times the tract scale
+        let part = doc.piece?.score.tracks[doc.editingTrack].vocal
+        let k = Int((s1 * VocalPart.frameRate).rounded()) - 1
+        let want = shown[0].value(at: Double(k) / VocalPart.frameRate) ?? 0
+        check(String(format: "the voice is given %.0f Hz at %.2f s", want, Double(k) / 100), abs((part?.formants?[0][k] ?? 0) - want) < 0.5)
+        if let part {
+            let clip = part.clip(from: s1 - 0.5, to: s1 + 0.5)
+            if var r = doc.vocalBaseRows(clip.withoutFormantEdits(), track: doc.editingTrack) {
+                let scale = doc.voice(forTrack: doc.editingTrack).tractScale
+                VocalFormants.apply(clip, rows: &r.rows, frames: r.frames, tractScale: scale)
+                let m = k - Int(((part.clipOrigin(from: s1 - 0.5)) * VocalPart.frameRate).rounded())
+                let f = VocalFormants.formants(rows: r.rows, frames: r.frames)
+                check(String(format: "sung F1 %.1f Hz (shown %.1f × tract scale %.2f)", f[0][m], want, scale),
+                      abs(f[0][m] - want * scale) < 0.5)
+            } else { check("measure the voice", false) }
+        }
+        // draw a Fixed F2 into what is kept, as the panel's Draw does
+        var f2 = doc.formantTrack.lanes[1]
+        do { try f2.insert(FormantTrajectory(id: 0, hz: [hz], durTot: t1 - t0), at: t0, attach: 0.02) } catch { check("draw: \(error)", false) }
+        commitLane(1, f2, label: "Draw formant trajectory")
+        shown = doc.formantLanes
+        check("F2 drawn", shown[1].value(at: mid).map { abs($0 - hz) < 0.01 } ?? false)
+        check("F2 joined to the voice's own either side", joined(shown[1]))
+        let f2s = shown[1].locate(mid).map { $0.start } ?? t0, f2e = f2s + (shown[1].locate(mid).map { shown[1].trajectories[$0.index].durTot } ?? 0)
+        check(String(format: "F1 and F3 have points where F2's starts and ends (%.2f, %.2f s)", f2s, f2e),
+              [0, 2].allSatisfy { shown[$0].handle(at: f2s) != nil && shown[$0].handle(at: f2e) != nil } && shared(shown))
+        check("F3 untouched", doc.formantTrack.lanes[2].trajectories.allSatisfy(\.isSilent))
+        // cut the dragged F1 trajectory in two
+        let n0 = shown[0].trajectories.count
+        var c = shown[0]
+        // (F1 was cut where F2 starts: find the dragged one by time)
+        guard let (ci, cs) = c.locate(s1 - 0.01) else { check("the dragged F1 trajectory", false); return }
+        let cutAt = cs + c.trajectories[ci].durTot / 2
+        check(String(format: "cut in two at %.3f s", cutAt), c.cut(at: ci, time: cutAt) != nil)
+        commitLane(0, c, label: "Cut formant trajectory")
+        shown = doc.formantLanes
+        check("one more trajectory, still joined", shown[0].trajectories.count >= n0 && joined(shown[0]))
+        check("F2 and F3 have a point at the cut", shown[1].handle(at: cutAt) != nil && shown[2].handle(at: cutAt) != nil && shared(shown))
+        // move that point later in time, as the panel's drag does: it moves in all three lanes
+        var m = shown
+        let movedTo = FormantTrack.movePoint(&m, at: cutAt, to: cutAt + 0.03, edited: 0)
+        doc.commitFormantLanes(m, label: "Move formant point")
+        shown = doc.formantLanes
+        check(String(format: "the point moved %.3f s → %.3f s in F1, F2 and F3", cutAt, movedTo),
+              movedTo - cutAt > 0.005 && (0..<3).allSatisfy { shown[$0].handle(at: movedTo) != nil && shown[$0].handle(at: cutAt) == nil } && shared(shown))
+        check("F3 still the voice's own (fitted again around the point)", doc.formantTrack.lanes[2].trajectories.allSatisfy(\.isSilent))
+        // the voice constants
+        var v = doc.formantTrack
+        v.voice = FileVoice(openPhase: 0.6, tiltDb: 4, tractScale: 1.15, bandwidthScale: 1.3)
+        doc.setFormantTrack(v, label: "Voice constants")
+        check("the track sings in the file's voice", doc.voice(forTrack: doc.editingTrack) == VocalVoice(openPhase: 0.6, tiltDb: 4, tractScale: 1.15, bandwidthScale: 1.3))
+        doc.undo()
+        check("undo: the preset's voice", doc.voice(forTrack: doc.editingTrack) == doc.presetVoice)
+        doc.undo(); doc.undo(); doc.undo()
+        check("undo: F2 back to the voice's own", doc.formantTrack.lanes[1].trajectories.allSatisfy(\.isSilent))
+        doc.undo()
+        check("undo: nothing drawn", doc.formantTrack.isEmpty && doc.piece?.score.tracks[doc.editingTrack].vocal?.formants == nil)
+        doc.redo(); doc.redo()
+        check("redo: drawn again", !doc.formantTrack.isEmpty)
+        doc.auditionFormants(from: t0, to: t1)
+        log("formant: \(ok ? "PASS" : "FAILED")")
+    }
+
+    @MainActor static func consonantTest(_ doc: DocumentSession, _ dir: String) {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("consonant: \(cond ? "ok  " : "FAIL") \(step)") }
+        let ft = doc.formantTrack
+        let drawn = ft.consonant.map { $0.trajectories.filter { !$0.isSilent }.count }
+        check("consonant lanes read: \(drawn) (AV NC AF FC SP), \(ft.events.count) events", drawn[0] > 0 && !ft.events.isEmpty)
+        let json = doc.piece?.model.map { String(decoding: Data($0.toJSON().serialized().utf8), as: UTF8.self) } ?? ""
+        check("kept when the file is written again", json.contains("\"AV\"") && json.contains("\"events\""))
+        guard let part = doc.piece?.score.tracks[safe: doc.editingTrack]?.vocal, let c = part.consonants else {
+            check("the voice is given the lanes", false); log("consonant: FAILED"); return
+        }
+        check("the voice is given the lanes and \(part.events?.count ?? 0) events", c.count == 5 && part.events?.count == ft.events.count)
+        guard var r = doc.vocalBaseRows(part.withoutFormantEdits(), track: doc.editingTrack) else { check("rows", false); return }
+        let base = r.rows
+        let scale = doc.voice(forTrack: doc.editingTrack).tractScale
+        VocalFormants.apply(part, rows: &r.rows, frames: r.frames, tractScale: scale)
+        let n = r.frames
+        func row(_ i: Int, _ k: Int) -> Double { r.rows[i * n + k] }
+        func bands(_ k: Int) -> [Double] { (0..<40).map { row(27 + $0, k) } }
+        // every frame with AV drawn has its voicing
+        let avFrames = (0..<min(n, c[0].count)).filter { c[0][$0] >= 0 }
+        check("voicing follows AV on \(avFrames.count) frames",
+              avFrames.allSatisfy { k in part.events?.contains { e in e.kind != .burst ? (Double(k) / 100 >= e.t - 0.005 && Double(k) / 100 < e.t + e.length) : abs(Double(k) / 100 - e.t) < 0.006 } == true
+                || abs(row(14, k) - VocalFormants.db(c[0][k])) < 1e-9 })
+        // noise where AF is drawn, peaking near FC
+        let afFrames = (0..<min(n, c[2].count)).filter { c[2][$0] > 0.5 && c[3][$0] > 0 }
+        if let k = afFrames.first(where: { k in !(part.events ?? []).contains { abs(Double(k) / 100 - $0.t) < 0.06 } }) {
+            let b = bands(k), peak = b.indices.max { b[$0] < b[$1] }!
+            check(String(format: "noise at %.2f s peaks at %.0f Hz (FC %.0f), loudness %.2f", Double(k) / 100, VocalFormants.bandCentres[peak], c[3][k], row(1, k)),
+                  abs(log2(VocalFormants.bandCentres[peak] / c[3][k])) < 0.3 && row(1, k) > 0)
+        } else { check("an AF frame away from events", false) }
+        for e in ft.events {
+            let k = Int((e.t * 100).rounded())
+            guard k >= 0, k < n else { continue }
+            switch e.kind {
+            case .closure: check(String(format: "closure at %.3f s: silent", e.t), row(14, k) == -99 && bands(k).allSatisfy { $0 == 0 })
+            case .burst: check(String(format: "burst at %.3f s: noise %.2f", e.t, bands(k).max()!), row(14, k) == -99 && bands(k).max()! > 0)
+            case .vot: check(String(format: "voice-onset delay at %.3f s: aspiration %.2f", e.t, bands(k).max()!), row(14, k) == -99 && bands(k).max()! > 0)
+            }
+        }
+        let nasal = (0..<min(n, c[1].count)).filter { c[1][$0] > 0.9 }
+        check("nasality moves the zero (\(nasal.count) frames)", !nasal.isEmpty && nasal.allSatisfy { row(17, $0) > 800 && row(15, $0) == 270 })
+        check("the rows changed", r.rows != base)
+        // sung, with and without
+        func wav(_ x: [Float], _ rate: Double, _ name: String) {
+            var d = Data()
+            func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            let peak = max(x.map { abs($0) }.max() ?? 1, 1e-6)
+            d.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + x.count * 2)); d.append(contentsOf: Array("WAVEfmt ".utf8))
+            u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate) * 2); u16(2); u16(16)
+            d.append(contentsOf: Array("data".utf8)); u32(UInt32(x.count * 2))
+            for v in x { u16(UInt16(bitPattern: Int16(max(-1, min(1, v / peak * 0.9)) * 32767))) }
+            try? d.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+        }
+        let dur = Double(part.f0.count) / 100
+        if let a = doc.renderVocal(part.clip(from: 0, to: min(dur, 12)), track: doc.editingTrack),
+           let b = doc.renderVocal(part.clip(from: 0, to: min(dur, 12)).withConsonantEditsRemoved(), track: doc.editingTrack) {
+            wav(a.samples, a.rate, "with_consonants.wav"); wav(b.samples, b.rate, "without_consonants.wav")
+            check("sung with and without them (\(a.samples.count) samples): they differ", !a.samples.isEmpty && a.samples != b.samples)
+        } else { check("sung", false) }
+        log("consonant: \(ok ? "PASS" : "FAILED")")
     }
 
     /// IDTAP_SELECT_AT=t: select the trajectory sounding at t (how a selection looks).
@@ -2929,6 +3109,12 @@ struct RootView: View {
                 // IDTAP_EDITING_TRACK=n (1-based): edit that track (the others are drawn faded).
                 if let n = env["IDTAP_EDITING_TRACK"].flatMap(Int.init) { doc.editingTrack = n - 1 }
                 Self.snapshotSelect(doc, env["IDTAP_SELECT_AT"])
+                // IDTAP_FORMANT_TEST=t0,t1,hz: draw a formant trajectory on the editing track as the Formants
+                // panel does; checked, undone and redone (left drawn, for a snapshot).
+                if let spec = env["IDTAP_FORMANT_TEST"] { Self.formantTest(doc, spec) }
+                // IDTAP_CONSONANT_TEST=<dir>: the editing track's consonant lanes and events as the voice
+                // takes them, checked on its rows; the track sung with and without them written to <dir>.
+                if let dir = env["IDTAP_CONSONANT_TEST"] { Self.consonantTest(doc, dir) }
                 // IDTAP_SYLLABLE_TEXT="xwe dê": with a note selected, write each syllable as the
                 // Syllables panel does on Return (commit, then the next notes), logging each step.
                 if let text = env["IDTAP_SYLLABLE_TEXT"], let pack = doc.piece?.model?.pack {

@@ -598,6 +598,7 @@ final class DocumentSession {
         piece = rebuilt
         engine?.load(score: rebuilt.score)
         if voiceLayoutChanged { measureVoiceLevel() }
+        syncVoices()                     // a track's voice constants are part of the file (and of undo)
         // An undone Add Track leaves the picker on a track that is gone.
         if editingTrack >= model.instrumentation.count { editingTrack = max(0, model.instrumentation.count - 1) }
         let ids = Set(rebuilt.display.trajectories.map(\.id))
@@ -1300,6 +1301,120 @@ final class DocumentSession {
         }
     }
 
+    // MARK: Formants panel
+
+    /// Why the Formants panel has nothing to edit, or nil when it has: it edits the editing track.
+    var formantProblem: String? {
+        guard let model = piece?.model else { return "Open a transcription to draw its formants." }
+        guard model.instrumentation.indices.contains(editingTrack), model.instrumentation[editingTrack].isVocal else {
+            return "Formants are for vocal tracks: choose one in the Track menu of the editor bar."
+        }
+        return nil
+    }
+
+    /// The editing track's drawn formants and voice constants.
+    var formantTrack: FormantTrack { piece?.model?.formantTrack(editingTrack) ?? FormantTrack() }
+
+    /// Replaces the editing track's drawn formants and voice constants: one undoable edit.
+    func setFormantTrack(_ ft: FormantTrack, label: String) {
+        let t = editingTrack
+        guard formantProblem == nil, ft != formantTrack else { return }
+        applyEdit(label, track: t) { try $0.setFormantTrack(t, ft) }
+    }
+
+    /// The voice the track is sung in: its own constants if the file sets them, else the voice preset (or
+    /// IDTAP's default voice).
+    func voice(forTrack t: Int) -> VocalVoice {
+        if let v = piece?.model?.formantTrack(t).voice {
+            return VocalVoice(openPhase: v.openPhase, tiltDb: v.tiltDb, tractScale: v.tractScale, bandwidthScale: v.bandwidthScale)
+        }
+        return (useRecordingVoice ? recordingVoice : nil) ?? .neutral
+    }
+
+    /// The voice preset's constants (or the default voice's), for the panel's "Back to preset".
+    var presetVoice: VocalVoice { (useRecordingVoice ? recordingVoice : nil) ?? .neutral }
+
+    /// The voice's own F1–F3 over the whole editing track (no drawn formants): Hz per 10 ms frame before
+    /// the tract scale (as lanes hold them), 0 where it does not sing.
+    struct VoiceFormants: Equatable {
+        var input: VocalPart
+        var voice: VocalVoice
+        var hz: [[Double]]
+    }
+    @ObservationIgnored private var voiceFormantsCache: VoiceFormants?
+
+    /// Measured in stretches of a minute (the voice's rows for the whole track at once can be large).
+    var voiceFormants: VoiceFormants? {
+        guard formantProblem == nil, let part = piece?.score.tracks[safe: editingTrack]?.vocal?.withoutFormantEdits(),
+              let engine else { return nil }
+        let v = voice(forTrack: editingTrack)
+        if let c = voiceFormantsCache, c.voice == v, c.input == part { return c }
+        let n = part.f0.count
+        var hz = [[Double]](repeating: [Double](repeating: 0, count: n), count: 3)
+        let chunk = 60.0, total = Double(n) / VocalPart.frameRate
+        var from = 0.0
+        while from < total {
+            let to = min(total, from + chunk)
+            let clip = part.clip(from: from, to: to)
+            if let r = engine.vocalBaseRows(clip, track: editingTrack) {
+                let f = VocalFormants.formants(rows: r.rows, frames: r.frames)
+                let k0 = Int((part.clipOrigin(from: from) * VocalPart.frameRate).rounded())
+                for k in 0..<r.frames where clip.f0.indices.contains(k) && clip.f0[k] > 0 {
+                    let g = k0 + k
+                    guard g >= 0, g < n, g < Int((to * VocalPart.frameRate).rounded()) else { continue }
+                    for q in 0..<3 where f[q][k] > 0 { hz[q][g] = f[q][k] / v.tractScale }
+                }
+            }
+            from = to
+        }
+        let c = VoiceFormants(input: part, voice: v, hz: hz)
+        voiceFormantsCache = c
+        return c
+    }
+
+    /// The notes' boundaries on the editing track: where the voice's own formants are cut.
+    var formantBreaks: [Double] { Array(Set(voiceFormants?.input.spans.flatMap { [$0.start, $0.end] } ?? [])).sorted() }
+
+    /// The editing track's lanes as the Formants panel shows them: drawn trajectories, and the voice's own
+    /// formants fitted into trajectories wherever nothing is drawn; the three lanes have their points at the
+    /// same times (FormantTrack.shown).
+    var formantLanes: [FormantLane] { formantTrack.shown(voice: voiceFormants?.hz, breaks: formantBreaks) }
+
+    /// Commits the three lanes as shown (drawn and fitted trajectories): the drawn ones, and fitted ones an
+    /// edit touched or joined, are kept; the rest stays the voice's own. One undoable edit.
+    func commitFormantLanes(_ shown: [FormantLane], label: String) {
+        var ft = formantTrack
+        ft.lanes = FormantTrack.kept(shown, voice: voiceFormants?.hz, breaks: formantBreaks)
+        setFormantTrack(ft, label: label)
+    }
+
+    /// A stretch of a track sung offline, edits applied, and the engine's rate (for the app's checks).
+    func renderVocal(_ part: VocalPart, track: Int) -> (samples: [Float], rate: Double)? {
+        guard let engine else { return nil }
+        return (engine.renderVocal(part, track: track), engine.sampleRate)
+    }
+
+    /// The voice's own rows for a stretch of a track (for the app's checks).
+    func vocalBaseRows(_ part: VocalPart, track: Int) -> (rows: [Double], frames: Int)? { engine?.vocalBaseRows(part, track: track) }
+
+    /// Plays [from, to] seconds of the editing track's voice, drawn formants and all, over whatever is playing.
+    func auditionFormants(from: Double, to: Double) {
+        guard let part = piece?.score.tracks[safe: editingTrack]?.vocal else { return }
+        engine?.auditionVocal(part.clip(from: max(0, from), to: to), track: editingTrack)
+    }
+
+    /// The engine's voice for each vocal track, as last set (so an edit that leaves them alone does not
+    /// measure the voice level again).
+    @ObservationIgnored private var appliedVoices: [Int: VocalVoice] = [:]
+
+    /// The vocal tracks get their voices (the file's constants, the preset, or the default), when they changed.
+    func syncVoices() {
+        guard let tracks = piece?.score.tracks else { return }
+        var want: [Int: VocalVoice] = [:]
+        for (i, t) in tracks.enumerated() where t.instrument == .vocalMale || t.instrument == .vocalFemale { want[i] = voice(forTrack: i) }
+        if want != appliedVoices { applyVoice() }
+    }
+
     func toggleSectionStart(near time: Double) {
         guard let model = piece?.model, model.phraseGrid.indices.contains(editingTrack) else { return }
         let phrases = model.phraseGrid[editingTrack]
@@ -1851,9 +1966,12 @@ final class DocumentSession {
     /// The vocal tracks get the voice or the default one.
     func applyVoice() {
         guard let engine, let tracks = piece?.score.tracks else { return }
-        let v = (useRecordingVoice ? recordingVoice : nil) ?? .neutral
+        appliedVoices = [:]
         for (i, t) in tracks.enumerated() where t.instrument == .vocalMale || t.instrument == .vocalFemale {
+            // a track's own constants (Formants panel) come before the preset
+            let v = voice(forTrack: i)
             engine.setVoice(track: i, v)
+            appliedVoices[i] = v
         }
         measureVoiceLevel()
     }
