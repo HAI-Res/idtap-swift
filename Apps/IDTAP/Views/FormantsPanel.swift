@@ -7,7 +7,8 @@ import IDTAPScore
 /// The Formants panel: three lanes (F1, F2, F3) of formant trajectories on the editing vocal track. Where
 /// nothing is drawn, a lane shows the voice's own formant fitted into trajectories (lighter); editing one
 /// makes it drawn. Points are edited as pitch points are (FormantLaneView); trajectories in a sequence meet
-/// end to start. Also the vowel at the playhead and the track's voice constants. Every change is one
+/// end to start. The three lanes have their points at the same times: a point moved in time moves in all
+/// three, and a point added to one lane is a point of the others too (their Hz stay their own). Also the vowel at the playhead and the track's voice constants. Every change is one
 /// undoable edit, saved in the file.
 struct FormantsPanel: View {
     @Bindable var document: DocumentSession
@@ -19,9 +20,9 @@ struct FormantsPanel: View {
     @State private var selectedDot: Int?
     /// Points clicked in Draw, (time, sung Hz).
     @State private var pending: [(Double, Double)] = []
-    /// The active lane while a point is dragged, and the lane the drag started from.
-    @State private var dragLane: FormantLane?
-    @State private var dragBase: FormantLane?
+    /// The lanes while a point is dragged, and the lanes the drag started from.
+    @State private var dragLanes: [FormantLane]?
+    @State private var dragBase: [FormantLane]?
     @State private var message: String?
     @State private var voiceDraft: FileVoice?
     /// The plot's own time and Hz window; nil time: the main plot's.
@@ -54,7 +55,7 @@ struct FormantsPanel: View {
         .onChange(of: document.editingTrack) { _, _ in clearSelection(); pending = []; voiceDraft = nil }
     }
 
-    private func clearSelection() { selectedStart = nil; selectedDot = nil; dragLane = nil; dragBase = nil }
+    private func clearSelection() { selectedStart = nil; selectedDot = nil; dragLanes = nil; dragBase = nil }
 
     private func selectedIndex(_ l: FormantLane) -> Int? {
         guard let s = selectedStart, let (i, _) = l.locate(s + 1e-6), !l.trajectories[i].isSilent else { return nil }
@@ -69,15 +70,14 @@ struct FormantsPanel: View {
     // MARK: Lanes
 
     private func lanesEditor(_ shown: [FormantLane], scale: Double) -> some View {
-        var lanes = shown
-        if let d = dragLane { lanes[lane] = d }
+        let lanes = dragLanes ?? shown
         let l = lanes[lane]
         let sel = selectedIndex(l)
         return VStack(alignment: .leading, spacing: 6) {
             toolbar(l, sel: sel, scale: scale)
             LaneHost(lanes: lanes, active: lane, scale: scale, selected: sel, selectedDot: selectedDot, pending: pending,
                      drawing: tool == .draw, window: window, playhead: document.playheadTime, editable: document.isEditable,
-                     handlers: handlers(l, scale: scale))
+                     handlers: handlers(shown, scale: scale))
                 .frame(height: 214)
                 .accessibilityLabel("Formant lanes F1, F2 and F3. \(Self.laneNames[lane]) is being edited.")
             Text(message ?? hint(l, sel: sel))
@@ -98,7 +98,7 @@ struct FormantsPanel: View {
                 ? "The voice's own formant here. Drag a point to change it (then it is drawn). Double-click to cut; right-click for more."
                 : "Drag a point; arrows nudge the selected point (⌥ ×5). Double-click to cut, Delete to give it back to the voice; right-click for more."
         }
-        return "Click a curve to select it. Lighter: the voice's own formants; solid: drawn. Pinch or ⌘-scroll to zoom in time, ⌥-scroll in Hz; scroll to move."
+        return "Click a curve to select it. Lighter: the voice's own formants; solid: drawn. F1–F3 share their points' times: move one sideways and all three move. Pinch or ⌘-scroll to zoom."
     }
 
     private func toolbar(_ l: FormantLane, sel: Int?, scale: Double) -> some View {
@@ -135,8 +135,15 @@ struct FormantsPanel: View {
 
     // MARK: Edits
 
+    /// Commits lane `lane` as edited (`l`), the other two as shown.
     private func commit(_ l: FormantLane, _ label: String, select: Double? = nil) {
-        document.commitFormantLane(lane, l, label: label)
+        var lanes = document.formantLanes
+        lanes[lane] = l
+        commitAll(lanes, label, select: select)
+    }
+
+    private func commitAll(_ lanes: [FormantLane], _ label: String, select: Double? = nil) {
+        document.commitFormantLanes(lanes, label: label)
         if let s = select { selectedStart = s }
         message = nil
     }
@@ -154,7 +161,8 @@ struct FormantsPanel: View {
         document.auditionFormants(from: s - 0.25, to: s + l.trajectories[i].durTot + 0.25)
     }
 
-    private func handlers(_ l: FormantLane, scale: Double) -> LaneHost.Handlers {
+    private func handlers(_ shown: [FormantLane], scale: Double) -> LaneHost.Handlers {
+        let l = shown[lane]
         var h = LaneHost.Handlers()
         h.select = { i in
             selectedStart = i.map { l.starts[$0] }
@@ -162,25 +170,29 @@ struct FormantsPanel: View {
         }
         h.selectDot = { selectedDot = $0 }
         h.dragPoint = { i, k, t, hz, ended in
-            let base = dragBase ?? l
-            if dragBase == nil { dragBase = l }
+            let base = dragBase ?? shown
+            if dragBase == nil { dragBase = shown }
             var e = base
-            e.setHz(at: i, handle: k, hz / scale)
-            e.moveHandle(at: i, handle: k, to: t)
+            let tr = base[lane].trajectories[i]
+            e[lane].setHz(at: i, handle: k, hz / scale)
+            // in time, the point moves in all three lanes
+            if tr.handleXs.indices.contains(k) {
+                FormantTrack.movePoint(&e, at: base[lane].starts[i] + tr.handleXs[k] * tr.durTot, to: t, edited: lane)
+            }
             if ended {
-                dragLane = nil; dragBase = nil
+                dragLanes = nil; dragBase = nil
                 selectedDot = k
-                commit(e, "Move formant point", select: e.starts[i])
+                commitAll(e, "Move formant point", select: e[lane].starts[i])
             } else {
-                dragLane = e
+                dragLanes = e
             }
         }
         h.dragSlope = { i, hz, ended in
-            let base = dragBase ?? l
-            if dragBase == nil { dragBase = l }
+            let base = dragBase ?? shown
+            if dragBase == nil { dragBase = shown }
             var e = base
-            if let s = e.trajectories[i].slope(puttingMiddleAt: hz / scale) { e.setSlope(at: i, s) }
-            if ended { dragLane = nil; dragBase = nil; commit(e, "Formant slope") } else { dragLane = e }
+            if let s = e[lane].trajectories[i].slope(puttingMiddleAt: hz / scale) { e[lane].setSlope(at: i, s) }
+            if ended { dragLanes = nil; dragBase = nil; commitAll(e, "Formant slope") } else { dragLanes = e }
         }
         h.drawClick = { t, hz in
             pending.append((t, hz))
@@ -196,7 +208,7 @@ struct FormantsPanel: View {
             selectedDot = nil
         }
         h.menu = { i, t in menu(l, i, t) }
-        h.key = { key(l, $0) }
+        h.key = { key(shown, $0) }
         h.window = { w in zoomTime = (w.t0, w.t1); hzWindow = (w.lo, w.hi) }
         return h
     }
@@ -231,7 +243,8 @@ struct FormantsPanel: View {
     }
 
     /// The keys, as on the main plot.
-    private func key(_ l: FormantLane, _ k: FormantLaneView.Key) -> Bool {
+    private func key(_ shown: [FormantLane], _ k: FormantLaneView.Key) -> Bool {
+        let l = shown[lane]
         let sel = selectedIndex(l)
         switch k {
         case .escape:
@@ -270,8 +283,16 @@ struct FormantsPanel: View {
                 return true
             }
             if let dot = selectedDot {
-                var e = l; e.nudge(at: i, handle: dot, dt: dx, dHz: dy, big: alt)
-                commit(e, "Nudge formant point", select: e.starts[i])
+                var e = shown
+                if dy != 0 { e[lane].nudge(at: i, handle: dot, dHz: dy, big: alt) }
+                let xs = tr.handleXs
+                if dx != 0, xs.indices.contains(dot) {
+                    // in time, the point moves in all three lanes
+                    let at = l.starts[i] + xs[dot] * tr.durTot
+                    FormantTrack.movePoint(&e, at: at, to: at + Double(dx) * 0.01 * (alt ? 5 : 1), edited: lane)
+                    e[lane].trajectories[i].fromVoice = false
+                }
+                commitAll(e, "Nudge formant point", select: e[lane].starts[i])
                 return true
             }
             if alt, tr.slopeSegment != nil {
@@ -284,8 +305,19 @@ struct FormantsPanel: View {
 
     private func commitPending(scale: Double) {
         guard pending.count >= 2 else { return }
-        let pts = pending
+        var pts = pending
         pending = []
+        // an end near a point of any lane (drawn or the voice's own) goes onto it: the lanes share their points' times
+        let attach = max(8 * (window.t1 - window.t0) / 600, 0.01)
+        let points = FormantLane.merged(document.formantLanes.flatMap(\.pointTimes))
+        func snapped(_ t: Double) -> Double {
+            guard let p = points.min(by: { abs($0 - t) < abs($1 - t) }), abs(p - t) <= attach else { return t }
+            return p
+        }
+        pts[0].0 = snapped(pts[0].0)
+        pts[pts.count - 1].0 = snapped(pts[pts.count - 1].0)
+        pts.sort { $0.0 < $1.0 }
+        guard pts.last!.0 - pts.first!.0 >= FormantLane.minDuration else { message = "Too short to draw."; return }
         let start = pts.first!.0, dur = pts.last!.0 - start
         let hz = (shape == 0 ? [pts[0].1] : pts.map(\.1)).map { $0 / scale }
         var da: [Double]?
@@ -293,9 +325,8 @@ struct FormantsPanel: View {
         let tr = FormantTrajectory(id: shape, hz: hz, durTot: dur, durArray: da)
         // drawn into what is kept (where the voice's own is shown there is silence in the file)
         var kept = document.formantTrack.lanes[lane]
-        let attach = 8 * (window.t1 - window.t0) / 600
         do {
-            try kept.insert(tr, at: start, attach: max(attach, 0.01))
+            try kept.insert(tr, at: start, attach: attach)
             commit(kept, "Draw formant trajectory", select: start)
         } catch {
             message = (error as? EditError).map { "\($0)" } ?? "\(error)"

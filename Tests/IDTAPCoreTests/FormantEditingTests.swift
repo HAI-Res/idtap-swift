@@ -180,6 +180,88 @@ final class FormantEditingTests: XCTestCase {
         }
     }
 
+    // MARK: F1–F3 share their points' times
+
+    /// Three voice formants that move differently: F1 glides then holds, F2 holds then glides, F3 wobbles.
+    private func voice3() -> [[Double]] {
+        let f1 = voiceF1()
+        let f2 = (0..<200).map { k -> Double in f1[k] == 0 ? 0 : (k < 90 ? 1500 : 1500 * pow(2000.0 / 1500, Double(k - 90) / 60)) }
+        let f3 = (0..<200).map { k -> Double in f1[k] == 0 ? 0 : 2600 * (1 + 0.06 * sin(Double(k) / 9)) }
+        return [f1, f2, f3]
+    }
+
+    private func assertShared(_ ls: [FormantLane], file: StaticString = #filePath, line: UInt = #line) {
+        let p = ls.map(\.pointTimes)
+        for q in 1..<3 {
+            XCTAssertEqual(p[q].count, p[0].count, "F\(q + 1) has as many points as F1", file: file, line: line)
+            for (a, b) in zip(p[q], p[0]) { XCTAssertEqual(a, b, accuracy: 2 * FormantLane.sameTime, file: file, line: line) }
+        }
+    }
+
+    func testTheVoicesThreeFormantsAreFittedAtTheSameTimes() {
+        let v = voice3()
+        let ls = FormantTrack(lanes: [FormantLane([.silence(2)]), FormantLane([.silence(2)]), FormantLane([.silence(2)])])
+            .shown(voice: v, breaks: [1.1])
+        assertShared(ls)
+        XCTAssertTrue(ls[0].pointTimes.contains { abs($0 - 1.1) < 0.006 }, "cut at the note's boundary")
+        for q in 0..<3 {
+            for k in 20..<150 {
+                let got = ls[q].value(at: Double(k) / 100) ?? 0
+                XCTAssertEqual(log2(got / v[q][k]), 0, accuracy: log2(1 + FormantFit.tolerance) + 1e-6, "F\(q + 1) frame \(k)")
+            }
+            for (a, b) in zip(ls[q].trajectories, ls[q].trajectories.dropFirst()) where !a.isSilent && !b.isSilent {
+                XCTAssertEqual(a.hz.last!, b.hz.first!, accuracy: 1e-9)
+            }
+        }
+        XCTAssertTrue(FormantTrack.kept(ls, voice: v, breaks: [1.1]).allSatisfy { $0.trajectories.allSatisfy(\.isSilent) }, "nothing drawn, nothing kept")
+    }
+
+    func testADrawnTrajectoryGivesTheOtherLanesItsPoints() {
+        let v = voice3()
+        let f1 = FormantLane([.silence(0.4), FormantTrajectory(id: 4, hz: [600, 450, 750], durTot: 0.6, durArray: [1.0 / 3, 2.0 / 3]), .silence(1)])
+        let ls = FormantTrack(lanes: [f1, FormantLane([.silence(2)]), FormantLane([.silence(2)])]).shown(voice: v)
+        assertShared(ls)
+        // the Ladle's three points are each lane's points there, and nothing else between
+        for q in 1..<3 {
+            let inside = ls[q].pointTimes.filter { $0 > 0.4 - 1e-6 && $0 < 1.0 + 1e-6 }
+            XCTAssertEqual(inside.count, 3, "F\(q + 1) points in the Ladle's stretch: \(inside)")
+            XCTAssertTrue(ls[q].trajectories.allSatisfy { $0.isSilent || $0.fromVoice }, "still the voice's own")
+        }
+        XCTAssertEqual(ls[0].trajectories.filter { $0.id == 4 }.count, 1, "the Ladle is not cut")
+    }
+
+    func testTwoDrawnLanesAreCutAtEachOthersPoints() {
+        let f1 = FormantLane([.silence(0.2), FormantTrajectory(id: 1, hz: [500, 800], durTot: 1), .silence(0.8)])
+        let f2 = FormantLane([.silence(0.7), FormantTrajectory(id: 0, hz: [1500], durTot: 1), .silence(0.3)])
+        let ls = FormantTrack(lanes: [f1, f2, FormantLane([.silence(2)])]).shown(voice: voice3())
+        assertShared(ls)
+        XCTAssertNotNil(ls[0].handle(at: 0.7), "F1 cut where F2 starts")
+        XCTAssertNotNil(ls[1].handle(at: 1.2), "F2 cut where F1 ends")
+        XCTAssertEqual(ls[0].value(at: 0.7 - 1e-9)!, f1.value(at: 0.7)!, accuracy: 1e-6, "F1 still passes through its value there")
+        // kept again: stable
+        let kept = FormantTrack.kept(ls, voice: voice3())
+        XCTAssertEqual(FormantTrack.kept(FormantTrack(lanes: kept).shown(voice: voice3()), voice: voice3()), kept)
+    }
+
+    func testMovingAPointInTimeMovesItInEveryLane() throws {
+        let v = voice3()
+        var ls = FormantTrack(lanes: [FormantLane([.silence(2)]), FormantLane([.silence(2)]), FormantLane([.silence(2)])]).shown(voice: v)
+        let t = try XCTUnwrap(ls[0].pointTimes.first { $0 > 0.5 && $0 < 1.4 })
+        let to = FormantTrack.movePoint(&ls, at: t, to: t + 0.03, edited: 0)
+        XCTAssertEqual(to, t + 0.03, accuracy: 1e-9)
+        for q in 0..<3 { XCTAssertNotNil(ls[q].handle(at: to), "F\(q + 1) has the point at its new time"); XCTAssertNil(ls[q].handle(at: t)) }
+        XCTAssertTrue(ls[0].trajectories.contains { !$0.isSilent && !$0.fromVoice }, "the dragged lane is drawn")
+        XCTAssertTrue(ls[1].trajectories.allSatisfy { $0.isSilent || $0.fromVoice }, "the others stay the voice's own")
+        // kept: F1's drawn point holds the time for all three
+        let kept = FormantTrack.kept(ls, voice: v)
+        let again = FormantTrack(lanes: kept).shown(voice: v)
+        assertShared(again)
+        for q in 0..<3 { XCTAssertNotNil(again[q].handle(at: to)) }
+        // no lane's trajectory gets shorter than the shortest
+        let far = FormantTrack.movePoint(&ls, at: to, to: to + 5, edited: 0)
+        for q in 0..<3 { XCTAssertTrue(ls[q].trajectories.allSatisfy { $0.durTot >= FormantLane.minDuration - 1e-9 || $0.isSilent }, "at \(far)") }
+    }
+
     func testDrawingNextToATrajectoryAttachesToIt() throws {
         var l = FormantLane([.silence(0.5), FormantTrajectory(id: 0, hz: [600], durTot: 0.5), .silence(1)])
         try l.insert(FormantTrajectory(id: 1, hz: [900, 700], durTot: 0.4), at: 1.03, attach: FormantLane.attachTime)

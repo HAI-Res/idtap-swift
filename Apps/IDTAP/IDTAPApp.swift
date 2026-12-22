@@ -1423,6 +1423,16 @@ struct RootView: View {
         func joined(_ l: FormantLane) -> Bool {
             zip(l.trajectories, l.trajectories.dropFirst()).allSatisfy { a, b in a.isSilent || b.isSilent || abs(a.hz.last! - b.hz.first!) < 1e-6 }
         }
+        // the three lanes have points at the same times
+        func shared(_ ls: [FormantLane]) -> Bool {
+            let p = ls.map(\.pointTimes)
+            return p.allSatisfy { $0.count == p[0].count && zip($0, p[0]).allSatisfy { abs($0 - $1) <= 2 * FormantLane.sameTime } }
+        }
+        func commitLane(_ q: Int, _ l: FormantLane, label: String) {
+            var ls = doc.formantLanes
+            ls[q] = l
+            doc.commitFormantLanes(ls, label: label)
+        }
         let a = spec.split(separator: ",").compactMap { Double($0) }
         guard a.count == 3 else { log("formant: FAIL bad spec \(spec)"); return }
         let (t0, t1, hz) = (a[0], a[1], a[2]), mid = (t0 + t1) / 2
@@ -1434,6 +1444,7 @@ struct RootView: View {
         let fitted = shown.map { $0.trajectories.filter { !$0.isSilent }.count }
         check("shown as trajectories: \(fitted) per lane", fitted.allSatisfy { $0 > 0 })
         check("each lane joined end to start", shown.allSatisfy(joined))
+        check("F1–F3 have their points at the same times (\(shown[0].pointTimes.count) points)", shared(shown))
         for (q, l) in shown.enumerated() {
             log("formant: F\(q + 1) " + zip(l.starts, l.trajectories).filter { !$0.1.isSilent }.prefix(14)
                 .map { String(format: "%@%.2f+%.2f[%@]", $0.1.id == 0 ? "F" : "B", $0.0, $0.1.durTot, $0.1.hz.map { String(Int($0)) }.joined(separator: ">")) }.joined(separator: " "))
@@ -1444,12 +1455,13 @@ struct RootView: View {
         let target = shown[0].trajectories[i].hz.last! * 1.2
         var e = shown[0]
         e.setHz(at: i, handle: end, target)
-        doc.commitFormantLane(0, e, label: "Move formant point")
+        commitLane(0, e, label: "Move formant point")
         let kept = doc.formantTrack.lanes[0].trajectories.filter { !$0.isSilent }
         check("kept in the file: \(kept.count) trajectories (the dragged one and its joined neighbour)", (1...4).contains(kept.count))
         check("saved among the file's keys", doc.piece?.model?.extra["formantTracks"] != nil)
         shown = doc.formantLanes
         check("still joined after the drag", shown.allSatisfy(joined))
+        check("points still at the same times after the drag", shared(shown))
         let s1 = shown[0].starts[i] + shown[0].trajectories[i].durTot
         check(String(format: "the moved point is at %.0f Hz", target), abs((shown[0].trajectories[i].hz.last ?? 0) - target) < 0.01)
         // the voice is given it, and sings it times the tract scale
@@ -1471,18 +1483,33 @@ struct RootView: View {
         // draw a Fixed F2 into what is kept, as the panel's Draw does
         var f2 = doc.formantTrack.lanes[1]
         do { try f2.insert(FormantTrajectory(id: 0, hz: [hz], durTot: t1 - t0), at: t0, attach: 0.02) } catch { check("draw: \(error)", false) }
-        doc.commitFormantLane(1, f2, label: "Draw formant trajectory")
+        commitLane(1, f2, label: "Draw formant trajectory")
         shown = doc.formantLanes
         check("F2 drawn", shown[1].value(at: mid).map { abs($0 - hz) < 0.01 } ?? false)
         check("F2 joined to the voice's own either side", joined(shown[1]))
+        let f2s = shown[1].locate(mid).map { $0.start } ?? t0, f2e = f2s + (shown[1].locate(mid).map { shown[1].trajectories[$0.index].durTot } ?? 0)
+        check(String(format: "F1 and F3 have points where F2's starts and ends (%.2f, %.2f s)", f2s, f2e),
+              [0, 2].allSatisfy { shown[$0].handle(at: f2s) != nil && shown[$0].handle(at: f2e) != nil } && shared(shown))
         check("F3 untouched", doc.formantTrack.lanes[2].trajectories.allSatisfy(\.isSilent))
         // cut the dragged F1 trajectory in two
         let n0 = shown[0].trajectories.count
         var c = shown[0]
-        let cutAt = c.starts[i] + c.trajectories[i].durTot / 2
-        check("cut in two", c.cut(at: i, time: cutAt) != nil)
-        doc.commitFormantLane(0, c, label: "Cut formant trajectory")
-        check("one more trajectory, still joined", doc.formantLanes[0].trajectories.count >= n0 && joined(doc.formantLanes[0]))
+        // (F1 was cut where F2 starts: find the dragged one by time)
+        guard let (ci, cs) = c.locate(s1 - 0.01) else { check("the dragged F1 trajectory", false); return }
+        let cutAt = cs + c.trajectories[ci].durTot / 2
+        check(String(format: "cut in two at %.3f s", cutAt), c.cut(at: ci, time: cutAt) != nil)
+        commitLane(0, c, label: "Cut formant trajectory")
+        shown = doc.formantLanes
+        check("one more trajectory, still joined", shown[0].trajectories.count >= n0 && joined(shown[0]))
+        check("F2 and F3 have a point at the cut", shown[1].handle(at: cutAt) != nil && shown[2].handle(at: cutAt) != nil && shared(shown))
+        // move that point later in time, as the panel's drag does: it moves in all three lanes
+        var m = shown
+        let movedTo = FormantTrack.movePoint(&m, at: cutAt, to: cutAt + 0.03, edited: 0)
+        doc.commitFormantLanes(m, label: "Move formant point")
+        shown = doc.formantLanes
+        check(String(format: "the point moved %.3f s → %.3f s in F1, F2 and F3", cutAt, movedTo),
+              movedTo - cutAt > 0.005 && (0..<3).allSatisfy { shown[$0].handle(at: movedTo) != nil && shown[$0].handle(at: cutAt) == nil } && shared(shown))
+        check("F3 still the voice's own (fitted again around the point)", doc.formantTrack.lanes[2].trajectories.allSatisfy(\.isSilent))
         // the voice constants
         var v = doc.formantTrack
         v.voice = FileVoice(openPhase: 0.6, tiltDb: 4, tractScale: 1.15, bandwidthScale: 1.3)
@@ -1490,7 +1517,7 @@ struct RootView: View {
         check("the track sings in the file's voice", doc.voice(forTrack: doc.editingTrack) == VocalVoice(openPhase: 0.6, tiltDb: 4, tractScale: 1.15, bandwidthScale: 1.3))
         doc.undo()
         check("undo: the preset's voice", doc.voice(forTrack: doc.editingTrack) == doc.presetVoice)
-        doc.undo(); doc.undo()
+        doc.undo(); doc.undo(); doc.undo()
         check("undo: F2 back to the voice's own", doc.formantTrack.lanes[1].trajectories.allSatisfy(\.isSilent))
         doc.undo()
         check("undo: nothing drawn", doc.formantTrack.isEmpty && doc.piece?.score.tracks[doc.editingTrack].vocal?.formants == nil)

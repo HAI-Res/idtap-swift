@@ -1372,23 +1372,19 @@ final class DocumentSession {
         return c
     }
 
-    /// The editing track's lanes as the Formants panel shows them: drawn trajectories, and the voice's own
-    /// formant fitted into trajectories wherever nothing is drawn.
-    var formantLanes: [FormantLane] {
-        let ft = formantTrack
-        guard let v = voiceFormants else { return ft.lanes }
-        let breaks = Array(Set(v.input.spans.flatMap { [$0.start, $0.end] })).sorted()
-        return (0..<3).map { ft.lanes[$0].filled(withVoice: v.hz[$0], breaks: breaks) }
-    }
+    /// The notes' boundaries on the editing track: where the voice's own formants are cut.
+    var formantBreaks: [Double] { Array(Set(voiceFormants?.input.spans.flatMap { [$0.start, $0.end] } ?? [])).sorted() }
 
-    /// Commits a lane as shown (drawn and fitted trajectories): the drawn ones, and fitted ones an edit
-    /// touched or joined, are kept; the rest stays the voice's own. One undoable edit.
-    func commitFormantLane(_ q: Int, _ shown: FormantLane, label: String) {
+    /// The editing track's lanes as the Formants panel shows them: drawn trajectories, and the voice's own
+    /// formants fitted into trajectories wherever nothing is drawn; the three lanes have their points at the
+    /// same times (FormantTrack.shown).
+    var formantLanes: [FormantLane] { formantTrack.shown(voice: voiceFormants?.hz, breaks: formantBreaks) }
+
+    /// Commits the three lanes as shown (drawn and fitted trajectories): the drawn ones, and fitted ones an
+    /// edit touched or joined, are kept; the rest stays the voice's own. One undoable edit.
+    func commitFormantLanes(_ shown: [FormantLane], label: String) {
         var ft = formantTrack
-        let v = voiceFormants?.hz[q]
-        ft.lanes[q] = shown.drawnOnly(voice: v)
-        // refitted, the fitted trajectories next to the kept ones meet them; those pulled far are kept too
-        if let v { ft.lanes[q] = ft.lanes[q].filled(withVoice: v, breaks: Array(Set(voiceFormants?.input.spans.flatMap { [$0.start, $0.end] } ?? [])).sorted()).drawnOnly(voice: v) }
+        ft.lanes = FormantTrack.kept(shown, voice: voiceFormants?.hz, breaks: formantBreaks)
         setFormantTrack(ft, label: label)
     }
 
