@@ -1527,6 +1527,71 @@ struct RootView: View {
         log("formant: \(ok ? "PASS" : "FAILED")")
     }
 
+    @MainActor static func consonantTest(_ doc: DocumentSession, _ dir: String) {
+        func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+        var ok = true
+        func check(_ step: String, _ cond: Bool) { ok = ok && cond; log("consonant: \(cond ? "ok  " : "FAIL") \(step)") }
+        let ft = doc.formantTrack
+        let drawn = ft.consonant.map { $0.trajectories.filter { !$0.isSilent }.count }
+        check("consonant lanes read: \(drawn) (AV NC AF FC SP), \(ft.events.count) events", drawn[0] > 0 && !ft.events.isEmpty)
+        let json = doc.piece?.model.map { String(decoding: Data($0.toJSON().serialized().utf8), as: UTF8.self) } ?? ""
+        check("kept when the file is written again", json.contains("\"AV\"") && json.contains("\"events\""))
+        guard let part = doc.piece?.score.tracks[safe: doc.editingTrack]?.vocal, let c = part.consonants else {
+            check("the voice is given the lanes", false); log("consonant: FAILED"); return
+        }
+        check("the voice is given the lanes and \(part.events?.count ?? 0) events", c.count == 5 && part.events?.count == ft.events.count)
+        guard var r = doc.vocalBaseRows(part.withoutFormantEdits(), track: doc.editingTrack) else { check("rows", false); return }
+        let base = r.rows
+        let scale = doc.voice(forTrack: doc.editingTrack).tractScale
+        VocalFormants.apply(part, rows: &r.rows, frames: r.frames, tractScale: scale)
+        let n = r.frames
+        func row(_ i: Int, _ k: Int) -> Double { r.rows[i * n + k] }
+        func bands(_ k: Int) -> [Double] { (0..<40).map { row(27 + $0, k) } }
+        // every frame with AV drawn has its voicing
+        let avFrames = (0..<min(n, c[0].count)).filter { c[0][$0] >= 0 }
+        check("voicing follows AV on \(avFrames.count) frames",
+              avFrames.allSatisfy { k in part.events?.contains { e in e.kind != .burst ? (Double(k) / 100 >= e.t - 0.005 && Double(k) / 100 < e.t + e.length) : abs(Double(k) / 100 - e.t) < 0.006 } == true
+                || abs(row(14, k) - VocalFormants.db(c[0][k])) < 1e-9 })
+        // noise where AF is drawn, peaking near FC
+        let afFrames = (0..<min(n, c[2].count)).filter { c[2][$0] > 0.5 && c[3][$0] > 0 }
+        if let k = afFrames.first(where: { k in !(part.events ?? []).contains { abs(Double(k) / 100 - $0.t) < 0.06 } }) {
+            let b = bands(k), peak = b.indices.max { b[$0] < b[$1] }!
+            check(String(format: "noise at %.2f s peaks at %.0f Hz (FC %.0f), loudness %.2f", Double(k) / 100, VocalFormants.bandCentres[peak], c[3][k], row(1, k)),
+                  abs(log2(VocalFormants.bandCentres[peak] / c[3][k])) < 0.3 && row(1, k) > 0)
+        } else { check("an AF frame away from events", false) }
+        for e in ft.events {
+            let k = Int((e.t * 100).rounded())
+            guard k >= 0, k < n else { continue }
+            switch e.kind {
+            case .closure: check(String(format: "closure at %.3f s: silent", e.t), row(14, k) == -99 && bands(k).allSatisfy { $0 == 0 })
+            case .burst: check(String(format: "burst at %.3f s: noise %.2f", e.t, bands(k).max()!), row(14, k) == -99 && bands(k).max()! > 0)
+            case .vot: check(String(format: "voice-onset delay at %.3f s: aspiration %.2f", e.t, bands(k).max()!), row(14, k) == -99 && bands(k).max()! > 0)
+            }
+        }
+        let nasal = (0..<min(n, c[1].count)).filter { c[1][$0] > 0.9 }
+        check("nasality moves the zero (\(nasal.count) frames)", !nasal.isEmpty && nasal.allSatisfy { row(17, $0) > 800 && row(15, $0) == 270 })
+        check("the rows changed", r.rows != base)
+        // sung, with and without
+        func wav(_ x: [Float], _ rate: Double, _ name: String) {
+            var d = Data()
+            func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            let peak = max(x.map { abs($0) }.max() ?? 1, 1e-6)
+            d.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + x.count * 2)); d.append(contentsOf: Array("WAVEfmt ".utf8))
+            u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate) * 2); u16(2); u16(16)
+            d.append(contentsOf: Array("data".utf8)); u32(UInt32(x.count * 2))
+            for v in x { u16(UInt16(bitPattern: Int16(max(-1, min(1, v / peak * 0.9)) * 32767))) }
+            try? d.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+        }
+        let dur = Double(part.f0.count) / 100
+        if let a = doc.renderVocal(part.clip(from: 0, to: min(dur, 12)), track: doc.editingTrack),
+           let b = doc.renderVocal(part.clip(from: 0, to: min(dur, 12)).withConsonantEditsRemoved(), track: doc.editingTrack) {
+            wav(a.samples, a.rate, "with_consonants.wav"); wav(b.samples, b.rate, "without_consonants.wav")
+            check("sung with and without them (\(a.samples.count) samples): they differ", !a.samples.isEmpty && a.samples != b.samples)
+        } else { check("sung", false) }
+        log("consonant: \(ok ? "PASS" : "FAILED")")
+    }
+
     /// IDTAP_SELECT_AT=t: select the trajectory sounding at t (how a selection looks).
     @MainActor static func snapshotSelect(_ doc: DocumentSession, _ value: String?) {
         guard let t = value.flatMap(Double.init), let d = doc.piece?.display else { return }
@@ -3047,6 +3112,9 @@ struct RootView: View {
                 // IDTAP_FORMANT_TEST=t0,t1,hz: draw a formant trajectory on the editing track as the Formants
                 // panel does; checked, undone and redone (left drawn, for a snapshot).
                 if let spec = env["IDTAP_FORMANT_TEST"] { Self.formantTest(doc, spec) }
+                // IDTAP_CONSONANT_TEST=<dir>: the editing track's consonant lanes and events as the voice
+                // takes them, checked on its rows; the track sung with and without them written to <dir>.
+                if let dir = env["IDTAP_CONSONANT_TEST"] { Self.consonantTest(doc, dir) }
                 // IDTAP_SYLLABLE_TEXT="xwe dê": with a note selected, write each syllable as the
                 // Syllables panel does on Return (commit, then the next notes), logging each step.
                 if let text = env["IDTAP_SYLLABLE_TEXT"], let pack = doc.piece?.model?.pack {

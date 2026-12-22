@@ -260,10 +260,10 @@ public struct FormantLane: Equatable, Sendable {
 
     /// Sets the Hz of the point a handle moves. A sounding neighbour that meets it there moves with it
     /// (a sequence stays joined, end to start).
-    public mutating func setHz(at i: Int, handle h: Int, _ hz: Double) {
+    public mutating func setHz(at i: Int, handle h: Int, _ hz: Double, range: ClosedRange<Double> = VocalFormants.hzRange) {
         guard trajectories.indices.contains(i), !trajectories[i].isSilent, hz.isFinite, hz > 0 else { return }
         let p = trajectories[i].point(ofHandle: h)
-        trajectories[i].hz[p] = min(max(hz, VocalFormants.hzRange.lowerBound), VocalFormants.hzRange.upperBound)
+        trajectories[i].hz[p] = min(max(hz, range.lowerBound), range.upperBound)
         trajectories[i].fromVoice = false
         rejoin(i)
     }
@@ -324,12 +324,13 @@ public struct FormantLane: Equatable, Sendable {
     }
 
     /// One arrow-key step for a point, as for pitch: 10 ms in time, or 1% in frequency (×5 with ⌥).
-    public mutating func nudge(at i: Int, handle h: Int, dt: Int = 0, dHz: Int = 0, big: Bool = false) {
+    public mutating func nudge(at i: Int, handle h: Int, dt: Int = 0, dHz: Int = 0, big: Bool = false,
+                               range: ClosedRange<Double> = VocalFormants.hzRange) {
         guard trajectories.indices.contains(i), !trajectories[i].isSilent else { return }
         let m = big ? 5.0 : 1.0
         if dHz != 0 {
             let p = trajectories[i].point(ofHandle: h)
-            setHz(at: i, handle: h, trajectories[i].hz[p] * pow(2, Double(dHz) * 0.0144 * m))
+            setHz(at: i, handle: h, trajectories[i].hz[p] * pow(2, Double(dHz) * 0.0144 * m), range: range)
         }
         if dt != 0 {
             let xs = trajectories[i].handleXs
@@ -501,6 +502,27 @@ public struct FormantLane: Equatable, Sendable {
     init(json: JSONValue?) {
         self.init((json?.arrayValue ?? []).compactMap { FormantTrajectory(json: $0) })
     }
+
+    /// The JSON of a consonant lane: its values as the file has them (FormantTrack.value(fromInternal:)).
+    func json(consonant c: Int) -> JSONValue {
+        .array(trajectories.map { t in
+            var t = t
+            t.hz = t.hz.map { FormantTrack.value(fromInternal: $0, consonant: c) }
+            guard var o = t.json.objectValue else { return t.json }
+            if !t.isSilent { o["hz"] = .array(t.hz.map { .number(($0 * 1000).rounded() / 1000) }) }
+            return .object(o)
+        })
+    }
+
+    init(json: JSONValue?, consonant c: Int) {
+        self.init((json?.arrayValue ?? []).compactMap { j -> FormantTrajectory? in
+            guard var o = j.objectValue else { return nil }
+            if let hz = o["hz"]?.arrayValue {
+                o["hz"] = .array(hz.compactMap(\.doubleValue).filter(\.isFinite).map { .number(FormantTrack.internalValue($0, consonant: c)) })
+            }
+            return FormantTrajectory(json: .object(o))
+        })
+    }
 }
 
 /// A vocal track's drawn formants and its own voice constants.
@@ -509,13 +531,43 @@ public struct FormantTrack: Equatable, Sendable {
     public var lanes: [FormantLane]
     /// The voice constants for this track, used instead of the singer's preset; nil: the preset.
     public var voice: FileVoice?
+    /// The consonant lanes, by `consonantKeys`: voicing (AV), nasality (NC), noise level (AF), noise centre
+    /// (FC, Hz) and noise spread (SP). Not tied to F1–F3's points. A lane's points are held as
+    /// `internalValue` (so the pitch shapes' log interpolation is linear in a 0–1 value); silence: the
+    /// voice's own.
+    public var consonant: [FormantLane]
+    /// Bursts, closures and voice-onset delays, by time.
+    public var events: [VocalEvent]
 
-    public init(lanes: [FormantLane] = [FormantLane(), FormantLane(), FormantLane()], voice: FileVoice? = nil) {
+    public init(lanes: [FormantLane] = [FormantLane(), FormantLane(), FormantLane()], voice: FileVoice? = nil,
+                consonant: [FormantLane] = [], events: [VocalEvent] = []) {
         self.lanes = (0..<3).map { lanes.indices.contains($0) ? lanes[$0] : FormantLane() }
         self.voice = voice
+        self.consonant = Self.consonantKeys.indices.map { consonant.indices.contains($0) ? consonant[$0] : FormantLane() }
+        self.events = events.sorted { $0.t < $1.t }
     }
 
-    public var isEmpty: Bool { voice == nil && lanes.allSatisfy { $0.trajectories.allSatisfy(\.isSilent) } }
+    public var isEmpty: Bool {
+        voice == nil && events.isEmpty && (lanes + consonant).allSatisfy { $0.trajectories.allSatisfy(\.isSilent) }
+    }
+
+    // MARK: Consonant lanes
+
+    public static let consonantKeys = ["AV", "NC", "AF", "FC", "SP"]
+    public static let av = 0, nc = 1, af = 2, fc = 3, sp = 4
+    /// FC's range, Hz (the voice's noise bands span 200 Hz–16 kHz).
+    public static let fcRange = 200.0...16_000.0
+
+    /// A consonant lane's value (0–1, or Hz for FC) from a point as held.
+    public static func value(fromInternal x: Double, consonant c: Int) -> Double {
+        c == fc ? min(max(x, fcRange.lowerBound), fcRange.upperBound) : min(max(log2(max(x, 1e-9)), 0), 1)
+    }
+    /// A point as held from a consonant lane's value.
+    public static func internalValue(_ v: Double, consonant c: Int) -> Double {
+        c == fc ? min(max(v, fcRange.lowerBound), fcRange.upperBound) : exp2(min(max(v, 0), 1))
+    }
+    /// The range of a consonant lane's points as held.
+    public static func internalRange(consonant c: Int) -> ClosedRange<Double> { c == fc ? fcRange : 1.0...2.0 }
 
     // MARK: The lanes as shown, their points shared in time
 
@@ -610,7 +662,19 @@ public struct FormantTrack: Equatable, Sendable {
 
     var json: JSONValue {
         var o: [String: JSONValue] = [:]
-        o["lanes"] = .object(Dictionary(uniqueKeysWithValues: zip(Self.laneKeys, lanes.map(\.json))))
+        var ls = Dictionary(uniqueKeysWithValues: zip(Self.laneKeys, lanes.map(\.json)))
+        for (c, l) in consonant.enumerated() where l.trajectories.contains(where: { !$0.isSilent }) {
+            ls[Self.consonantKeys[c]] = l.json(consonant: c)
+        }
+        o["lanes"] = .object(ls)
+        if !events.isEmpty {
+            o["events"] = .array(events.map { e in
+                var d: [String: JSONValue] = ["t": .number((e.t * 1000).rounded() / 1000), "kind": .string(e.kind.rawValue)]
+                if let v = e.dur { d["dur"] = .number((v * 1000).rounded() / 1000) }
+                if let v = e.level { d["level"] = .number((v * 1000).rounded() / 1000) }
+                return .object(d)
+            })
+        }
         if let v = voice?.clamped {
             o["voice"] = .object(["openPhase": .number(v.openPhase), "tiltDb": .number(v.tiltDb),
                                   "tractScale": .number(v.tractScale), "bandwidthScale": .number(v.bandwidthScale)])
@@ -625,7 +689,15 @@ public struct FormantTrack: Equatable, Sendable {
             FileVoice(openPhase: o["openPhase"]?.doubleValue ?? 0.7, tiltDb: o["tiltDb"]?.doubleValue ?? 0,
                       tractScale: o["tractScale"]?.doubleValue ?? 1, bandwidthScale: o["bandwidthScale"]?.doubleValue ?? 1).clamped
         }
-        self.init(lanes: Self.laneKeys.map { FormantLane(json: lanes?[$0]) }, voice: voice)
+        let events = (json.objectValue?["events"]?.arrayValue ?? []).compactMap { j -> VocalEvent? in
+            guard let o = j.objectValue, let t = o["t"]?.doubleValue, t.isFinite, t >= 0,
+                  let k = o["kind"]?.stringValue.flatMap(VocalEvent.Kind.init(rawValue:)) else { return nil }
+            return VocalEvent(t: t, kind: k, dur: o["dur"]?.doubleValue.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
+                              level: o["level"]?.doubleValue.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil })
+        }
+        self.init(lanes: Self.laneKeys.map { FormantLane(json: lanes?[$0]) }, voice: voice,
+                  consonant: Self.consonantKeys.indices.map { FormantLane(json: lanes?[Self.consonantKeys[$0]], consonant: $0) },
+                  events: events)
     }
 }
 
@@ -639,6 +711,7 @@ extension Piece {
         var ft = extra[Self.formantTracksKey]?.objectValue?[String(t)].map { FormantTrack(json: $0) } ?? FormantTrack()
         let dur = durTot.flatMap { $0.isFinite ? $0 : nil } ?? 0
         ft.lanes = ft.lanes.map { $0.normalized(duration: dur) }
+        ft.consonant = ft.consonant.map { $0.normalized(duration: dur) }
         return ft
     }
 
@@ -650,6 +723,8 @@ extension Piece {
         let dur = durTot.flatMap { $0.isFinite ? $0 : nil } ?? 0
         var ft = ft
         ft.lanes = ft.lanes.map { $0.normalized(duration: dur) }
+        ft.consonant = ft.consonant.map { $0.normalized(duration: dur) }
+        ft.events = ft.events.filter { $0.t.isFinite && $0.t >= 0 && $0.t <= max(dur, 0) }.sorted { $0.t < $1.t }
         var all = extra[Self.formantTracksKey]?.objectValue ?? [:]
         all[String(t)] = ft.isEmpty ? nil : ft.json
         extra[Self.formantTracksKey] = all.isEmpty ? nil : .object(all)

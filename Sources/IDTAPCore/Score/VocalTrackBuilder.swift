@@ -83,6 +83,12 @@ public enum VocalTrackBuilder {
         if ft.lanes.contains(where: { $0.trajectories.contains { !$0.isSilent } }) {
             part.formants = ft.lanes.map { $0.frames(count: n) }
         }
+        if ft.consonant.contains(where: { $0.trajectories.contains { !$0.isSilent } }) {
+            part.consonants = ft.consonant.enumerated().map { c, l in
+                l.frames(count: n).map { $0 > 0 ? FormantTrack.value(fromInternal: $0, consonant: c) : -1 }
+            }
+        }
+        if !ft.events.isEmpty { part.events = ft.events }
         return part
     }
 }

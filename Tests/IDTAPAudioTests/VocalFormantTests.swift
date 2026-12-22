@@ -44,6 +44,25 @@ final class VocalFormantTests: XCTestCase {
                           VocalStreamer.renderClip(part(), voice: voice, sampleRate: sr))
     }
 
+    func testTheSingerSingsTheConsonantLanes() throws {
+        var p = part()
+        let n = p.f0.count
+        var lanes = [[Double]](repeating: [Double](repeating: -1, count: n), count: 5)
+        for k in 80..<100 { lanes[0][k] = 0; lanes[2][k] = 1; lanes[3][k] = 6000 }   // an s: voiceless noise at 6 kHz
+        p.consonants = lanes
+        let s = try XCTUnwrap(VocalStreamer.makeSinger(p, voice: nil))
+        defer { idtap_klatt_sing_free(s) }
+        let r = try XCTUnwrap(VocalStreamer.rows(of: s))
+        XCTAssertEqual(r.rows[14 * r.frames + 90], -99, "voiceless")
+        let plain = VocalStreamer.renderClip(part(), voice: nil, sampleRate: sr)
+        let drawn = VocalStreamer.renderClip(p, voice: nil, sampleRate: sr)
+        XCTAssertNotEqual(plain, drawn)
+        // in the s, mostly noise: many more sign changes than the sung vowel
+        func crossings(_ a: ArraySlice<Float>) -> Int { zip(a, a.dropFirst()).filter { ($0 < 0) != ($1 < 0) }.count }
+        let i0 = Int(0.85 * sr), i1 = Int(0.95 * sr)
+        XCTAssertGreaterThan(crossings(drawn[i0..<i1]), 3 * crossings(plain[i0..<i1]))
+    }
+
     func testChangingTheDrawingDoesNotRebuildTheTrack() throws {
         let e = try AudioEngine(sampleRate: sr)
         e.load(score: score(part()))

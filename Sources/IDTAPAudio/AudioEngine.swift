@@ -220,6 +220,12 @@ public final class AudioEngine {
         VocalStreamer.baseRows(part, voice: vocalVoices[track])
     }
 
+    /// A vocal part sung offline (its formant and consonant edits applied) in the voice of `track`, mono at
+    /// the engine's rate: for the app's checks.
+    public func renderVocal(_ part: VocalPart, track: Int) -> [Float] {
+        VocalStreamer.renderClip(part, voice: vocalVoices[track], sampleRate: sampleRate)
+    }
+
     /// Plays a vocal part (its formant edits applied) in the voice of `track`, as an audition clip over
     /// whatever is playing.
     public func auditionVocal(_ part: VocalPart, track: Int) {

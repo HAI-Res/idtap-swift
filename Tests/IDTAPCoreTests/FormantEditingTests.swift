@@ -320,6 +320,88 @@ final class FormantEditingTests: XCTestCase {
         XCTAssertEqual(Array(r[0..<n]), [Double](repeating: 200, count: n), "f0 is not touched")
     }
 
+    // MARK: Consonant lanes and events
+
+    func testConsonantLanesAndEventsAreKeptInTheFileAndSentToTheVoice() throws {
+        var p = piece()
+        var ft = p.formantTrack(0)
+        let iv = { (v: Double, c: Int) in FormantTrack.internalValue(v, consonant: c) }
+        // AV from 1 down to 0 (voiceless) and back; a steady nasality; noise at 6 kHz
+        ft.consonant[FormantTrack.av] = FormantLane([.silence(0.5), FormantTrajectory(id: 1, hz: [iv(1, 0), iv(0, 0)], durTot: 0.5),
+                                                     FormantTrajectory(id: 0, hz: [iv(0, 0)], durTot: 0.2), .silence(0.8)])
+        ft.consonant[FormantTrack.nc] = FormantLane([.silence(1.2), FormantTrajectory(id: 0, hz: [iv(0.7, 1)], durTot: 0.3), .silence(0.5)])
+        ft.consonant[FormantTrack.af] = FormantLane([.silence(1), FormantTrajectory(id: 0, hz: [iv(0.8, 2)], durTot: 0.2), .silence(0.8)])
+        ft.consonant[FormantTrack.fc] = FormantLane([.silence(1), FormantTrajectory(id: 0, hz: [6000], durTot: 0.2), .silence(0.8)])
+        ft.events = [VocalEvent(t: 1.6, kind: .burst), VocalEvent(t: 1.5, kind: .closure, dur: 0.08)]
+        XCTAssertFalse(ft.isEmpty)
+        try p.setFormantTrack(0, ft)
+        let json = p.toJSON().serialized()
+        XCTAssertTrue(json.contains("\"AV\"") && json.contains("\"FC\"") && json.contains("\"closure\""))
+        XCTAssertFalse(json.contains("\"SP\""), "an empty lane leaves no key")
+        let back = Piece.fromJSON(try JSONValue.parse(json)).formantTrack(0)
+        XCTAssertEqual(back.events.map(\.kind), [.closure, .burst], "in time order")
+        XCTAssertEqual(back.events[0].dur, 0.08)
+        let av = back.consonant[FormantTrack.av]
+        XCTAssertEqual(av.trajectories[1].hz.map { FormantTrack.value(fromInternal: $0, consonant: 0) }, [1, 0])
+        XCTAssertEqual(av.value(at: 0.75).map { FormantTrack.value(fromInternal: $0, consonant: 0) } ?? -1, 0.5, accuracy: 1e-6,
+                       "a simple bend's middle is halfway in the value (not in its log)")
+        // to the voice: values per frame, below 0 where nothing is drawn
+        let part = VocalTrackBuilder.build(Piece.fromJSON(try JSONValue.parse(json)), track: 0)
+        let c = try XCTUnwrap(part.consonants)
+        XCTAssertEqual(c.count, 5)
+        XCTAssertEqual(c[0][50], 1, accuracy: 1e-6); XCTAssertEqual(c[0][110], 0, accuracy: 1e-6); XCTAssertLessThan(c[0][20], 0)
+        XCTAssertEqual(c[1][130], 0.7, accuracy: 1e-3); XCTAssertEqual(c[3][110], 6000, accuracy: 1e-6)
+        XCTAssertTrue(c[4].allSatisfy { $0 < 0 })
+        XCTAssertEqual(part.events?.count, 2)
+        XCTAssertTrue(part.hasFormantEdits)
+        XCTAssertNil(part.withoutFormantEdits().consonants); XCTAssertNil(part.withoutFormantEdits().events)
+        let clip = part.clip(from: 1.0, to: 2.0)
+        XCTAssertEqual(clip.events?.first?.t ?? -1, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(clip.consonants?[3][10] ?? 0, 6000, accuracy: 1e-6)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(part), as: UTF8.self).contains("consonants"))
+    }
+
+    func testConsonantLanesGoOnTheVoicesRows() {
+        let n = 101
+        var part = VocalPart(f0: [Double](repeating: 200, count: n), gain: [Double](repeating: 1, count: n),
+                             spans: [VocalSpan(start: 0, end: 0.5, vowel: "a", coda: "m")])
+        var lanes = [[Double]](repeating: [Double](repeating: -1, count: n), count: 5)
+        for k in 10..<20 { lanes[0][k] = 0.5 }          // AV half
+        for k in 20..<25 { lanes[0][k] = 0 }            // voiceless
+        for k in 40..<50 { lanes[1][k] = 1 }            // fully nasal, near the m
+        for k in 60..<70 { lanes[2][k] = 1; lanes[3][k] = 3000 }   // noise at 3 kHz
+        for k in 60..<65 { lanes[0][k] = 1 }            // voiced there: pulsed
+        for k in 65..<70 { lanes[0][k] = 0 }            // voiceless there: not
+        part.consonants = lanes
+        var r = rows(frames: n)
+        let before = r
+        XCTAssertTrue(VocalFormants.apply(part, rows: &r, frames: n))
+        func row(_ i: Int) -> [Double] { Array(r[(i * n)..<((i + 1) * n)]) }
+        XCTAssertEqual(row(14)[15], -20, accuracy: 1e-9, "AV 0.5 is -20 dB, not near silence")
+        XCTAssertEqual(row(14)[22], -99); XCTAssertEqual(row(14)[5], before[14 * n + 5], "undrawn: the voice's own")
+        XCTAssertEqual(row(15)[45], 270); XCTAssertEqual(row(17)[45], 1000, accuracy: 1e-6, "NC 1 near an m: the zero at 1 kHz")
+        let bands = (0..<40).map { row(27 + $0)[62] }
+        let peak = bands.indices.max { bands[$0] < bands[$1] }!
+        XCTAssertEqual(VocalFormants.bandCentres[peak], 3000, accuracy: 400, "noise peaks at FC")
+        XCTAssertGreaterThan(row(26)[62], 0.9, "voiced noise is pulsed"); XCTAssertEqual(row(26)[67], 0, "voiceless noise is not")
+        XCTAssertEqual(Array(r[0..<n]), [Double](repeating: 200, count: n), "f0 is not touched")
+    }
+
+    func testEventsGoOnTheVoicesRows() {
+        let n = 101
+        var part = VocalPart(f0: [Double](repeating: 200, count: n), gain: [Double](repeating: 1, count: n), spans: [])
+        part.events = [VocalEvent(t: 0.30, kind: .closure, dur: 0.06), VocalEvent(t: 0.36, kind: .burst),
+                       VocalEvent(t: 0.37, kind: .vot, dur: 0.05)]
+        var r = rows(frames: n)
+        XCTAssertTrue(VocalFormants.apply(part, rows: &r, frames: n))
+        func row(_ i: Int) -> [Double] { Array(r[(i * n)..<((i + 1) * n)]) }
+        for k in 30..<42 { XCTAssertEqual(row(14)[k], -99, "frame \(k): no voicing in the closure, burst and delay") }
+        XCTAssertNotEqual(row(14)[42], -99, "voicing back after the delay")
+        XCTAssertTrue((0..<40).allSatisfy { row(27 + $0)[33] == 0 }, "the closure is silent")
+        XCTAssertGreaterThan((0..<40).map { row(27 + $0)[36] }.max()!, 0.3, "the burst")
+        XCTAssertGreaterThan((0..<40).map { row(27 + $0)[39] }.max()!, 0.05, "aspiration in the delay")
+    }
+
     func testFormantsStayInOrder() {
         let o = VocalFormants.ordered([1500, 1400, 1450, 1500])
         XCTAssertLessThanOrEqual(o[0] * VocalFormants.minSpacing, o[1] + 1e-9)

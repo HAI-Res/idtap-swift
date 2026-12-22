@@ -26,6 +26,11 @@ public struct VocalPart: Sendable, Equatable, Codable {
     /// Formants drawn by hand (VocalFormants): F1, F2 and F3 in Hz per frame, before the voice's tract
     /// scale; 0 where nothing is drawn. Not part of the voice's JSON: applied to the rows it makes.
     public var formants: [[Double]]?
+    /// Consonant lanes drawn by hand (VocalFormants): AV, NC, AF (0–1), FC (Hz) and SP (0–1) per frame;
+    /// below 0 where nothing is drawn. Not part of the voice's JSON: applied to the rows it makes.
+    public var consonants: [[Double]]?
+    /// Bursts, closures and voice-onset delays placed by hand (VocalFormants), in this part's seconds.
+    public var events: [VocalEvent]?
 
     enum CodingKeys: String, CodingKey { case f0, gain, spans, female, seed }
 
@@ -193,4 +198,29 @@ public struct VocalSyllable: Sendable, Equatable, Codable {
         first = try c.decodeIfPresent(Bool.self, forKey: .first) ?? true
         last = try c.decodeIfPresent(Bool.self, forKey: .last) ?? true
     }
+}
+
+/// A consonant event placed by hand: a burst (one frame of noise), a closure (voicing and noise off for
+/// `dur`) or a voice-onset delay (voicing off and aspiration for `dur`, from `t`).
+public struct VocalEvent: Sendable, Equatable, Codable {
+    public enum Kind: String, Sendable, Codable, CaseIterable { case burst, closure, vot }
+    public var t: Double
+    public var kind: Kind
+    public var dur: Double?
+    public var level: Double?
+
+    public init(t: Double, kind: Kind, dur: Double? = nil, level: Double? = nil) {
+        self.t = t; self.kind = kind; self.dur = dur; self.level = level
+    }
+
+    /// The length the event has when none is given, seconds.
+    public static func defaultDur(_ k: Kind) -> Double {
+        switch k { case .burst: return 0.01; case .closure: return 0.06; case .vot: return 0.05 }
+    }
+    /// The level it has when none is given (0–1).
+    public static func defaultLevel(_ k: Kind) -> Double {
+        switch k { case .burst: return 0.9; case .closure: return 0; case .vot: return 0.6 }
+    }
+    public var length: Double { max(dur ?? Self.defaultDur(kind), 0.005) }
+    public var strength: Double { min(max(level ?? Self.defaultLevel(kind), 0), 1) }
 }

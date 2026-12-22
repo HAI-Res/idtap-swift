@@ -1388,6 +1388,12 @@ final class DocumentSession {
         setFormantTrack(ft, label: label)
     }
 
+    /// A stretch of a track sung offline, edits applied, and the engine's rate (for the app's checks).
+    func renderVocal(_ part: VocalPart, track: Int) -> (samples: [Float], rate: Double)? {
+        guard let engine else { return nil }
+        return (engine.renderVocal(part, track: track), engine.sampleRate)
+    }
+
     /// The voice's own rows for a stretch of a track (for the app's checks).
     func vocalBaseRows(_ part: VocalPart, track: Int) -> (rows: [Double], frames: Int)? { engine?.vocalBaseRows(part, track: track) }
 

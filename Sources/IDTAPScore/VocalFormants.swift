@@ -51,9 +51,18 @@ public enum VocalFormants {
 
     /// Applies a part's drawn formants (`VocalPart.formants`) to rows the voice made for it ((70, frames)
     /// row-major), each multiplied by `tractScale`. Returns whether anything changed.
+    /// Also its consonant lanes and events (`applyConsonants`, `applyEvents`).
     @discardableResult
     public static func apply(_ part: VocalPart, rows: inout [Double], frames: Int, tractScale: Double = 1) -> Bool {
-        guard rows.count == rowCount * frames, frames > 0, let lanes = part.formants, lanes.count == 3 else { return false }
+        guard rows.count == rowCount * frames, frames > 0 else { return false }
+        let a = applyFormants(part, rows: &rows, frames: frames, tractScale: tractScale)
+        let b = applyConsonants(part, rows: &rows, frames: frames)
+        let c = applyEvents(part, rows: &rows, frames: frames)
+        return a || b || c
+    }
+
+    private static func applyFormants(_ part: VocalPart, rows: inout [Double], frames: Int, tractScale: Double) -> Bool {
+        guard let lanes = part.formants, lanes.count == 3 else { return false }
         let scale = tractScale.isFinite && tractScale > 0 ? tractScale : 1
         let base = firstFormantRow * frames
         var targets = [[Double]](repeating: [], count: 3), weights = [[Double]](repeating: [], count: 3)
@@ -99,6 +108,134 @@ public enum VocalFormants {
         return changed
     }
 
+    // MARK: Consonant lanes and events
+
+    public static let gainRow = 1
+    public static let voicingRow = 14
+    public static let nasalRow = 15
+    public static let noiseModRow = 26
+    public static let noiseRow = 27
+    public static let noiseBands = 40
+    /// A noise band's gain at its peak for a noise level of 1: about the voice's own /ʃ/.
+    public static let noisePeakGain = 1.0
+    /// The nasal pole, Hz and bandwidth; the zero moves from it (no nasality) toward the nasal's own.
+    public static let nasalPole = (hz: 270.0, bw: 90.0)
+
+    /// A 0–1 level in dB, as the reference synth: −40 dB × (1 − v), off only at 0.
+    public static func db(_ v: Double) -> Double { v > 0 ? -40 * (1 - min(v, 1)) : -99 }
+    /// The voice's noise bands' centres, Hz (idtap-klatt `noise_bank.rs`: 200 Hz–16 kHz, log spaced).
+    public static let bandCentres: [Double] = (0..<40).map { 200 * pow(80, Double($0) / 39) }
+    /// A band-pass's Q from the noise spread (0 narrow … 1 broad), as the reference synth.
+    public static func q(spread: Double) -> Double { 0.6 + pow(1 - min(max(spread, 0), 1), 2) * 5.4 }
+    static func bandPass(_ f: Double, _ fc: Double, _ q: Double) -> Double { 1 / sqrt(1 + q * q * pow(f / fc - fc / f, 2)) }
+    /// The 40 band gains of noise at level `level` (0–1) through a band-pass at `fc` of quality `q`. The
+    /// level is −`dbRange` × (1 − level) dB: 40 for the AF lane, 20 (gentler) for bursts and delays.
+    public static func noiseBands(level: Double, fc: Double, q: Double, dbRange: Double = 40) -> [Double] {
+        guard level > 0 else { return [Double](repeating: 0, count: noiseBands) }
+        let peak = noisePeakGain * pow(10, -dbRange * (1 - min(level, 1)) / 20) * sqrt(q / self.q(spread: 0.5))
+        return bandCentres.map { peak * bandPass($0, fc, q) }
+    }
+
+    /// The nasal zero's target for each nasal consonant: where NC = 1 takes it.
+    static func nasalTarget(_ ipa: String?) -> Double? {
+        guard let c = ipa?.trimmingCharacters(in: .whitespaces), let f = c.first else { return nil }
+        switch f { case "m", "ɱ": return 1000; case "n", "ɲ", "ɳ": return 1800; case "ŋ": return 3000; default: return nil }
+    }
+
+    /// Noise where the track is silent would be muted by the loudness row: there it takes the nearest
+    /// sung frame's loudness (or 1).
+    static func ensureGain(_ rows: inout [Double], _ frames: Int, _ k: Int) {
+        let g = gainRow * frames
+        guard rows[g + k] <= 0 else { return }
+        for d in 1...30 {
+            if k - d >= 0, rows[g + k - d] > 0 { rows[g + k] = rows[g + k - d]; return }
+            if k + d < frames, rows[g + k + d] > 0 { rows[g + k] = rows[g + k + d]; return }
+        }
+        rows[g + k] = 1
+    }
+
+    /// Applies a part's consonant lanes (`VocalPart.consonants`) where they are drawn:
+    /// - AV → the cascade voicing level (row 14), `db(AV)`;
+    /// - NC → the nasal pole and zero (rows 15–18): the zero leaves the pole (no nasality) for the nearest
+    ///   nasal consonant's own (m 1 kHz, n 1.8 kHz, ŋ 3 kHz; 1.8 kHz without one), in log, by NC;
+    /// - AF, FC, SP → the 40 noise bands (rows 27–66) as a band-pass at FC (default 5 kHz, spread 0.5),
+    ///   pulsed by the voicing (row 26) where the frame is voiced, as a voiced fricative is.
+    /// FC is in Hz as drawn: the voice's tract scale does not move it.
+    static func applyConsonants(_ part: VocalPart, rows: inout [Double], frames: Int) -> Bool {
+        guard let c = part.consonants, c.count >= 3 else { return false }
+        func val(_ r: Int, _ k: Int) -> Double? {
+            guard c.indices.contains(r), c[r].indices.contains(k), c[r][k].isFinite, c[r][k] >= 0 else { return nil }
+            return c[r][k]
+        }
+        // where the nasal consonants are
+        let nasals: [(Double, Double)] = part.spans.flatMap { s -> [(Double, Double)] in
+            var out: [(Double, Double)] = []
+            if let t = nasalTarget(s.onset) { out.append((s.start, t)) }
+            if let t = nasalTarget(s.coda) { out.append((s.end, t)) }
+            return out
+        }
+        var changed = false
+        for k in 0..<frames {
+            if let av = val(0, k) { rows[voicingRow * frames + k] = db(av); changed = true }
+            if let nc = val(1, k) {
+                let t = Double(k) / VocalPart.frameRate
+                let target = nasals.filter { abs($0.0 - t) < 0.3 }.min { abs($0.0 - t) < abs($1.0 - t) }?.1 ?? 1800
+                let zero = exp(log(nasalPole.hz) + min(max(nc, 0), 1) * (log(target) - log(nasalPole.hz)))
+                rows[nasalRow * frames + k] = nasalPole.hz
+                rows[(nasalRow + 1) * frames + k] = nasalPole.bw
+                rows[(nasalRow + 2) * frames + k] = zero
+                rows[(nasalRow + 3) * frames + k] = nasalPole.bw
+                changed = true
+            }
+            if let af = val(2, k) {
+                let g = noiseBands(level: af, fc: val(3, k) ?? 5000, q: q(spread: val(4, k) ?? 0.5))
+                for b in 0..<noiseBands { rows[(noiseRow + b) * frames + k] = g[b] }
+                let v = rows[voicingRow * frames + k]
+                rows[noiseModRow * frames + k] = af > 0 && v > -40 ? min(max((v + 40) / 40, 0), 1) : 0
+                if af > 0 { ensureGain(&rows, frames, k) }
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /// An event's level is −20 dB × (1 − level): a soft release (0.35) is −13 dB, not gone.
+    public static let eventDbRange = 20.0
+
+    /// Applies a part's events (`VocalPart.events`), after the lanes:
+    /// - closure: voicing and noise off over its length;
+    /// - burst: one frame of broad noise at its level, centred on FC where drawn (else 4 kHz), voicing off;
+    /// - vot: voicing off over its length, with aspiration (noise shaped by the frame's F1–F3) at its level.
+    static func applyEvents(_ part: VocalPart, rows: inout [Double], frames: Int) -> Bool {
+        guard let events = part.events, !events.isEmpty else { return false }
+        var changed = false
+        for e in events where e.t.isFinite {
+            let k0 = Int((e.t * VocalPart.frameRate).rounded())
+            let k1 = e.kind == .burst ? k0 + 1 : max(k0 + 1, Int(((e.t + e.length) * VocalPart.frameRate).rounded()))
+            for k in max(k0, 0)..<min(k1, frames) {
+                rows[voicingRow * frames + k] = -99
+                rows[noiseModRow * frames + k] = 0
+                let g: [Double]
+                switch e.kind {
+                case .closure:
+                    g = [Double](repeating: 0, count: noiseBands)
+                case .burst:
+                    let fc = part.consonants.flatMap { $0.indices.contains(3) && $0[3].indices.contains(k) && $0[3][k] > 0 ? $0[3][k] : nil } ?? 4000
+                    g = noiseBands(level: e.strength, fc: fc, q: q(spread: 0.9), dbRange: eventDbRange)
+                    ensureGain(&rows, frames, k)
+                case .vot:
+                    let f = (0..<3).map { rows[(firstFormantRow + $0) * frames + k] }
+                    let parts = f.filter { $0 > 0 }.map { noiseBands(level: e.strength, fc: $0, q: 4, dbRange: eventDbRange) }
+                    g = (0..<noiseBands).map { b in parts.map { $0[b] }.max() ?? 0 }
+                    ensureGain(&rows, frames, k)
+                }
+                for b in 0..<noiseBands { rows[(noiseRow + b) * frames + k] = g[b] }
+                changed = true
+            }
+        }
+        return changed
+    }
+
     /// F1…F4 in range and in order, each at least `minSpacing` above the one below. F1 gives way downward,
     /// F2, F3 and F4 upward.
     public static func ordered(_ f: [Double]) -> [Double] {
@@ -122,13 +259,23 @@ public enum VocalFormants {
 
 extension VocalPart {
     /// Whether the part has any drawn formant.
-    public var hasFormantEdits: Bool { formants?.contains { $0.contains { $0 > 0 } } ?? false }
+    public var hasFormantEdits: Bool {
+        (formants?.contains { $0.contains { $0 > 0 } } ?? false) || (consonants?.contains { $0.contains { $0 >= 0 } } ?? false)
+            || !(events ?? []).isEmpty
+    }
 
     /// The part without its drawn formants: what the voice's front end is given (they go on its rows).
     public func withoutFormantEdits() -> VocalPart {
-        guard formants != nil else { return self }
+        guard formants != nil || consonants != nil || events != nil else { return self }
         var p = self
-        p.formants = nil
+        p.formants = nil; p.consonants = nil; p.events = nil
+        return p
+    }
+
+    /// The part with its drawn formants but without its consonant lanes and events.
+    public func withConsonantEditsRemoved() -> VocalPart {
+        var p = self
+        p.consonants = nil; p.events = nil
         return p
     }
 
@@ -159,6 +306,13 @@ extension VocalPart {
         }
         var p = VocalPart(f0: Array(f0[k0...k1]), gain: Array(gain[k0...k1]), spans: spans, female: female, seed: seed)
         p.formants = formants?.map { lane in (k0...k1).map { lane.indices.contains($0) ? lane[$0] : 0 } }
+        p.consonants = consonants?.map { lane in (k0...k1).map { lane.indices.contains($0) ? lane[$0] : -1 } }
+        p.events = events?.compactMap { e -> VocalEvent? in
+            guard e.t + e.length > t0, e.t < t1 else { return nil }
+            var e = e
+            e.t -= t0
+            return e
+        }
         return p
     }
 }

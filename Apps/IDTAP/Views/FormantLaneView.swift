@@ -1,5 +1,6 @@
 import AppKit
 import IDTAPCore
+import IDTAPScore
 
 /// The Formants panel's plot: three lanes of formant trajectories over time (log Hz up), edited the way
 /// pitch is on the main plot. Click a curve to select it and show its points; drag a point (a joined
@@ -12,6 +13,8 @@ final class FormantLaneView: NSView {
     struct Window: Equatable { var t0: Double, t1: Double, lo: Double, hi: Double }
     enum Key { case arrow(dx: Int, dy: Int, alt: Bool, shift: Bool), delete, enter, escape, shape(Int), tab(back: Bool) }
     struct MenuItem { var title: String; var checked = false; var enabled = true; var children: [MenuItem]? = nil; var action: () -> Void = {} }
+    /// The up axis: Hz (log) within limits, or a 0–1 value (points held as 2^v, so the log axis is linear in v).
+    enum Axis: Equatable { case hz(ClosedRange<Double>), unit }
 
     // What to draw (set by the panel)
     var lanes: [FormantLane] = [] { didSet { needsDisplay = true } }
@@ -25,6 +28,9 @@ final class FormantLaneView: NSView {
     var playhead = 0.0 { didSet { if oldValue != playhead { needsDisplay = true } } }
     var editable = true
     var colors: [NSColor] = [.systemBlue, .systemOrange, .systemTeal]
+    var axis: Axis = .hz(60...8000) { didSet { needsDisplay = true } }
+    /// Bursts, closures and voice-onset delays, drawn over the lanes.
+    var events: [VocalEvent] = [] { didSet { needsDisplay = true } }
 
     // What happens (handled by the panel)
     var onSelect: ((Int?) -> Void)?
@@ -36,11 +42,14 @@ final class FormantLaneView: NSView {
     var onDrawClick: ((Double, Double) -> Void)?
     var onRemovePending: ((Int) -> Void)?
     var onCut: ((Int, Double) -> Void)?
-    var onMenu: ((Int?, Double) -> [MenuItem])?
+    /// (trajectory under the pointer, time, event under the pointer)
+    var onMenu: ((Int?, Double, Int?) -> [MenuItem])?
+    /// (event, new time, ended)
+    var onDragEvent: ((Int, Double, Bool) -> Void)?
     var onKey: ((Key) -> Bool)?
     var onWindow: ((Window) -> Void)?
 
-    private enum Press { case point(Int, Int), slope(Int), none }
+    private enum Press { case point(Int, Int), slope(Int), event(Int, Double), none }
     private var press: Press?
     private var pressAt: CGPoint = .zero
     private var dragged = false
@@ -62,6 +71,15 @@ final class FormantLaneView: NSView {
     func hz(_ y: CGFloat) -> Double { exp2(log2(window_.lo) + Double((plot.maxY - y) / plot.height) * (log2(window_.hi) - log2(window_.lo))) }
 
     private var lane: FormantLane? { lanes.indices.contains(active) ? lanes[active] : nil }
+
+    /// The event whose start line is within a few points of p.
+    func event(at p: CGPoint) -> Int? {
+        events.indices.filter { abs(x(events[$0].t) - p.x) <= 4 }.min { abs(x(events[$0].t) - p.x) < abs(x(events[$1].t) - p.x) }
+    }
+
+    private var hzLimits: ClosedRange<Double> {
+        switch axis { case .hz(let r): return r; case .unit: return exp2(-0.05)...exp2(1.05) }
+    }
 
     /// The selected trajectory's points (sung Hz) and, for a sloped shape, its slope diamond.
     func handles() -> (points: [CGPoint], slope: CGPoint?) {
@@ -91,22 +109,43 @@ final class FormantLaneView: NSView {
         let p = plot
         let label: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.secondaryLabelColor]
         g.setStrokeColor(NSColor.separatorColor.cgColor); g.setLineWidth(1); g.stroke(p)
-        // Hz grid, as many lines as fit
-        let grid: [Double] = [100, 150, 200, 300, 400, 500, 700, 1000, 1500, 2000, 3000, 4000, 5000]
+        // Hz grid (or 0–1), as many lines as fit
+        let unit = axis == .unit
+        let grid: [Double] = unit ? [0, 0.25, 0.5, 0.75, 1].map { exp2($0) }
+            : [100, 150, 200, 300, 400, 500, 700, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 12000, 16000]
         var lastY = CGFloat.infinity
-        for f in grid where f > window_.lo && f < window_.hi {
+        for f in grid where f >= window_.lo && f <= window_.hi {
             let yy = y(f)
             guard lastY - yy > 14 else { continue }
             lastY = yy
             g.setStrokeColor(NSColor.separatorColor.withAlphaComponent(0.5).cgColor); g.setLineWidth(0.5)
             g.move(to: CGPoint(x: p.minX, y: yy)); g.addLine(to: CGPoint(x: p.maxX, y: yy)); g.strokePath()
-            let s = f >= 1000 ? (f / 1000 == (f / 1000).rounded() ? "\(Int(f / 1000))k" : String(format: "%.1fk", f / 1000)) : "\(Int(f))"
+            let s = unit ? String(format: "%g", log2(f))
+                : f >= 1000 ? (f / 1000 == (f / 1000).rounded() ? "\(Int(f / 1000))k" : String(format: "%.1fk", f / 1000)) : "\(Int(f))"
             let str = NSAttributedString(string: s, attributes: label)
             str.draw(at: CGPoint(x: p.minX - str.size().width - 4, y: yy - 6))
         }
         g.saveGState(); g.clip(to: p)
+        // events under the lanes: closures grey, voice-onset delays teal, bursts a red line
+        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 8.5, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor]
+        for e in events where e.t + e.length >= window_.t0 && e.t <= window_.t1 {
+            let x0 = x(e.t)
+            switch e.kind {
+            case .closure, .vot:
+                let c: NSColor = e.kind == .closure ? .systemGray : .systemTeal
+                g.setFillColor(c.withAlphaComponent(0.18).cgColor)
+                g.fill(CGRect(x: x0, y: p.minY, width: max(x(e.t + e.length) - x0, 1), height: p.height))
+                g.setStrokeColor(c.withAlphaComponent(0.7).cgColor)
+            case .burst:
+                g.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.8).cgColor)
+            }
+            g.setLineWidth(1.2)
+            g.move(to: CGPoint(x: x0, y: p.minY)); g.addLine(to: CGPoint(x: x0, y: p.maxY)); g.strokePath()
+            NSAttributedString(string: e.kind == .closure ? "cl" : e.kind == .vot ? "vot" : "b", attributes: small)
+                .draw(at: CGPoint(x: x0 + 2, y: p.minY + 1))
+        }
         // inactive lanes first, faded; then the active one
-        for q in [0, 1, 2].filter({ $0 != active }) + [active] where lanes.indices.contains(q) {
+        for q in lanes.indices.filter({ $0 != active }) + [active] where lanes.indices.contains(q) {
             let l = lanes[q], on = q == active
             for (i, s) in l.starts.enumerated() {
                 let tr = l.trajectories[i]
@@ -185,6 +224,7 @@ final class FormantLaneView: NSView {
         }
         let hit = trajectory(at: p)
         if event.clickCount == 2, let i = hit { onCut?(i, t(p.x)); return }
+        if hit == nil, let e = self.event(at: p) { press = .event(e, events[e].t - t(p.x)); return }
         press = Press.none
         onSelect?(hit)
         onSelectDot?(nil)
@@ -197,6 +237,7 @@ final class FormantLaneView: NSView {
         switch press {
         case .point(let i, let h)?: onDragPoint?(i, h, t(p.x), hz(p.y), false)
         case .slope(let i)?: onDragSlope?(i, hz(p.y), false)
+        case .event(let e, let off)?: onDragEvent?(e, t(p.x) + off, false)
         default: break
         }
     }
@@ -209,6 +250,8 @@ final class FormantLaneView: NSView {
             if dragged { onDragPoint?(i, h, t(p.x), hz(p.y), true) } else { onSelectDot?(selectedDot == h ? nil : h) }
         case .slope(let i)?:
             if dragged { onDragSlope?(i, hz(p.y), true) }
+        case .event(let e, let off)?:
+            if dragged { onDragEvent?(e, t(p.x) + off, true) }
         default: break
         }
     }
@@ -218,7 +261,7 @@ final class FormantLaneView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         let hit = trajectory(at: p)
         if let hit { onSelect?(hit) }
-        guard let items = onMenu?(hit, t(p.x)), !items.isEmpty else { return }
+        guard let items = onMenu?(hit, t(p.x), hit == nil ? self.event(at: p) : nil), !items.isEmpty else { return }
         NSMenu.popUpContextMenu(menu(items), with: event, for: self)
     }
 
@@ -258,17 +301,20 @@ final class FormantLaneView: NSView {
     func zoomHz(by f: Double, around hc: Double? = nil) {
         var w = window_
         let c = log2(hc ?? sqrt(w.lo * w.hi)), a = log2(w.lo), b = log2(w.hi)
-        let span = min(max((b - a) / f, 0.5), log2(8000.0 / 60))
+        guard axis != .unit else { return }
+        let lim = hzLimits
+        let span = min(max((b - a) / f, 0.5), log2(lim.upperBound / lim.lowerBound))
         let k = (c - a) / (b - a)
-        w.lo = max(60, exp2(c - k * span)); w.hi = min(8000, exp2(log2(w.lo) + span))
+        w.lo = max(lim.lowerBound, exp2(c - k * span)); w.hi = min(lim.upperBound, exp2(log2(w.lo) + span))
         changed(w)
     }
 
     func pan(dt: Double = 0, dOct: Double = 0) {
         var w = window_
         if dt != 0 { let d = max(dt, -w.t0); w.t0 += d; w.t1 += d }
-        if dOct != 0 {
-            let d = min(max(dOct, log2(60) - log2(w.lo)), log2(8000) - log2(w.hi))
+        if dOct != 0, axis != .unit {
+            let lim = hzLimits
+            let d = min(max(dOct, log2(lim.lowerBound) - log2(w.lo)), log2(lim.upperBound) - log2(w.hi))
             w.lo = exp2(log2(w.lo) + d); w.hi = exp2(log2(w.hi) + d)
         }
         changed(w)
