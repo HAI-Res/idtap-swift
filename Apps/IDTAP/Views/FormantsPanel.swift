@@ -1,334 +1,317 @@
 import SwiftUI
+import AppKit
 import IDTAPAudio
 import IDTAPCore
 import IDTAPScore
 
-/// The Formants panel: three lanes (F1, F2, F3) of formant trajectories drawn by hand on the editing vocal
-/// track, independently of its notes and of each other, as pitch is drawn; the vowel at the playhead; and
-/// the track's voice constants. Over the same stretch of time as the plot above it. Where a lane is silent
-/// the voice sings its own formant (dashed). Every change is one undoable edit, saved in the file.
+/// The Formants panel: three lanes (F1, F2, F3) of formant trajectories on the editing vocal track. Where
+/// nothing is drawn, a lane shows the voice's own formant fitted into trajectories (lighter); editing one
+/// makes it drawn. Points are edited as pitch points are (FormantLaneView); trajectories in a sequence meet
+/// end to start. Also the vowel at the playhead and the track's voice constants. Every change is one
+/// undoable edit, saved in the file.
 struct FormantsPanel: View {
     @Bindable var document: DocumentSession
-    @State private var baseCache = BaseCache()
-    /// The lanes while something is being dragged (committed when the drag ends).
-    @State private var draft: FormantTrack?
     @State private var lane = 0
     @State private var tool: Tool = .select
     @State private var shape = 1
-    /// The selected trajectory of the active lane.
-    @State private var selected: Int?
+    /// The selected trajectory, by its start time (indices change as the voice's own are fitted again).
+    @State private var selectedStart: Double?
+    @State private var selectedDot: Int?
     /// Points clicked in Draw, (time, sung Hz).
     @State private var pending: [(Double, Double)] = []
-    @State private var drag: Drag?
+    /// The active lane while a point is dragged, and the lane the drag started from.
+    @State private var dragLane: FormantLane?
+    @State private var dragBase: FormantLane?
     @State private var message: String?
     @State private var voiceDraft: FileVoice?
+    /// The plot's own time and Hz window; nil time: the main plot's.
+    @State private var zoomTime: (Double, Double)?
+    @State private var hzWindow = (150.0, 4500.0)
 
-    final class BaseCache { var value: DocumentSession.FormantBase? }
     enum Tool { case select, draw }
-    enum Drag { case handle(traj: Int, handle: Int), none }
 
     static let cardHeight = WebTheme.mixerHeight - 20
     static let laneNames = ["F1", "F2", "F3"]
     static let colors = [Color(red: 0.27, green: 0.47, blue: 0.97), Color(red: 0.90, green: 0.47, blue: 0.10),
                          Color(red: 0.10, green: 0.65, blue: 0.57)]
-    static let hzRange = (150.0, 4500.0)
-    /// The longest stretch the voice's own formants are drawn for (they are measured each time it moves).
-    static let maxBaseSeconds = 120.0
+    static let nsColors = [NSColor(red: 0.27, green: 0.47, blue: 0.97, alpha: 1), NSColor(red: 0.90, green: 0.47, blue: 0.10, alpha: 1),
+                           NSColor(red: 0.10, green: 0.65, blue: 0.57, alpha: 1)]
 
     var body: some View {
         PanelCards {
             if let problem = document.formantProblem {
                 card("Formants", symbol: "mouth", width: 420) { PanelNote(problem) }
             } else {
-                let ft = draft ?? document.formantTrack
-                let scale = (voiceDraft.map { $0.tractScale }) ?? document.voice(forTrack: document.editingTrack).tractScale
-                let view = (document.viewport.timeStart, document.viewport.timeEnd)
-                let base = view.1 - view.0 <= Self.maxBaseSeconds
-                    ? document.formantBase(from: view.0, to: view.1, cached: baseCache.value) : nil
-                let _ = { baseCache.value = base ?? baseCache.value }()
-                card("Formant lanes", symbol: "waveform.path", width: 630) { lanesEditor(ft, scale: scale, base: base, view: view) }
-                card("At the playhead", symbol: "mouth", width: 226) { atPlayhead(ft, scale: scale, base: base) }
+                let ft = document.formantTrack
+                let shown = document.formantLanes
+                let scale = voiceDraft?.tractScale ?? document.voice(forTrack: document.editingTrack).tractScale
+                card("Formant lanes", symbol: "waveform.path", width: 640) { lanesEditor(shown, scale: scale) }
+                card("At the playhead", symbol: "mouth", width: 226) { atPlayhead(shown, scale: scale) }
                 card("Voice constants", symbol: "person.wave.2", width: 240) { voiceConstants(ft) }
             }
         }
-        .onChange(of: lane) { _, _ in selected = nil; pending = [] }
-        .onChange(of: document.editingTrack) { _, _ in selected = nil; pending = []; draft = nil; voiceDraft = nil }
+        .onChange(of: lane) { _, _ in clearSelection(); pending = [] }
+        .onChange(of: document.editingTrack) { _, _ in clearSelection(); pending = []; voiceDraft = nil }
     }
 
-    // MARK: Geometry
+    private func clearSelection() { selectedStart = nil; selectedDot = nil; dragLane = nil; dragBase = nil }
 
-    private static let inset = (l: CGFloat(40), r: CGFloat(8), t: CGFloat(6), b: CGFloat(16))
-    private static func norm(_ f: Double, _ r: (Double, Double)) -> CGFloat {
-        CGFloat((log2(min(max(f, r.0), r.1)) - log2(r.0)) / (log2(r.1) - log2(r.0)))
-    }
-    private static func denorm(_ t: CGFloat, _ r: (Double, Double)) -> Double { exp2(log2(r.0) + Double(t) * (log2(r.1) - log2(r.0))) }
-    static func hzLabel(_ hz: Double) -> String {
-        guard hz >= 1000 else { return "\(Int(hz))" }
-        let k = hz / 1000
-        return k == k.rounded() ? "\(Int(k))k" : String(format: "%.1fk", k)
+    private func selectedIndex(_ l: FormantLane) -> Int? {
+        guard let s = selectedStart, let (i, _) = l.locate(s + 1e-6), !l.trajectories[i].isSilent else { return nil }
+        return i
     }
 
-    private struct Map {
-        var size: CGSize
-        var view: (Double, Double)
-        var plot: CGRect { CGRect(x: inset.l, y: inset.t, width: size.width - inset.l - inset.r, height: size.height - inset.t - inset.b) }
-        func x(_ t: Double) -> CGFloat { plot.minX + CGFloat((t - view.0) / max(view.1 - view.0, 1e-6)) * plot.width }
-        func t(_ x: CGFloat) -> Double { view.0 + Double((x - plot.minX) / plot.width) * (view.1 - view.0) }
-        func y(_ hz: Double) -> CGFloat { plot.maxY - FormantsPanel.norm(hz, FormantsPanel.hzRange) * plot.height }
-        func hz(_ y: CGFloat) -> Double { FormantsPanel.denorm((plot.maxY - y) / plot.height, FormantsPanel.hzRange) }
+    private var window: FormantLaneView.Window {
+        let t = zoomTime ?? (document.viewport.timeStart, document.viewport.timeEnd)
+        return .init(t0: t.0, t1: t.1, lo: hzWindow.0, hi: hzWindow.1)
     }
 
     // MARK: Lanes
 
-    private func lanesEditor(_ ft: FormantTrack, scale: Double, base: DocumentSession.FormantBase?, view: (Double, Double)) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            toolbar(ft)
-            GeometryReader { geo in
-                let map = Map(size: geo.size, view: view)
-                Canvas { g, _ in draw(&g, map: map, ft: ft, scale: scale, base: base) }
-                    .contentShape(Rectangle())
-                    .gesture(gesture(map: map, ft: ft, scale: scale))
-                    .accessibilityLabel("Formant lanes F1, F2 and F3 over the visible time. \(Self.laneNames[lane]) is being edited.")
-            }
-            .frame(height: 220)
-            Text(message ?? hint(ft))
+    private func lanesEditor(_ shown: [FormantLane], scale: Double) -> some View {
+        var lanes = shown
+        if let d = dragLane { lanes[lane] = d }
+        let l = lanes[lane]
+        let sel = selectedIndex(l)
+        return VStack(alignment: .leading, spacing: 6) {
+            toolbar(l, sel: sel, scale: scale)
+            LaneHost(lanes: lanes, active: lane, scale: scale, selected: sel, selectedDot: selectedDot, pending: pending,
+                     drawing: tool == .draw, window: window, playhead: document.playheadTime, editable: document.isEditable,
+                     handlers: handlers(l, scale: scale))
+                .frame(height: 214)
+                .accessibilityLabel("Formant lanes F1, F2 and F3. \(Self.laneNames[lane]) is being edited.")
+            Text(message ?? hint(l, sel: sel))
                 .font(.system(size: 10.5)).foregroundStyle(message == nil ? WebTheme.secondaryText : Color.orange)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
-        .disabled(!document.isEditable)
     }
 
-    private func hint(_ ft: FormantTrack) -> String {
-        switch tool {
-        case .select:
-            return "Drag a point of \(Self.laneNames[lane]) up or down to change it, sideways to move it in time. Click a curve to select it. Dashed: the voice's own formants where a lane is silent."
-        case .draw:
-            let need = FormantTrajectory.pointCount(shape)
-            let total = shape == 0 ? 2 : need.lowerBound
+    private func hint(_ l: FormantLane, sel: Int?) -> String {
+        if tool == .draw {
+            let need = shape == 0 ? 2 : FormantTrajectory.pointCount(shape).lowerBound
             return pending.isEmpty
-                ? "Click into a silence of \(Self.laneNames[lane]) to start a \(Trajectory.names[shape]) (\(shape == 6 ? "click 2 or more points, then Done" : "\(total) clicks"))."
-                : "\(pending.count) point\(pending.count == 1 ? "" : "s") placed. \(shape == 6 ? "Click more, then Done." : "Click \(total - pending.count) more.")"
+                ? "Click where a \(Trajectory.names[shape]) starts (\(shape == 6 ? "2 or more points, then Return" : "\(need) clicks")). It replaces the voice's own there; an end near a drawn one joins it."
+                : "\(pending.count) point\(pending.count == 1 ? "" : "s"). \(shape == 6 ? "More, then Return." : "\(need - pending.count) more.") Click a point to remove it; Escape cancels."
         }
+        if let i = sel {
+            return l.trajectories[i].fromVoice
+                ? "The voice's own formant here. Drag a point to change it (then it is drawn). Double-click to cut; right-click for more."
+                : "Drag a point; arrows nudge the selected point (⌥ ×5). Double-click to cut, Delete to give it back to the voice; right-click for more."
+        }
+        return "Click a curve to select it. Lighter: the voice's own formants; solid: drawn. Pinch or ⌘-scroll to zoom in time, ⌥-scroll in Hz; scroll to move."
     }
 
-    private func toolbar(_ ft: FormantTrack) -> some View {
-        HStack(spacing: 8) {
-            Picker("Lane", selection: $lane) {
-                ForEach(0..<3, id: \.self) { Text(Self.laneNames[$0]).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 130)
-            .tip("The formant to draw and edit; the other two are shown faded")
-            Picker("Tool", selection: $tool) {
-                Text("Select").tag(Tool.select)
-                Text("Draw").tag(Tool.draw)
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 120)
-            .onChange(of: tool) { _, _ in pending = []; message = nil }
-            Picker("Shape", selection: Binding(get: { shape }, set: { newShape in
-                shape = newShape
-                // with a trajectory selected, the shape changes it
-                if tool == .select, let i = selected { edit(ft, "Formant shape") { $0.lanes[lane].retype(at: i, to: newShape) } }
-            })) {
+    private func toolbar(_ l: FormantLane, sel: Int?, scale: Double) -> some View {
+        HStack(spacing: 6) {
+            Picker("Lane", selection: $lane) { ForEach(0..<3, id: \.self) { Text(Self.laneNames[$0]).tag($0) } }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 120)
+                .tip("The formant to edit; the other two are shown faded")
+            Picker("Tool", selection: $tool) { Text("Select").tag(Tool.select); Text("Draw").tag(Tool.draw) }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 110)
+                .onChange(of: tool) { _, _ in pending = []; message = nil }
+            Picker("Shape", selection: Binding(get: { sel.map { l.trajectories[$0].id } ?? shape }, set: { setShape($0, l, sel) })) {
                 ForEach(FormantTrajectory.shapes, id: \.self) { Text(Trajectory.names[$0]).tag($0) }
             }
-            .labelsHidden().frame(width: 170)
-            .tip("The shape to draw with, or the selected trajectory's shape")
-            if tool == .draw {
-                Button("Done") { commitPending(ft) }.buttonStyle(WebButtonStyle()).disabled(pending.count < 2)
-                Button("Cancel") { pending = []; message = nil }.buttonStyle(WebButtonStyle()).disabled(pending.isEmpty)
-            } else {
-                Button("Delete") {
-                    guard let i = selected else { return }
-                    edit(ft, "Delete formant trajectory") { $0.lanes[lane].remove(at: i) }
-                    selected = nil
-                }
-                .buttonStyle(WebButtonStyle()).disabled(selected == nil)
-                .tip("Make the selected trajectory silent: the voice sings its own formant there")
-                Button("Play") { playSelected(ft) }.buttonStyle(WebButtonStyle()).disabled(selected == nil)
-                    .tip("Play the selected trajectory's stretch of the voice, with a little either side")
-            }
+            .labelsHidden().frame(width: 150)
+            .tip("The selected trajectory's shape, or the shape to draw (keys 1–7)")
+            Button("Play") { play(l, sel) }.buttonStyle(WebButtonStyle()).disabled(sel == nil)
+                .tip("Play the selected trajectory's stretch of the voice, with a little either side")
             Spacer(minLength: 0)
+            Button { zoom(0.67) } label: { Image(systemName: "minus.magnifyingglass") }.buttonStyle(WebButtonStyle()).tip("Zoom out in time")
+            Button { zoom(1.5) } label: { Image(systemName: "plus.magnifyingglass") }.buttonStyle(WebButtonStyle()).tip("Zoom in in time")
+            Button("Follow plot") { zoomTime = nil; hzWindow = (150, 4500) }.buttonStyle(WebButtonStyle())
+                .disabled(zoomTime == nil && hzWindow == (150, 4500))
+                .tip("Show the same time as the main plot again, and the whole Hz range")
         }
         .controlSize(.small)
     }
 
-    private func draw(_ g: inout GraphicsContext, map: Map, ft: FormantTrack, scale: Double, base: DocumentSession.FormantBase?) {
-        let p = map.plot
-        g.stroke(Path(p), with: .color(PanelTheme.cardBorder), lineWidth: 1)
-        for hz in [200.0, 300, 500, 700, 1000, 1500, 2000, 3000, 4000] {
-            let y = map.y(hz)
-            var line = Path(); line.move(to: CGPoint(x: p.minX, y: y)); line.addLine(to: CGPoint(x: p.maxX, y: y))
-            g.stroke(line, with: .color(PanelTheme.cardBorder.opacity(0.5)), lineWidth: 0.5)
-            g.draw(Text(Self.hzLabel(hz)).font(.system(size: 9)).foregroundColor(WebTheme.secondaryText), at: CGPoint(x: p.minX - 16, y: y))
-        }
-        // the voice's own formants, dashed
-        if let b = base {
-            let f = VocalFormants.formants(rows: b.rows, frames: b.frames)
-            let sung = b.input.f0.map { $0 > 0 }
-            for q in 0..<3 {
-                var path = Path(), open = false
-                for k in 0..<min(b.frames, f[q].count) {
-                    guard sung.indices.contains(k), sung[k], f[q][k] > 0 else { open = false; continue }
-                    let pt = CGPoint(x: map.x(b.origin + Double(k) / VocalPart.frameRate), y: map.y(f[q][k]))
-                    if open { path.addLine(to: pt) } else { path.move(to: pt); open = true }
-                }
-                g.stroke(path, with: .color(Self.colors[q].opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            }
-        }
-        // the lanes: the active one on top
-        for q in [0, 1, 2].filter({ $0 != lane }) + [lane] {
-            let active = q == lane
-            let l = ft.lanes[q]
-            for (i, s) in l.starts.enumerated() {
-                let tr = l.trajectories[i]
-                guard !tr.isSilent, s + tr.durTot >= map.view.0, s <= map.view.1 else { continue }
-                var path = Path()
-                let steps = max(8, Int(map.x(s + tr.durTot) - map.x(s)) / 2)
-                for j in 0...steps {
-                    let x = Double(j) / Double(steps)
-                    guard let v = tr.value(at: x) else { continue }
-                    let pt = CGPoint(x: map.x(s + x * tr.durTot), y: map.y(v * scale))
-                    if j == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-                }
-                let isSel = active && selected == i
-                g.stroke(path, with: .color(Self.colors[q].opacity(active ? 1 : 0.4)), lineWidth: isSel ? 3.5 : (active ? 2 : 1.5))
-                guard active else { continue }
-                for (h, x) in tr.handleXs.enumerated() {
-                    let hz = tr.hz[tr.point(ofHandle: h)] * scale
-                    let c = CGPoint(x: map.x(s + x * tr.durTot), y: map.y(hz))
-                    let r: CGFloat = isSel ? 5 : 4
-                    g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(Self.colors[q]))
-                    g.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(.white.opacity(0.8)), lineWidth: 1)
-                }
-            }
-        }
-        // points placed in Draw
-        for (t, hz) in pending {
-            let c = CGPoint(x: map.x(t), y: map.y(hz))
-            g.stroke(Path(ellipseIn: CGRect(x: c.x - 5, y: c.y - 5, width: 10, height: 10)), with: .color(Self.colors[lane]), lineWidth: 2)
-        }
-        // the playhead
-        let px = map.x(document.playheadTime)
-        if px >= p.minX, px <= p.maxX {
-            var line = Path(); line.move(to: CGPoint(x: px, y: p.minY)); line.addLine(to: CGPoint(x: px, y: p.maxY))
-            g.stroke(line, with: .color(.orange.opacity(0.8)), lineWidth: 1)
-        }
-        g.draw(Text(String(format: "%.1f s", map.view.0)).font(.system(size: 9)).foregroundColor(WebTheme.secondaryText),
-               at: CGPoint(x: p.minX + 16, y: map.size.height - 6))
-        g.draw(Text(String(format: "%.1f s", map.view.1)).font(.system(size: 9)).foregroundColor(WebTheme.secondaryText),
-               at: CGPoint(x: p.maxX - 18, y: map.size.height - 6))
+    private func zoom(_ f: Double) {
+        let w = window
+        let c = (w.t0 + w.t1) / 2, span = min(max((w.t1 - w.t0) / f, 0.2), 3600)
+        let t0 = max(0, c - span / 2)
+        zoomTime = (t0, t0 + span)
     }
 
-    private func gesture(map: Map, ft: FormantTrack, scale: Double) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { v in
-                guard document.isEditable, tool == .select else { return }
-                if drag == nil { drag = hit(map: map, ft: ft, scale: scale, at: v.startLocation) }
-                guard case .handle(let i, let h)? = drag else { return }
-                var d = draft ?? ft
-                d.lanes[lane].setHz(at: i, handle: h, map.hz(v.location.y) / scale)
-                d.lanes[lane].moveHandle(at: i, handle: h, to: map.t(v.location.x))
-                draft = d
-            }
-            .onEnded { v in
-                defer { drag = nil }
-                guard document.isEditable else { return }
-                if tool == .draw {
-                    guard map.plot.contains(v.location) else { return }
-                    pending.append((map.t(v.location.x), map.hz(v.location.y)))
-                    pending.sort { $0.0 < $1.0 }
-                    let need = shape == 0 ? 2 : FormantTrajectory.pointCount(shape).lowerBound
-                    if shape != 6, pending.count >= need { commitPending(ft) }
-                    return
-                }
-                if case .handle? = drag, let d = draft {
-                    draft = nil
-                    document.setFormantTrack(d, label: "Move formant point")
-                } else if case Drag.none? = drag {
-                    selected = nil
-                }
-            }
+    // MARK: Edits
+
+    private func commit(_ l: FormantLane, _ label: String, select: Double? = nil) {
+        document.commitFormantLane(lane, l, label: label)
+        if let s = select { selectedStart = s }
+        message = nil
     }
 
-    /// What a press in Select lands on: a point of the active lane (it selects that trajectory too), a
-    /// curve (selects it), or nothing.
-    private func hit(map: Map, ft: FormantTrack, scale: Double, at p: CGPoint) -> Drag {
-        let l = ft.lanes[lane]
-        var best: (Int, Int, CGFloat)?
-        for (i, s) in l.starts.enumerated() {
+    private func setShape(_ id: Int, _ l: FormantLane, _ sel: Int?) {
+        shape = id
+        guard tool == .select, let i = sel, l.trajectories[i].id != id else { return }
+        var e = l; e.retype(at: i, to: id)
+        commit(e, "Formant shape")
+    }
+
+    private func play(_ l: FormantLane, _ sel: Int?) {
+        guard let i = sel else { return }
+        let s = l.starts[i]
+        document.auditionFormants(from: s - 0.25, to: s + l.trajectories[i].durTot + 0.25)
+    }
+
+    private func handlers(_ l: FormantLane, scale: Double) -> LaneHost.Handlers {
+        var h = LaneHost.Handlers()
+        h.select = { i in
+            selectedStart = i.map { l.starts[$0] }
+            message = nil
+        }
+        h.selectDot = { selectedDot = $0 }
+        h.dragPoint = { i, k, t, hz, ended in
+            let base = dragBase ?? l
+            if dragBase == nil { dragBase = l }
+            var e = base
+            e.setHz(at: i, handle: k, hz / scale)
+            e.moveHandle(at: i, handle: k, to: t)
+            if ended {
+                dragLane = nil; dragBase = nil
+                selectedDot = k
+                commit(e, "Move formant point", select: e.starts[i])
+            } else {
+                dragLane = e
+            }
+        }
+        h.dragSlope = { i, hz, ended in
+            let base = dragBase ?? l
+            if dragBase == nil { dragBase = l }
+            var e = base
+            if let s = e.trajectories[i].slope(puttingMiddleAt: hz / scale) { e.setSlope(at: i, s) }
+            if ended { dragLane = nil; dragBase = nil; commit(e, "Formant slope") } else { dragLane = e }
+        }
+        h.drawClick = { t, hz in
+            pending.append((t, hz))
+            pending.sort { $0.0 < $1.0 }
+            let need = shape == 0 ? 2 : FormantTrajectory.pointCount(shape).lowerBound
+            if shape != 6, pending.count >= need { commitPending(scale: scale) }
+        }
+        h.removePending = { k in if pending.indices.contains(k) { pending.remove(at: k) } }
+        h.cut = { i, t in
+            var e = l
+            guard e.cut(at: i, time: t) != nil else { message = "Too near an end to cut there."; return }
+            commit(e, "Cut formant trajectory", select: l.starts[i])
+            selectedDot = nil
+        }
+        h.menu = { i, t in menu(l, i, t) }
+        h.key = { key(l, $0) }
+        h.window = { w in zoomTime = (w.t0, w.t1); hzWindow = (w.lo, w.hi) }
+        return h
+    }
+
+    private func menu(_ l: FormantLane, _ i: Int?, _ t: Double) -> [FormantLaneView.MenuItem] {
+        guard let i else { return [.init(title: "Follow Plot") { zoomTime = nil; hzWindow = (150, 4500) }] }
+        let tr = l.trajectories[i]
+        return [
+            .init(title: "Shape", children: FormantTrajectory.shapes.map { id in
+                .init(title: Trajectory.names[id], checked: tr.id == id) { var e = l; e.retype(at: i, to: id); commit(e, "Formant shape") }
+            }),
+            .init(title: "Cut in Two Here") { var e = l; if e.cut(at: i, time: t) != nil { commit(e, "Cut formant trajectory") } },
+            .init(title: tr.fromVoice ? "Delete (it is the voice's own)" : "Delete: Back to the Voice's Own", enabled: !tr.fromVoice) { delete(l, i) },
+            .init(title: "-"),
+            .init(title: "Play") { play(l, i) },
+            .init(title: "\(Self.laneNames[lane]): All Back to the Voice's Own") { resetLane() },
+        ]
+    }
+
+    private func delete(_ l: FormantLane, _ i: Int) {
+        guard !l.trajectories[i].fromVoice else { message = "That is the voice's own formant: there is nothing drawn to delete."; return }
+        var e = l; e.remove(at: i)
+        commit(e, "Delete formant trajectory")
+        clearSelection()
+    }
+
+    private func resetLane() {
+        var ft = document.formantTrack
+        ft.lanes[lane] = FormantLane()
+        document.setFormantTrack(ft, label: "\(Self.laneNames[lane]) back to the voice's own")
+        clearSelection()
+    }
+
+    /// The keys, as on the main plot.
+    private func key(_ l: FormantLane, _ k: FormantLaneView.Key) -> Bool {
+        let sel = selectedIndex(l)
+        switch k {
+        case .escape:
+            if !pending.isEmpty { pending = [] } else if sel != nil { clearSelection() } else if tool == .draw { tool = .select }
+            message = nil
+            return true
+        case .enter:
+            if tool == .draw, pending.count >= 2 { commitPending(scale: document.voice(forTrack: document.editingTrack).tractScale) }
+            return true
+        case .delete:
+            if let i = sel { delete(l, i) }
+            return true
+        case .shape(let n):
+            setShape(FormantTrajectory.shapes[n - 1], l, sel)
+            return true
+        case .tab(let back):
+            let sounding = l.trajectories.indices.filter { !l.trajectories[$0].isSilent }
+            guard !sounding.isEmpty else { return true }
+            let next: Int
+            if let i = sel, let p = sounding.firstIndex(of: i) { next = sounding[(p + (back ? sounding.count - 1 : 1)) % sounding.count] }
+            else { next = sounding.first { l.starts[$0] + l.trajectories[$0].durTot > window.t0 } ?? sounding[0] }
+            selectedStart = l.starts[next]; selectedDot = nil
+            return true
+        case .arrow(let dx, let dy, let alt, let shift):
+            guard let i = sel else {
+                // nothing selected: move the view
+                let w = window
+                if dx != 0 { zoomTime = (max(0, w.t0 + Double(dx) * (w.t1 - w.t0) * 0.1), max(0, w.t0 + Double(dx) * (w.t1 - w.t0) * 0.1) + (w.t1 - w.t0)) }
+                if dy != 0 { let f = pow(2, Double(dy) * 0.1 * log2(w.hi / w.lo)); hzWindow = (max(60, w.lo * f), min(8000, w.hi * f)) }
+                return true
+            }
             let tr = l.trajectories[i]
-            guard !tr.isSilent else { continue }
-            for (h, x) in tr.handleXs.enumerated() {
-                let c = CGPoint(x: map.x(s + x * tr.durTot), y: map.y(tr.hz[tr.point(ofHandle: h)] * scale))
-                let d = hypot(c.x - p.x, c.y - p.y)
-                if d < 9, d < (best?.2 ?? .infinity) { best = (i, h, d) }
+            if shift, dx != 0 {
+                let n = tr.handleXs.count
+                selectedDot = min(max((selectedDot ?? (dx > 0 ? -1 : n)) + dx, 0), n - 1)
+                return true
             }
+            if let dot = selectedDot {
+                var e = l; e.nudge(at: i, handle: dot, dt: dx, dHz: dy, big: alt)
+                commit(e, "Nudge formant point", select: e.starts[i])
+                return true
+            }
+            if alt, tr.slopeSegment != nil {
+                var e = l; e.setSlope(at: i, pow(2, log2(tr.slope) + (dx + dy > 0 ? 0.1 : -0.1)))
+                commit(e, "Formant slope")
+            }
+            return true
         }
-        if let (i, h, _) = best {
-            selected = i
-            if shape != l.trajectories[i].id { shapeQuietly(l.trajectories[i].id) }
-            return .handle(traj: i, handle: h)
-        }
-        let t = map.t(p.x)
-        if let (i, s) = l.locate(t), !l.trajectories[i].isSilent,
-           let v = l.trajectories[i].value(at: (t - s) / l.trajectories[i].durTot), abs(map.y(v * scale) - p.y) < 8 {
-            selected = i
-            shapeQuietly(l.trajectories[i].id)
-            return .none
-        }
-        return .none
     }
 
-    /// Shows a selected trajectory's shape in the picker without retyping anything.
-    private func shapeQuietly(_ id: Int) { if FormantTrajectory.shapes.contains(id) { shape = id } }
-
-    private func commitPending(_ ft: FormantTrack) {
+    private func commitPending(scale: Double) {
         guard pending.count >= 2 else { return }
-        let scale = document.voice(forTrack: document.editingTrack).tractScale
         let pts = pending
         pending = []
         let start = pts.first!.0, dur = pts.last!.0 - start
         let hz = (shape == 0 ? [pts[0].1] : pts.map(\.1)).map { $0 / scale }
         var da: [Double]?
-        if shape == 4 || shape == 5 || shape == 6, dur > 0 {
-            da = zip(pts.dropFirst(), pts).map { ($0.0 - $1.0) / dur }
-        }
+        if shape == 4 || shape == 5 || shape == 6, dur > 0 { da = zip(pts.dropFirst(), pts).map { ($0.0 - $1.0) / dur } }
         let tr = FormantTrajectory(id: shape, hz: hz, durTot: dur, durArray: da)
-        var d = ft
+        // drawn into what is kept (where the voice's own is shown there is silence in the file)
+        var kept = document.formantTrack.lanes[lane]
+        let attach = 8 * (window.t1 - window.t0) / 600
         do {
-            try d.lanes[lane].insert(tr, at: start)
-            message = nil
-            document.setFormantTrack(d, label: "Draw formant trajectory")
+            try kept.insert(tr, at: start, attach: max(attach, 0.01))
+            commit(kept, "Draw formant trajectory", select: start)
         } catch {
-            message = "\(error)"
+            message = (error as? EditError).map { "\($0)" } ?? "\(error)"
         }
-    }
-
-    private func edit(_ ft: FormantTrack, _ label: String, _ op: (inout FormantTrack) -> Void) {
-        var d = ft
-        op(&d)
-        document.setFormantTrack(d, label: label)
-    }
-
-    private func playSelected(_ ft: FormantTrack) {
-        guard let i = selected, ft.lanes[lane].trajectories.indices.contains(i) else { return }
-        let s = ft.lanes[lane].starts[i]
-        document.auditionFormants(from: s - 0.25, to: s + ft.lanes[lane].trajectories[i].durTot + 0.25)
     }
 
     // MARK: At the playhead
 
-    private func atPlayhead(_ ft: FormantTrack, scale: Double, base: DocumentSession.FormantBase?) -> some View {
+    private func atPlayhead(_ shown: [FormantLane], scale: Double) -> some View {
         let t = document.playheadTime
-        let own: [Double]? = base.flatMap { b in
-            let k = Int(((t - b.origin) * VocalPart.frameRate).rounded())
-            let f = VocalFormants.formants(rows: b.rows, frames: b.frames)
-            guard k >= 0, k < b.frames, b.input.f0.indices.contains(k), b.input.f0[k] > 0 else { return nil }
-            return (0..<3).map { f[$0][k] }
+        let here: [(Double, Bool)?] = shown.map { l in
+            guard let (i, s) = l.locate(t), let v = l.trajectories[i].value(at: (t - s) / l.trajectories[i].durTot) else { return nil }
+            return (v * scale, l.trajectories[i].fromVoice)
         }
-        let drawn = (0..<3).map { ft.lanes[$0].value(at: t).map { $0 * scale } }
-        let now: [Double]? = (0..<3).allSatisfy({ drawn[$0] != nil || own != nil })
-            ? VocalFormants.ordered((0..<3).map { drawn[$0] ?? own![$0] } + [VocalFormants.hzRange.upperBound]).prefix(3).map { $0 } : nil
+        let now: [Double]? = here.allSatisfy({ $0 != nil })
+            ? Array(VocalFormants.ordered(here.map { $0!.0 } + [VocalFormants.hzRange.upperBound]).prefix(3)) : nil
         return VStack(alignment: .leading, spacing: 6) {
             if let now {
                 VowelMiniChart(f: now, female: document.piece?.model?.instrumentation[safe: document.editingTrack] == .vocalF)
@@ -338,7 +321,7 @@ struct FormantsPanel: View {
                         Text(Self.laneNames[q]).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Self.colors[q])
                         Text("\(Int(now[q].rounded())) Hz").font(.system(size: 11.5, design: .monospaced))
                         Spacer()
-                        Text(drawn[q] != nil ? "drawn" : "voice's own").font(.system(size: 10)).foregroundStyle(WebTheme.secondaryText)
+                        Text(here[q]!.1 ? "voice's own" : "drawn").font(.system(size: 10)).foregroundStyle(WebTheme.secondaryText)
                     }
                 }
             } else {
@@ -438,5 +421,55 @@ struct VowelMiniChart: View {
             g.fill(Path(ellipseIn: CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)), with: .color(Color(red: 0.84, green: 0.20, blue: 0.42)))
         }
         .accessibilityLabel("Vowel chart at the playhead: F1 \(Int(f[0])) Hz, F2 \(Int(f[1])) Hz")
+    }
+}
+
+/// The lane view in SwiftUI.
+struct LaneHost: NSViewRepresentable {
+    struct Handlers {
+        var select: (Int?) -> Void = { _ in }
+        var selectDot: (Int?) -> Void = { _ in }
+        var dragPoint: (Int, Int, Double, Double, Bool) -> Void = { _, _, _, _, _ in }
+        var dragSlope: (Int, Double, Bool) -> Void = { _, _, _ in }
+        var drawClick: (Double, Double) -> Void = { _, _ in }
+        var removePending: (Int) -> Void = { _ in }
+        var cut: (Int, Double) -> Void = { _, _ in }
+        var menu: (Int?, Double) -> [FormantLaneView.MenuItem] = { _, _ in [] }
+        var key: (FormantLaneView.Key) -> Bool = { _ in false }
+        var window: (FormantLaneView.Window) -> Void = { _ in }
+    }
+    var lanes: [FormantLane]
+    var active: Int
+    var scale: Double
+    var selected: Int?
+    var selectedDot: Int?
+    var pending: [(Double, Double)]
+    var drawing: Bool
+    var window: FormantLaneView.Window
+    var playhead: Double
+    var editable: Bool
+    var handlers: Handlers
+
+    func makeNSView(context: Context) -> FormantLaneView {
+        let v = FormantLaneView()
+        v.colors = FormantsPanel.nsColors
+        return v
+    }
+
+    func updateNSView(_ v: FormantLaneView, context: Context) {
+        if v.lanes != lanes { v.lanes = lanes }
+        if v.active != active { v.active = active }
+        if v.scale != scale { v.scale = scale }
+        if v.selected != selected { v.selected = selected }
+        if v.selectedDot != selectedDot { v.selectedDot = selectedDot }
+        if v.pending.count != pending.count || !zip(v.pending, pending).allSatisfy({ $0.0 == $1.0 && $0.1 == $1.1 }) { v.pending = pending }
+        v.drawing = drawing
+        if v.window_ != window { v.window_ = window }
+        v.playhead = playhead
+        v.editable = editable
+        let h = handlers
+        v.onSelect = h.select; v.onSelectDot = h.selectDot; v.onDragPoint = h.dragPoint; v.onDragSlope = h.dragSlope
+        v.onDrawClick = h.drawClick; v.onRemovePending = h.removePending; v.onCut = h.cut; v.onMenu = h.menu
+        v.onKey = h.key; v.onWindow = h.window
     }
 }

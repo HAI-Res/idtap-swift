@@ -62,11 +62,14 @@ public enum VocalFormants {
             let lane = (0..<frames).map { k in lanes[q].indices.contains(k) && lanes[q][k].isFinite && lanes[q][k] > 0 ? lanes[q][k] * scale : 0 }
             guard lane.contains(where: { $0 > 0 }) else { weights[q] = []; continue }
             any = true
-            // weight: 1 where drawn, eased over 5 frames at the edges; the target held into the fade
-            let on = lane.map { $0 > 0 ? 1.0 : 0.0 }
+            // weight: 1 where drawn (it sings exactly what is drawn), easing out over the 2 frames past
+            // each edge, with the target held there
             weights[q] = (0..<frames).map { k in
-                let a = max(0, k - fadeFrames), b = min(frames - 1, k + fadeFrames)
-                return on[a...b].reduce(0, +) / Double(b - a + 1)
+                if lane[k] > 0 { return 1 }
+                for d in 1...fadeFrames where (k - d >= 0 && lane[k - d] > 0) || (k + d < frames && lane[k + d] > 0) {
+                    return 1 - Double(d) / Double(fadeFrames + 1)
+                }
+                return 0
             }
             var t = lane
             for k in 0..<frames where t[k] == 0 && weights[q][k] > 0 {

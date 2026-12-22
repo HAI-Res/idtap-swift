@@ -117,6 +117,98 @@ final class FormantEditingTests: XCTestCase {
         XCTAssertNil(p.extra["formantTracks"]?.objectValue?["2"])
     }
 
+    // MARK: The voice's own formants as trajectories
+
+    /// A voice formant: silence, a glide 500→800 Hz, a hold at 800, silence.
+    private func voiceF1(_ n: Int = 200) -> [Double] {
+        (0..<n).map { k -> Double in
+            switch k {
+            case 20..<60: return 500 * pow(800.0 / 500, Double(k - 20) / 40)
+            case 60..<150: return 800
+            default: return 0
+            }
+        }
+    }
+
+    func testTheVoicesFormantIsFittedWithJoinedTrajectories() {
+        let v = voiceF1()
+        let l = FormantLane([.silence(2)]).filled(withVoice: v)
+        XCTAssertEqual(l.duration, 2, accuracy: 1e-9)
+        XCTAssertTrue(l.trajectories.first!.isSilent && l.trajectories.last!.isSilent)
+        let sung = l.trajectories.filter { !$0.isSilent }
+        XCTAssertTrue(sung.allSatisfy(\.fromVoice))
+        XCTAssertGreaterThan(sung.count, 1); XCTAssertLessThan(sung.count, 12, "a few trajectories, not one per frame")
+        // within the tolerance everywhere it sings, and end to start
+        for k in 20..<150 {
+            let got = l.value(at: Double(k) / 100) ?? 0
+            XCTAssertEqual(log2(got / v[k]), 0, accuracy: log2(1 + FormantFit.tolerance) + 1e-6, "frame \(k)")
+        }
+        for (a, b) in zip(l.trajectories, l.trajectories.dropFirst()) where !a.isSilent && !b.isSilent {
+            XCTAssertEqual(a.hz.last!, b.hz.first!, accuracy: 1e-9)
+        }
+        XCTAssertEqual(sung.last!.id, 0, "the hold is Fixed")
+        // nothing drawn: nothing kept
+        XCTAssertEqual(l.drawnOnly().trajectories, [.silence(2)])
+    }
+
+    func testEachNoteGetsItsOwnFittedTrajectories() {
+        let l = FormantLane([.silence(2)]).filled(withVoice: voiceF1(), breaks: [0.8, 1.1, 1.3])
+        let ends = zip(l.starts, l.trajectories).filter { !$0.1.isSilent }.map { $0.0 + $0.1.durTot }
+        for b in [0.8, 1.1, 1.3] { XCTAssertTrue(ends.contains { abs($0 - b) < 0.006 }, "a trajectory ends at \(b)") }
+        for (a, b) in zip(l.trajectories, l.trajectories.dropFirst()) where !a.isSilent && !b.isSilent {
+            XCTAssertEqual(a.hz.last!, b.hz.first!, accuracy: 1e-9)
+        }
+    }
+
+    func testEditingAFittedTrajectoryDrawsItAndKeepsTheLineJoined() throws {
+        var l = FormantLane([.silence(2)]).filled(withVoice: voiceF1())
+        let i = try XCTUnwrap(l.trajectories.firstIndex { !$0.isSilent })
+        let joint = l.trajectories[i].hz.last!
+        l.setHz(at: i, handle: 1, joint * 1.2)
+        XCTAssertFalse(l.trajectories[i].fromVoice)
+        XCTAssertEqual(l.trajectories[i + 1].hz.first!, joint * 1.2, accuracy: 1e-9, "the next one starts where it ends")
+        XCTAssertFalse(l.trajectories[i + 1].fromVoice)
+        // kept: the two edited; fitted ones next to them meet them where the voice is anyway, so they stay
+        // the voice's own
+        let kept = l.drawnOnly(voice: voiceF1())
+        XCTAssertEqual(kept.trajectories.filter { !$0.isSilent }.count, 2)
+        // filled again, the line still meets the kept ones end to start, and keeping again adds nothing
+        let again = kept.filled(withVoice: voiceF1())
+        XCTAssertEqual(again.drawnOnly(voice: voiceF1()), kept)
+        for (a, b) in zip(again.trajectories, again.trajectories.dropFirst()) where !a.isSilent && !b.isSilent {
+            XCTAssertEqual(a.hz.last!, b.hz.first!, accuracy: 1e-9)
+        }
+    }
+
+    func testDrawingNextToATrajectoryAttachesToIt() throws {
+        var l = FormantLane([.silence(0.5), FormantTrajectory(id: 0, hz: [600], durTot: 0.5), .silence(1)])
+        try l.insert(FormantTrajectory(id: 1, hz: [900, 700], durTot: 0.4), at: 1.03, attach: FormantLane.attachTime)
+        XCTAssertEqual(l.starts[2], 1.0, accuracy: 1e-9, "its start moved onto the end of the one before")
+        XCTAssertEqual(l.trajectories[2].hz, [600, 700])
+        XCTAssertThrowsError(try l.insert(FormantTrajectory(id: 0, hz: [600], durTot: 0.2), at: 0.8, attach: 0.05))
+    }
+
+    func testCutSlopeAndNudge() throws {
+        var l = FormantLane([FormantTrajectory(id: 2, hz: [500, 1000], durTot: 1), .silence(1)])
+        let mid = l.value(at: 0.4)!
+        XCTAssertEqual(l.cut(at: 0, time: 0.4), 1)
+        XCTAssertEqual(l.trajectories.map(\.id), [1, 1, 12])
+        XCTAssertEqual(l.trajectories[0].hz.last!, mid, accuracy: 1e-9); XCTAssertEqual(l.trajectories[1].hz.first!, mid, accuracy: 1e-9)
+        XCTAssertNil(l.cut(at: 0, time: 0.01), "too short a half")
+        var s = FormantLane([FormantTrajectory(id: 2, hz: [500, 1000], durTot: 1)])
+        let tr = s.trajectories[0]
+        let want = exp2((log2(500.0) + log2(1000)) / 2)
+        let slope = try XCTUnwrap(tr.slope(puttingMiddleAt: want))
+        s.setSlope(at: 0, slope)
+        XCTAssertEqual(s.value(at: 0.5) ?? 0, want, accuracy: 0.5)
+        var n = FormantLane([FormantTrajectory(id: 1, hz: [500, 800], durTot: 0.5), FormantTrajectory(id: 1, hz: [800, 600], durTot: 0.5)])
+        n.nudge(at: 0, handle: 1, dHz: 1)
+        XCTAssertEqual(n.trajectories[0].hz[1], 800 * pow(2, 0.0144), accuracy: 1e-6)
+        XCTAssertEqual(n.trajectories[1].hz[0], n.trajectories[0].hz[1], "joined")
+        n.nudge(at: 0, handle: 1, dt: 1, big: true)
+        XCTAssertEqual(n.starts[1], 0.55, accuracy: 1e-9)
+    }
+
     // MARK: Rows
 
     /// Rows with steady F1–F4 where the voice sings (frames 10..<n-10), 0 elsewhere.
@@ -139,10 +231,10 @@ final class FormantEditingTests: XCTestCase {
         XCTAssertEqual(f[0][45], 440, accuracy: 1e-6, "drawn Hz times the tract scale")
         XCTAssertEqual(f[0][20], 600); XCTAssertEqual(f[0][80], 600, "the voice's own outside")
         XCTAssertEqual(f[1][45], 1200, "F2 is not drawn"); XCTAssertEqual(f[0][95], 0, "empty frames stay empty")
-        // a fade, not a jump, at each edge
-        XCTAssertTrue(f[0][28] < 600 && f[0][28] > 440)
-        XCTAssertTrue(f[0][30] < 600 && f[0][30] > 440)
-        XCTAssertEqual(f[0][32], 440, accuracy: 1e-6)
+        // exactly what is drawn on every drawn frame, and a fade, not a jump, just outside
+        XCTAssertEqual(f[0][30], 440, accuracy: 1e-6); XCTAssertEqual(f[0][59], 440, accuracy: 1e-6)
+        XCTAssertTrue(f[0][28] < 600 && f[0][28] > 440); XCTAssertTrue(f[0][29] < f[0][28])
+        XCTAssertTrue(f[0][61] < 600 && f[0][61] > 440); XCTAssertEqual(f[0][62], 600)
         XCTAssertEqual(Array(r[0..<n]), [Double](repeating: 200, count: n), "f0 is not touched")
     }
 

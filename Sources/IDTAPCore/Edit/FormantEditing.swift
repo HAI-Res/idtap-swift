@@ -24,9 +24,35 @@ public struct FormantTrajectory: Equatable, Sendable {
     /// Shares of the trajectory between points, for Ladle, Reverse Ladle and Simple Multiple.
     public var durArray: [Double]?
     public var slope: Double
+    /// Fitted to the voice's own formants (FormantFit), not drawn: shown and edited like a drawn one, but
+    /// not kept in the file unless it is edited (then it is drawn). Not part of the JSON.
+    public var fromVoice = false
 
-    public init(id: Int, hz: [Double], durTot: Double, durArray: [Double]? = nil, slope: Double = 2) {
+    public init(id: Int, hz: [Double], durTot: Double, durArray: [Double]? = nil, slope: Double = 2, fromVoice: Bool = false) {
         self.id = id; self.hz = hz; self.durTot = durTot; self.durArray = durArray; self.slope = slope
+        self.fromVoice = fromVoice
+    }
+
+    /// The sloped part of a sloped shape, as for pitch: its two points and whether it eases out (Sloped
+    /// Start, Ladle) or in (Sloped End, Reverse Ladle).
+    public var slopeSegment: (points: (Int, Int), easesOut: Bool)? {
+        switch id {
+        case 2 where hz.count >= 2: return ((0, 1), true)
+        case 3 where hz.count >= 2: return ((0, 1), false)
+        case 4 where hz.count >= 3: return ((0, 1), true)
+        case 5 where hz.count >= 3: return ((1, 2), false)
+        default: return nil
+        }
+    }
+
+    /// The slope that puts the sloped part's middle at `hz` (0.1–10), as the pitch editor's slope dot.
+    public func slope(puttingMiddleAt hz: Double) -> Double? {
+        guard let seg = slopeSegment else { return nil }
+        let a = log2(self.hz[seg.points.0]), b = log2(self.hz[seg.points.1])
+        guard abs(b - a) > 1e-6 else { return nil }
+        let f = min(max((log2(hz) - a) / (b - a), 0.001), 0.999)
+        let s = seg.easesOut ? log(1 - f) / log(0.5) : log(f) / log(0.5)
+        return min(max(s, 0.1), 10)
     }
 
     public static func silence(_ dur: Double) -> FormantTrajectory { FormantTrajectory(id: 12, hz: [], durTot: dur) }
@@ -194,6 +220,31 @@ public struct FormantLane: Equatable, Sendable {
         trajectories.replaceSubrange(i...i, with: parts)
     }
 
+    /// How near in time (seconds) a drawn trajectory's end must be to a sounding neighbour to attach to it.
+    public static let attachTime = 0.05
+
+    /// Puts `traj` at `start` into silence, as `insert`, but an end within `attach` seconds of a sounding
+    /// neighbour moves onto it and takes its frequency: a sequence's trajectories meet end to start.
+    public mutating func insert(_ traj: FormantTrajectory, at start: Double, attach: Double) throws {
+        guard let (i, s) = locate(start + 1e-9), trajectories[i].isSilent else {
+            throw EditError.notEditable("Draw into a silence: delete or shorten the formant trajectory there first")
+        }
+        var tr = traj, st = start
+        let silEnd = s + trajectories[i].durTot
+        let prev = i > 0 && !trajectories[i - 1].isSilent ? trajectories[i - 1].hz.last : nil
+        let next = i + 1 < trajectories.count && !trajectories[i + 1].isSilent ? trajectories[i + 1].hz.first : nil
+        if let prev, st - s <= attach {
+            tr.durTot += st - s; st = s
+            tr.hz[0] = prev
+        }
+        if let next, silEnd - (st + tr.durTot) <= attach {
+            tr.durTot = silEnd - st
+            if tr.id == 0, abs(log(next / tr.hz[0])) > 1e-6 { tr = FormantTrajectory(id: 1, hz: [tr.hz[0], next], durTot: tr.durTot) }
+            else if tr.id != 0 { tr.hz[tr.hz.count - 1] = next }
+        }
+        try insert(tr, at: st)
+    }
+
     /// Makes a trajectory silent (it is joined to silences beside it).
     public mutating func remove(at i: Int) {
         guard trajectories.indices.contains(i) else { return }
@@ -202,15 +253,130 @@ public struct FormantLane: Equatable, Sendable {
     }
 
     public mutating func retype(at i: Int, to id: Int) {
-        guard trajectories.indices.contains(i) else { return }
+        guard trajectories.indices.contains(i), !trajectories[i].isSilent else { return }
         trajectories[i] = trajectories[i].retyped(id)
+        rejoin(i)
     }
 
-    /// Sets the Hz of the point a handle moves.
+    /// Sets the Hz of the point a handle moves. A sounding neighbour that meets it there moves with it
+    /// (a sequence stays joined, end to start).
     public mutating func setHz(at i: Int, handle h: Int, _ hz: Double) {
         guard trajectories.indices.contains(i), !trajectories[i].isSilent, hz.isFinite, hz > 0 else { return }
         let p = trajectories[i].point(ofHandle: h)
         trajectories[i].hz[p] = min(max(hz, VocalFormants.hzRange.lowerBound), VocalFormants.hzRange.upperBound)
+        trajectories[i].fromVoice = false
+        rejoin(i)
+    }
+
+    /// The neighbours of trajectory i meet it: the one before ends on its first point, the one after
+    /// starts on its last. A neighbour that changes is drawn from then on.
+    mutating func rejoin(_ i: Int) {
+        guard trajectories.indices.contains(i), let first = trajectories[i].hz.first, let last = trajectories[i].hz.last else { return }
+        func set(_ j: Int, end: Bool, _ v: Double) {
+            guard trajectories.indices.contains(j), !trajectories[j].isSilent else { return }
+            var t = trajectories[j]
+            let k = end ? t.hz.count - 1 : 0
+            guard abs(t.hz[k] - v) > 1e-9 else { return }
+            if t.id == 0 { t = FormantTrajectory(id: 1, hz: end ? [t.hz[0], v] : [v, t.hz[0]], durTot: t.durTot) }
+            else { t.hz[k] = v }
+            t.fromVoice = false
+            trajectories[j] = t
+        }
+        set(i - 1, end: true, first)
+        set(i + 1, end: false, last)
+    }
+
+    /// Sets a sloped shape's slope.
+    public mutating func setSlope(at i: Int, _ slope: Double) {
+        guard trajectories.indices.contains(i), trajectories[i].slopeSegment != nil, slope.isFinite else { return }
+        trajectories[i].slope = min(max(slope, 0.1), 10)
+        trajectories[i].fromVoice = false
+    }
+
+    /// Cuts trajectory i in two at time t, the halves meeting on its curve there: a Fixed one into two
+    /// Fixed, a Simple Multiple at its points, the others into two simple bends. Returns the second half's
+    /// index, or nil when either half would be shorter than `minDuration`.
+    @discardableResult
+    public mutating func cut(at i: Int, time t: Double) -> Int? {
+        guard trajectories.indices.contains(i), !trajectories[i].isSilent else { return nil }
+        let tr = trajectories[i], s = starts[i]
+        let d1 = t - s, d2 = tr.durTot - d1
+        guard d1 >= Self.minDuration, d2 >= Self.minDuration, let mid = tr.value(at: d1 / tr.durTot) else { return nil }
+        var a: FormantTrajectory, b: FormantTrajectory
+        if tr.id == 0 {
+            a = FormantTrajectory(id: 0, hz: tr.hz, durTot: d1); b = FormantTrajectory(id: 0, hz: tr.hz, durTot: d2)
+        } else if tr.id == 6 {
+            let xs = tr.handleXs, x = d1 / tr.durTot
+            let before = zip(xs, tr.hz).filter { $0.0 < x - 1e-9 }, after = zip(xs, tr.hz).filter { $0.0 > x + 1e-9 }
+            func part(_ pts: [(Double, Double)], _ x0: Double, _ x1: Double) -> FormantTrajectory {
+                let span = x1 - x0, ts = pts.map { ($0.0 - x0) / span }
+                let da = zip(ts.dropFirst(), ts).map { $0 - $1 }
+                return pts.count == 2 ? FormantTrajectory(id: 1, hz: pts.map(\.1), durTot: span * tr.durTot)
+                    : FormantTrajectory(id: 6, hz: pts.map(\.1), durTot: span * tr.durTot, durArray: da)
+            }
+            a = part(before + [(x, mid)], 0, x); b = part([(x, mid)] + after, x, 1)
+        } else {
+            a = FormantTrajectory(id: 1, hz: [tr.hz.first!, mid], durTot: d1)
+            b = FormantTrajectory(id: 1, hz: [mid, tr.hz.last!], durTot: d2)
+        }
+        trajectories.replaceSubrange(i...i, with: [a, b])
+        return i + 1
+    }
+
+    /// One arrow-key step for a point, as for pitch: 10 ms in time, or 1% in frequency (×5 with ⌥).
+    public mutating func nudge(at i: Int, handle h: Int, dt: Int = 0, dHz: Int = 0, big: Bool = false) {
+        guard trajectories.indices.contains(i), !trajectories[i].isSilent else { return }
+        let m = big ? 5.0 : 1.0
+        if dHz != 0 {
+            let p = trajectories[i].point(ofHandle: h)
+            setHz(at: i, handle: h, trajectories[i].hz[p] * pow(2, Double(dHz) * 0.0144 * m))
+        }
+        if dt != 0 {
+            let xs = trajectories[i].handleXs
+            guard xs.indices.contains(h) else { return }
+            moveHandle(at: i, handle: h, to: starts[i] + xs[h] * trajectories[i].durTot + Double(dt) * 0.01 * m)
+        }
+    }
+
+    // MARK: The voice's own formants
+
+    /// The lane with each silence filled with trajectories fitted to the voice's own formant there (`voice`:
+    /// Hz per 10 ms frame, 0 where it does not sing), marked `fromVoice`. A fitted run that meets a
+    /// trajectory starts or ends on its point, so the line stays joined.
+    /// `breaks`: times where a fitted trajectory must end (the notes' boundaries), so each note has its own.
+    public func filled(withVoice voice: [Double], breaks: [Double] = [], tolerance: Double = FormantFit.tolerance) -> FormantLane {
+        var out: [FormantTrajectory] = []
+        let st = starts
+        for (i, tr) in trajectories.enumerated() {
+            guard tr.isSilent else { out.append(tr); continue }
+            let prev = i > 0 && !trajectories[i - 1].isSilent ? trajectories[i - 1].hz.last : nil
+            let next = i + 1 < trajectories.count && !trajectories[i + 1].isSilent ? trajectories[i + 1].hz.first : nil
+            out += FormantFit.fit(voice, from: st[i], to: st[i] + tr.durTot, startHz: prev, endHz: next, breaks: breaks, tolerance: tolerance)
+        }
+        return FormantLane(out)
+    }
+
+    /// What is kept in the file: the drawn trajectories, and fitted ones a drawn neighbour pulled away from
+    /// the voice's own formant (`voice`, Hz per frame) by more than the fit's tolerance where they meet it
+    /// (kept, the voice sings what is shown). The rest is silence: the voice's own. Without `voice`, every
+    /// fitted one touching a drawn one is kept.
+    public func drawnOnly(voice: [Double]? = nil, tolerance: Double = FormantFit.tolerance) -> FormantLane {
+        let t = trajectories, st = starts
+        func drawn(_ j: Int) -> Bool { t.indices.contains(j) && !t[j].isSilent && !t[j].fromVoice }
+        func pulled(_ hz: Double, at time: Double) -> Bool {
+            guard let voice else { return true }
+            let k = min(max(Int((time * VocalPart.frameRate).rounded()), 0), voice.count - 1)
+            guard voice.indices.contains(k), voice[k] > 0 else { return true }
+            return abs(log(hz / voice[k])) > log(1 + tolerance)
+        }
+        let kept = t.enumerated().map { j, tr -> FormantTrajectory in
+            guard tr.fromVoice else { return tr }
+            if (drawn(j - 1) && pulled(tr.hz.first!, at: st[j])) || (drawn(j + 1) && pulled(tr.hz.last!, at: st[j] + tr.durTot)) {
+                var d = tr; d.fromVoice = false; return d
+            }
+            return .silence(tr.durTot)
+        }
+        return FormantLane(kept).normalized(duration: 0)
     }
 
     /// Moves a handle in time: an inner point along its trajectory, an end point with the neighbouring
@@ -220,6 +386,9 @@ public struct FormantLane: Equatable, Sendable {
         let xs = trajectories[i].handleXs
         guard xs.indices.contains(h) else { return }
         let s = starts[i], d = trajectories[i].durTot, m = Self.minDuration
+        trajectories[i].fromVoice = false
+        if h == 0, i > 0 { trajectories[i - 1].fromVoice = false }
+        if h == xs.count - 1, i + 1 < trajectories.count { trajectories[i + 1].fromVoice = false }
         if h == 0, i > 0 {
             let prevStart = starts[i - 1]
             let t = min(max(time, prevStart + m), s + d - m)
@@ -338,5 +507,87 @@ extension Piece {
             out[String(t > removed ? t - 1 : t)] = v
         }
         extra[Self.formantTracksKey] = out.isEmpty ? nil : .object(out)
+    }
+}
+
+/// The voice's own formant as trajectories: each sung stretch cut into simple bends (or Fixed where it
+/// holds still) that follow it within `tolerance`, end to start.
+public enum FormantFit {
+    /// How far a fitted trajectory may stray from the voice's formant (2.5%, under what the ear hears).
+    public static let tolerance = 0.025
+
+    /// Trajectories covering [from, to) seconds: fitted where the voice sings (`hz` per 10 ms frame, 0
+    /// where it does not), silence elsewhere. A run touching `from` starts on `startHz`, one touching `to`
+    /// ends on `endHz`, when given.
+    public static func fit(_ hz: [Double], from: Double, to: Double, startHz: Double? = nil, endHz: Double? = nil,
+                           breaks: [Double] = [], tolerance: Double = tolerance) -> [FormantTrajectory] {
+        guard to - from > 1e-6 else { return [] }
+        let rate = VocalPart.frameRate
+        let k0 = max(0, Int((from * rate).rounded())), k1 = min(hz.count, Int((to * rate).rounded()))
+        var out: [FormantTrajectory] = []
+        var at = from
+        func silence(until t: Double) { if t - at > 1e-6 { out.append(.silence(t - at)) }; at = max(at, t) }
+        var k = k0
+        while k < k1 {
+            guard hz[k] > 0 else { k += 1; continue }
+            var e = k
+            while e < k1, hz[e] > 0 { e += 1 }
+            let ts = k == k0 ? from : Double(k) / rate, te = e == k1 ? to : Double(e) / rate
+            if te - ts >= FormantLane.minDuration {
+                silence(until: ts)
+                var times = (k..<e).map { Double($0) / rate }, logs = (k..<e).map { log2(hz[$0]) }
+                times[0] = ts
+                times.append(te); logs.append(logs.last!)
+                // the points a trajectory must end on: the breaks inside the run, not too near its ends or each other
+                var must = Set<Int>(), last = ts
+                for b in breaks where b > ts && b < te {
+                    // times[j] is frame k + j (the first and last are the run's own ends)
+                    let j = Int((b * rate).rounded()) - k
+                    guard j > 0, j < times.count - 1, times[j] - last >= FormantLane.minDuration,
+                          te - times[j] >= FormantLane.minDuration else { continue }
+                    must.insert(j); last = times[j]
+                }
+                out += run(times: times, logs: logs, startLog: k == k0 ? startHz.map(log2) : nil,
+                           endLog: e == k1 ? endHz.map(log2) : nil, must: must, tolerance: log2(1 + tolerance))
+                at = te
+            }
+            k = e
+        }
+        silence(until: to)
+        return out
+    }
+
+    /// One sung run: greedy, each bend as long as it stays within tolerance (and at least `minDuration`).
+    static func run(times: [Double], logs: [Double], startLog: Double?, endLog: Double?, must: Set<Int> = [], tolerance tol: Double) -> [FormantTrajectory] {
+        let m = times.count - 1
+        var out: [FormantTrajectory] = []
+        var j0 = 0, a = startLog ?? logs[0]
+        func fits(_ j1: Int, _ b: Double) -> Bool {
+            let t0 = times[j0], span = times[j1] - t0
+            for j in (j0 + 1)..<j1 {
+                let x = (times[j] - t0) / span
+                let v = a + (b - a) * (0.5 - cos(Double.pi * x) / 2)
+                if abs(v - logs[j]) > tol { return false }
+            }
+            return true
+        }
+        while j0 < m {
+            let limit = must.filter { $0 > j0 }.min() ?? m
+            var best = j0 + 1
+            while best < limit, times[best] - times[j0] < FormantLane.minDuration { best += 1 }
+            var j1 = best + 1
+            while j1 <= limit, fits(j1, logs[j1]) { best = j1; j1 += 1 }
+            // never leave a piece too short to keep
+            if best < limit, times[limit] - times[best] < FormantLane.minDuration { best = limit }
+            var b = best == m ? (endLog ?? logs[m]) : logs[best]
+            let dur = times[best] - times[j0]
+            // holding still: Fixed, and the next one starts where it is (unless an end is pinned there)
+            let still = abs(b - a) < 0.002 && !(best == m && endLog != nil && b != a)
+            if still { b = a }
+            out.append(still ? FormantTrajectory(id: 0, hz: [exp2(a)], durTot: dur, fromVoice: true)
+                             : FormantTrajectory(id: 1, hz: [exp2(a), exp2(b)], durTot: dur, fromVoice: true))
+            j0 = best; a = b
+        }
+        return out
     }
 }

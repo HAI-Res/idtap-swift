@@ -1334,23 +1334,66 @@ final class DocumentSession {
     /// The voice preset's constants (or the default voice's), for the panel's "Back to preset".
     var presetVoice: VocalVoice { (useRecordingVoice ? recordingVoice : nil) ?? .neutral }
 
-    /// The voice's own rows (no drawn formants) for [from, to] seconds of the editing track, with where they
-    /// start. `cached` is reused when it was made for the same stretch and voice.
-    struct FormantBase: Equatable {
+    /// The voice's own F1–F3 over the whole editing track (no drawn formants): Hz per 10 ms frame before
+    /// the tract scale (as lanes hold them), 0 where it does not sing.
+    struct VoiceFormants: Equatable {
         var input: VocalPart
         var voice: VocalVoice
-        var origin: Double
-        var rows: [Double]
-        var frames: Int
+        var hz: [[Double]]
     }
-    func formantBase(from: Double, to: Double, cached: FormantBase?) -> FormantBase? {
-        guard formantProblem == nil, let part = piece?.score.tracks[safe: editingTrack]?.vocal else { return nil }
-        let clip = part.clip(from: max(0, from), to: max(to, from + 0.05)).withoutFormantEdits()
+    @ObservationIgnored private var voiceFormantsCache: VoiceFormants?
+
+    /// Measured in stretches of a minute (the voice's rows for the whole track at once can be large).
+    var voiceFormants: VoiceFormants? {
+        guard formantProblem == nil, let part = piece?.score.tracks[safe: editingTrack]?.vocal?.withoutFormantEdits(),
+              let engine else { return nil }
         let v = voice(forTrack: editingTrack)
-        if let c = cached, c.input == clip, c.voice == v { return c }
-        guard let r = engine?.vocalBaseRows(clip, track: editingTrack) else { return nil }
-        return FormantBase(input: clip, voice: v, origin: part.clipOrigin(from: max(0, from)), rows: r.rows, frames: r.frames)
+        if let c = voiceFormantsCache, c.voice == v, c.input == part { return c }
+        let n = part.f0.count
+        var hz = [[Double]](repeating: [Double](repeating: 0, count: n), count: 3)
+        let chunk = 60.0, total = Double(n) / VocalPart.frameRate
+        var from = 0.0
+        while from < total {
+            let to = min(total, from + chunk)
+            let clip = part.clip(from: from, to: to)
+            if let r = engine.vocalBaseRows(clip, track: editingTrack) {
+                let f = VocalFormants.formants(rows: r.rows, frames: r.frames)
+                let k0 = Int((part.clipOrigin(from: from) * VocalPart.frameRate).rounded())
+                for k in 0..<r.frames where clip.f0.indices.contains(k) && clip.f0[k] > 0 {
+                    let g = k0 + k
+                    guard g >= 0, g < n, g < Int((to * VocalPart.frameRate).rounded()) else { continue }
+                    for q in 0..<3 where f[q][k] > 0 { hz[q][g] = f[q][k] / v.tractScale }
+                }
+            }
+            from = to
+        }
+        let c = VoiceFormants(input: part, voice: v, hz: hz)
+        voiceFormantsCache = c
+        return c
     }
+
+    /// The editing track's lanes as the Formants panel shows them: drawn trajectories, and the voice's own
+    /// formant fitted into trajectories wherever nothing is drawn.
+    var formantLanes: [FormantLane] {
+        let ft = formantTrack
+        guard let v = voiceFormants else { return ft.lanes }
+        let breaks = Array(Set(v.input.spans.flatMap { [$0.start, $0.end] })).sorted()
+        return (0..<3).map { ft.lanes[$0].filled(withVoice: v.hz[$0], breaks: breaks) }
+    }
+
+    /// Commits a lane as shown (drawn and fitted trajectories): the drawn ones, and fitted ones an edit
+    /// touched or joined, are kept; the rest stays the voice's own. One undoable edit.
+    func commitFormantLane(_ q: Int, _ shown: FormantLane, label: String) {
+        var ft = formantTrack
+        let v = voiceFormants?.hz[q]
+        ft.lanes[q] = shown.drawnOnly(voice: v)
+        // refitted, the fitted trajectories next to the kept ones meet them; those pulled far are kept too
+        if let v { ft.lanes[q] = ft.lanes[q].filled(withVoice: v, breaks: Array(Set(voiceFormants?.input.spans.flatMap { [$0.start, $0.end] } ?? [])).sorted()).drawnOnly(voice: v) }
+        setFormantTrack(ft, label: label)
+    }
+
+    /// The voice's own rows for a stretch of a track (for the app's checks).
+    func vocalBaseRows(_ part: VocalPart, track: Int) -> (rows: [Double], frames: Int)? { engine?.vocalBaseRows(part, track: track) }
 
     /// Plays [from, to] seconds of the editing track's voice, drawn formants and all, over whatever is playing.
     func auditionFormants(from: Double, to: Double) {
