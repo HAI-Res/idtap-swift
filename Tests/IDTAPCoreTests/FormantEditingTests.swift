@@ -98,6 +98,16 @@ final class FormantEditingTests: XCTestCase {
         XCTAssertThrowsError(try sitar.setFormantTrack(0, ft))
     }
 
+    func testAFreshTrackHasSilenceToDrawInto() throws {
+        var p = piece()
+        var ft = p.formantTrack(0)
+        XCTAssertEqual(ft.lanes[0].trajectories, [.silence(2)])
+        XCTAssertTrue(ft.isEmpty)
+        try ft.lanes[1].insert(FormantTrajectory(id: 1, hz: [1000, 1500], durTot: 0.5), at: 0.3)
+        try p.setFormantTrack(0, ft)
+        XCTAssertEqual(p.formantTrack(0).lanes[1].trajectories.map(\.id), [12, 1, 12])
+    }
+
     func testDeletingATrackRenumbersTheOthers() throws {
         var p = piece()
         p.extra["formantTracks"] = .object(["0": .object([:]), "2": FormantTrack(voice: FileVoice(tractScale: 1.2)).json])

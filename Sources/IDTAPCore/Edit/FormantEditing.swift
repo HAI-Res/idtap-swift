@@ -307,9 +307,13 @@ extension Piece {
     static let formantTracksKey = "formantTracks"
 
     /// The drawn formants and voice constants of track `t`; empty lanes when it has none.
+    /// Track `t`'s drawn formants and voice constants. Each lane covers the piece (silence where nothing is
+    /// drawn), so there is always a silence to draw into.
     public func formantTrack(_ t: Int) -> FormantTrack {
-        guard let o = extra[Self.formantTracksKey]?.objectValue?[String(t)] else { return FormantTrack() }
-        return FormantTrack(json: o)
+        var ft = extra[Self.formantTracksKey]?.objectValue?[String(t)].map { FormantTrack(json: $0) } ?? FormantTrack()
+        let dur = durTot.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        ft.lanes = ft.lanes.map { $0.normalized(duration: dur) }
+        return ft
     }
 
     /// Sets track `t`'s drawn formants and voice constants (an empty one is removed from the file).

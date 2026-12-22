@@ -1426,8 +1426,7 @@ struct RootView: View {
         check("no formants drawn yet", doc.formantTrack.lanes.allSatisfy { $0.trajectories.allSatisfy(\.isSilent) })
         let before = doc.formantBase(from: t0 - 0.5, to: t1 + 0.5, cached: nil)
         check("the voice's own formants were measured: \(before?.frames ?? 0) frames", (before?.frames ?? 0) > 10)
-        var ft = doc.formantTrack
-        ft.lanes[0] = ft.lanes[0].normalized(duration: doc.piece?.model?.durTot ?? 0)
+        var ft = doc.formantTrack          // as the panel gets it: no padding here
         do { try ft.lanes[0].insert(FormantTrajectory(id: 0, hz: [hz], durTot: t1 - t0), at: t0) } catch { check("insert: \(error)", false); return }
         doc.setFormantTrack(ft, label: "Draw formant trajectory")
         check("F1 lane drawn", doc.formantTrack.lanes[0].value(at: (t0 + t1) / 2).map { abs($0 - hz) < 0.01 } ?? false)
